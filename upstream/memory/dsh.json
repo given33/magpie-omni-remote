@@ -1,0 +1,20 @@
+{
+  "project": "dsh",
+  "repository": "deepseek-ai/deepseek-harness",
+  "trackingBranch": "master",
+  "branch": "upstream/dsh",
+  "label": "upstream/dsh",
+  "titlePrefix": "[upstream:dsh]",
+  "oldSha": "841f76d3c51966375ebed9b25512ebce4ac02079",
+  "newSha": "841f76d3c51966375ebed9b25512ebce4ac02079",
+  "release": null,
+  "commits": [],
+  "modules": [
+    "DSHCore",
+    "dsh-mobile-link"
+  ],
+  "conflictPreflight": "baseline",
+  "requiresCloudDeploy": false,
+  "services": [],
+  "forkHealth": null
+}

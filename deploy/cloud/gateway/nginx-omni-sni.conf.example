@@ -1,0 +1,21 @@
+# Include at main level, alongside http {}, with ngx_stream_ssl_preread_module.
+stream {
+    map $ssl_preread_server_name $omni_backend {
+        default                 unix:/run/nginx-omni-reject.sock;
+        magpie.example.invalid  127.0.0.1:9443;
+        dsh.example.invalid     127.0.0.1:13081;
+        loop.example.invalid    127.0.0.1:18443;
+        t3.example.invalid      127.0.0.1:13082;
+    }
+    server {
+        listen unix:/run/nginx-omni-reject.sock;
+        return "";
+    }
+    server {
+        listen 443;
+        ssl_preread on;
+        proxy_connect_timeout 5s;
+        proxy_timeout 1h;
+        proxy_pass $omni_backend;
+    }
+}

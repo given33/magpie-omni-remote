@@ -1,0 +1,20 @@
+{
+  "project": "magpie",
+  "repository": "yetone/magpie",
+  "trackingBranch": "main",
+  "branch": "upstream/magpie",
+  "label": "upstream/magpie",
+  "titlePrefix": "[upstream:magpie]",
+  "oldSha": "257e9488b1af19c2e7310fc9a4e22700ed652667",
+  "newSha": "257e9488b1af19c2e7310fc9a4e22700ed652667",
+  "release": null,
+  "commits": [],
+  "modules": [
+    "Magpie gateway",
+    "policy"
+  ],
+  "conflictPreflight": "baseline",
+  "requiresCloudDeploy": false,
+  "services": [],
+  "forkHealth": null
+}

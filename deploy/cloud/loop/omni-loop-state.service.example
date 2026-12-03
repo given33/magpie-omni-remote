@@ -1,0 +1,23 @@
+[Unit]
+Description=omni-loop-state
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=omni-loop
+Group=omni-loop
+StateDirectory=omni-loop
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/omni-loop
+Environment=HOME=/var/lib/omni-loop LANG=C.UTF-8
+EnvironmentFile=-/etc/omni-loop/omni-loop-state.env
+ExecStart=/usr/bin/python3 /opt/omni/automation/omni-loop/state_server.py serve
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=multi-user.target

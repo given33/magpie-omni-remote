@@ -1,0 +1,20 @@
+[Unit]
+Description=omni-bark-digest
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=omni-loop
+Group=omni-loop
+StateDirectory=omni-loop
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/omni-loop
+Environment=HOME=/var/lib/omni-loop LANG=C.UTF-8
+EnvironmentFile=-/etc/omni-loop/omni-bark-digest.env
+ExecStart=/usr/bin/python3 /opt/omni/automation/omni-loop/bark_digest.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+Type=oneshot

@@ -1,0 +1,374 @@
+import SwiftUI
+
+/// magpie 官方 iOS 原生视觉规范与主题色板。
+/// 全面遵循 iOS 26 / iOS 27 Apple Human Interface Guidelines 规范，
+/// 采用原生语义色彩、系统分组层次与 Liquid Glass 质感，保证 120Hz 零掉帧流畅性。
+enum MagpieTheme {
+    // MARK: - 背景与卡片（Apple 系统分组层次）
+    /// 系统分组背景：浅色 SystemGroupedBackground，深色 SecondarySystemBackground
+    static let background = Color(uiColor: .systemGroupedBackground)
+
+    /// 系统卡片背景：浅色 SecondarySystemGroupedBackground（纯白），深色 SecondarySystemGroupedBackground（深灰）
+    static let card = Color(uiColor: .secondarySystemGroupedBackground)
+
+    /// 嵌套卡片 / 展开面板：TertiarySystemGroupedBackground
+    static let cardSecondary = Color(uiColor: .tertiarySystemGroupedBackground)
+
+    /// 胶囊 / 搜索框底色：TertiarySystemFill
+    static let pill = Color(uiColor: .tertiarySystemFill)
+
+    /// 边框分隔线：Separator 微透明
+    static let border = Color(uiColor: .separator).opacity(0.45)
+
+    /// 次级细微边框线
+    static let borderSubtle = Color(uiColor: .separator).opacity(0.28)
+
+    // MARK: - 文字（系统语义层级）
+    /// 主文字：Label / Primary
+    static let textPrimary = Color.primary
+
+    /// 次级文字：SecondaryLabel / Secondary
+    static let textSecondary = Color.secondary
+
+    /// 提示/弱化文字：TertiaryLabel
+    static let textMuted = Color(uiColor: .tertiaryLabel)
+
+    // MARK: - 强调色与状态色（Apple 原生动态系统色彩）
+    /// 主强调色：Indigo
+    static let accent = Color(uiColor: .systemIndigo)
+
+    /// 强调色淡雅底色
+    static let accentSoft = Color(uiColor: .systemIndigo).opacity(0.12)
+
+    /// 成功 / 活跃状态：SystemGreen
+    static let green = Color(uiColor: .systemGreen)
+    static let greenSoft = Color(uiColor: .systemGreen).opacity(0.12)
+
+    /// 警告 / 漂移状态：SystemOrange（`drift` 的唯一事实源）
+    static let amber = Color(uiColor: .systemOrange)
+    static let amberSoft = Color(uiColor: .systemOrange).opacity(0.12)
+
+    /// 兼容别名：旧代码里的 `drift` / `driftSoft` 与 `amber` / `amberSoft` 是同一个语义色，
+    /// 保留仅为不破坏既有调用点，新代码请统一使用 `amber`。
+    static var drift: Color { amber }
+    static var driftSoft: Color { amberSoft }
+
+    /// 危险 / 离线：SystemRed
+    static let red = Color(uiColor: .systemRed)
+    static let redSoft = Color(uiColor: .systemRed).opacity(0.12)
+
+    /// 紫色 (Token 输出 / Rotate 策略)：SystemPurple
+    static let purple = Color(uiColor: .systemPurple)
+    /// 青色 (Token 缓存 / Smart 策略)：SystemTeal
+    static let cyan = Color(uiColor: .systemTeal)
+    /// 粉色 (Pace 策略)：SystemPink
+    static let pink = Color(uiColor: .systemPink)
+}
+
+// MARK: - 统一字体
+/// 字号与字形的单一事实源：圆角标题、等宽标识符与正文都从这里取，避免各页面各自硬编码。
+enum MagpieFont {
+    /// 圆角字形（标题、数字、胶囊）
+    static func rounded(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .rounded)
+    }
+
+    /// 等宽字形（SHA、路径、标识符）
+    static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
+    }
+
+    static let pageTitle = rounded(20, .bold)
+    static let sectionLabel = Font.system(size: 11, weight: .semibold)
+    static let chip = rounded(11, .semibold)
+    static let badgeIcon = Font.system(size: 9, weight: .bold)
+    static let button = Font.system(size: 14, weight: .semibold)
+    static let metric = rounded(24, .bold)
+}
+
+// MARK: - 统一动效
+/// 所有按压 / 切换动画的单一事实源；开启「减弱动态效果」时返回 nil，状态变化立即生效且不做缩放。
+enum MagpieMotion {
+    /// 按压回弹
+    static func press(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78)
+    }
+
+    /// 分段 / 筛选切换
+    static func snappy(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .snappy(duration: 0.28)
+    }
+
+    /// 内容出现 / 消失
+    static func settle(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.88)
+    }
+}
+
+// MARK: - 统一版式度量
+/// 所有卡片、胶囊与触控热区的单一事实源，避免各页面各自硬编码尺寸。
+enum MagpieCardMetrics {
+    /// 标准卡片圆角与内边距
+    static let cornerRadius: CGFloat = 20
+    static let padding: CGFloat = 16
+    /// Apple HIG 最小触控热区
+    static let minimumHit: CGFloat = 44
+    /// 可读内容列宽（iPad 横屏上限）
+    static let readableWidth: CGFloat = 720
+    /// DSH 用户气泡上限：720pt 列宽的 82%，替代会溢出的 containerRelativeFrame。
+    static let bubbleMaxWidth: CGFloat = 590
+    static let inlineSpacing: CGFloat = 12
+}
+
+// MARK: - 分级问题横幅
+/// 错误 / 警告 / 提示三级语义横幅：统一图标、语义色、可选重试与关闭。
+enum MagpieProblemKind {
+    case error, warning, info
+
+    var color: Color {
+        switch self {
+        case .error: MagpieTheme.red
+        case .warning: MagpieTheme.amber
+        case .info: MagpieTheme.cyan
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .error: "exclamationmark.triangle.fill"
+        case .warning: "exclamationmark.circle.fill"
+        case .info: "info.circle.fill"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .error: String(localized: "出错了")
+        case .warning: String(localized: "需要注意")
+        case .info: String(localized: "提示")
+        }
+    }
+}
+
+struct MagpieProblemBanner: View {
+    let kind: MagpieProblemKind
+    let message: String
+    var retry: (() -> Void)?
+    var dismiss: (() -> Void)?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: kind.icon)
+                .foregroundStyle(kind.color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(kind.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(kind.color)
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(MagpieTheme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if let retry {
+                Button(String(localized: "重试"), action: retry)
+                    .font(.footnote.weight(.semibold))
+                    .frame(minHeight: MagpieCardMetrics.minimumHit)
+            }
+            if let dismiss {
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .frame(width: MagpieCardMetrics.minimumHit, height: MagpieCardMetrics.minimumHit)
+                }
+                .accessibilityLabel(String(localized: "关闭"))
+            }
+        }
+        .magpieLiquidCard(padding: 12, cornerRadius: 16, tint: kind.color)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - 统一语义胶囊
+struct MagpieChip: View {
+    let text: String
+    var icon: String? = nil
+    var color: Color = MagpieTheme.accent
+    var selected = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon).font(MagpieFont.badgeIcon)
+            }
+            Text(text).font(MagpieFont.chip)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .foregroundStyle(selected ? color : MagpieTheme.textSecondary)
+        .background(Capsule().fill(color.opacity(selected ? 0.16 : 0.10)))
+        .overlay(Capsule().stroke(color.opacity(selected ? 0.40 : 0.22), lineWidth: 0.8))
+    }
+}
+
+// MARK: - View 扩展辅助
+extension View {
+    /// 现代玻璃卡片：iOS 26/27 原生 Liquid Glass；旧系统回退材质。
+    func magpieCard(padding: CGFloat = 16, cornerRadius: CGFloat = 20) -> some View {
+        self
+            .padding(padding)
+            .magpieLiquidSurface(cornerRadius: cornerRadius)
+    }
+
+    /// 原版小芯片（Chip）胶囊背景（iOS 26/27 触觉与微质感）。
+    func magpieChip(isSelected: Bool = false) -> some View {
+        self
+            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(isSelected ? MagpieTheme.accent.opacity(0.18) : MagpieTheme.pill)
+            .foregroundStyle(isSelected ? MagpieTheme.accent : MagpieTheme.textPrimary)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(isSelected ? MagpieTheme.accent.opacity(0.4) : MagpieTheme.borderSubtle, lineWidth: 0.8)
+            )
+    }
+
+    /// 让 List 透出背景（毛玻璃观感 + 性能）。
+    func magpieListStyle() -> some View {
+        self
+            .scrollContentBackground(.hidden)
+            .listStyle(.insetGrouped)
+    }
+}
+
+// MARK: - 触觉反馈安全封装
+@MainActor
+enum MagpieHaptics {
+    static func light() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+    }
+
+    static func selection() {
+        #if os(iOS)
+        UISelectionFeedbackGenerator().selectionChanged()
+        #endif
+    }
+
+    static func medium() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        #endif
+    }
+
+    static func success() {
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
+    }
+
+    static func error() {
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        #endif
+    }
+
+    static func warning() {
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        #endif
+    }
+}
+
+// MARK: - 呼吸光点指示器 (固定 12×12 布局边界，仅通过 GPU 变换缩放，彻底消除相邻视图抖动与动画漂移)
+struct MagpiePulseDot: View {
+    let color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isPulsing = false
+
+    var body: some View {
+        ZStack {
+            // 中心固定实心小圆
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+
+            // 呼吸扩散光环：固定 frame，只通过 scaleEffect（GPU 渲染层变换，完全不触发布局重排）
+            if !reduceMotion {
+                Circle()
+                    .stroke(color.opacity(0.55), lineWidth: 1.2)
+                    .frame(width: 7, height: 7)
+                    .scaleEffect(isPulsing ? 2.1 : 1.0)
+                    .opacity(isPulsing ? 0 : 0.85)
+            }
+        }
+        .frame(width: 14, height: 14)
+        .onAppear {
+            guard !reduceMotion,
+                  ProcessInfo.processInfo.environment["MAGPIE_DISABLE_PULSE"] != "1"
+            else { return }
+            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
+                isPulsing = true
+            }
+        }
+    }
+}
+
+// MARK: - Color Hex 支持
+/// 解析 `#RGB` / `#RRGGBB` / `#AARRGGBB` 十六进制色值。
+/// 非法输入（非十六进制字符或长度不是 3/6/8）回退到 `MagpieTheme.pill`，
+/// 并在 DEBUG 下触发断言，便于开发期立刻发现写错的色值，而不是渲染成意外的纯色。
+enum MagpieHex {
+    static func components(_ raw: String) -> (r: Double, g: Double, b: Double, a: Double)? {
+        let digits = raw.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard [3, 6, 8].contains(digits.count), digits.allSatisfy(\.isHexDigit) else { return nil }
+        var value: UInt64 = 0
+        guard Scanner(string: digits).scanHexInt64(&value) else { return nil }
+        let a, r, g, b: UInt64
+        switch digits.count {
+        case 3: // RGB (12-bit)
+            (a, r, g, b) = (255, (value >> 8) * 17, (value >> 4 & 0xF) * 17, (value & 0xF) * 17)
+        case 6: // RGB (24-bit)
+            (a, r, g, b) = (255, value >> 16, value >> 8 & 0xFF, value & 0xFF)
+        default: // ARGB (32-bit)
+            (a, r, g, b) = (value >> 24, value >> 16 & 0xFF, value >> 8 & 0xFF, value & 0xFF)
+        }
+        return (Double(r) / 255, Double(g) / 255, Double(b) / 255, Double(a) / 255)
+    }
+}
+
+extension Color {
+    init(hex: String) {
+        guard let parts = MagpieHex.components(hex) else {
+            #if DEBUG
+            assertionFailure("非法十六进制色值：\(hex)")
+            #endif
+            self = MagpieTheme.pill
+            return
+        }
+        self.init(.sRGB, red: parts.r, green: parts.g, blue: parts.b, opacity: parts.a)
+    }
+
+    /// 固定品牌色值（如 Tailwind 调色板）的深浅色适配版本：
+    /// 浅色下整体压暗以保证白底对比度，深色下整体提亮以保证黑底可读性，色相保持不变。
+    static func magpieBrand(_ hex: String) -> Color {
+        guard let parts = MagpieHex.components(hex) else {
+            #if DEBUG
+            assertionFailure("非法十六进制色值：\(hex)")
+            #endif
+            return MagpieTheme.pill
+        }
+        return Color(uiColor: UIColor { traits in
+            let gain = traits.userInterfaceStyle == .dark ? 1.16 : 0.86
+            return UIColor(
+                red: min(parts.r * gain, 1),
+                green: min(parts.g * gain, 1),
+                blue: min(parts.b * gain, 1),
+                alpha: parts.a
+            )
+        })
+    }
+}

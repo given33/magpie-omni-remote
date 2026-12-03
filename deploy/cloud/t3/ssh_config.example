@@ -1,0 +1,12 @@
+Host worker.example.invalid
+    HostName 203.0.113.40
+    User t3-codex
+    IdentityFile /etc/t3-cloud/worker-identity
+    UserKnownHostsFile /etc/t3-cloud/known_hosts
+    GlobalKnownHostsFile none
+    BatchMode yes
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+    UpdateHostKeys no
+    ForwardAgent no
+    ClearAllForwardings yes

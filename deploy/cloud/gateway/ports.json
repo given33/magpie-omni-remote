@@ -1,0 +1,16 @@
+{
+  "listen": "127.0.0.1",
+  "ports": {
+    "edge": 443,
+    "magpieTLS": 9443,
+    "magpieWeb": 3426,
+    "dshWeb": 18361,
+    "dshLink": 13081,
+    "t3Web": 18371,
+    "t3Link": 13082,
+    "taskPush": 18081,
+    "magpieInference": 3425,
+    "loopStatusPort": 18401,
+    "loopTLS": 18443
+  }
+}

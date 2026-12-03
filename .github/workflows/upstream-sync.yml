@@ -1,0 +1,59 @@
+name: Track four public upstreams
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [t3code, magpie, dsh, magpie-remote]
+    concurrency:
+      group: upstream-${{ matrix.project }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Publish one candidate and start its gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT: ${{ matrix.project }}
+        run: |
+          set -euo pipefail
+          branch="upstream/$PROJECT"
+          ledger="upstream/memory/$PROJECT.json"
+          number=$(gh pr list --head "$branch" --base main --state open --json number --jq '.[0].number // empty')
+          if [[ -n "$number" ]]; then exit 0; fi  # never overwrite a repair in review
+          python3 scripts/check-upstream-sync.py --project "$PROJECT"
+          git add -- "$ledger"
+          if git diff --cached --quiet; then exit 0; fi
+          node scripts/check-privacy.mjs
+          ref="refs/heads/$branch"
+          prior=$(git ls-remote origin "$ref" | cut -f1)
+          git -c user.name='Magpie Omni Maintainer' -c user.email=noreply@magpie-omni.invalid commit -m "[upstream:$PROJECT] refresh tracking memory" -m "Record the tracked revision and deployment impact for $PROJECT in its isolated ledger."
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --force-with-lease="$ref:$prior" origin "HEAD:$ref"
+          gh label create "$branch" --color 426A86 --force
+          if ! gh pr create --base main --head "$branch" --title "[upstream:$PROJECT] refresh tracking memory" --label "$branch" --body-file "$ledger"; then
+            title="[upstream:$PROJECT] candidate awaiting PR"
+            issue=$(gh issue list --state all --limit 100 --label "$branch" --json number,title,author --jq ".[] | select(.title == \"$title\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\")) | .number" | head -1)
+            if [[ -z "$issue" ]]; then
+              gh issue create --title "$title" --label "$branch" --body-file "$ledger"
+            else
+              gh issue reopen "$issue"
+              gh issue edit "$issue" --body-file "$ledger"
+            fi
+            exit 1
+          fi
+          gh workflow run ci.yml --ref "$branch"

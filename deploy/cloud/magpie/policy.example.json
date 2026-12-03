@@ -1,0 +1,46 @@
+{
+  "routingGroups": [
+    {
+      "id": "engineering",
+      "members": [
+        "primary",
+        "reserve"
+      ],
+      "routing": "ordered"
+    }
+  ],
+  "fallbackPolicies": [
+    {
+      "id": "engineering",
+      "order": [
+        "primary",
+        "reserve"
+      ]
+    }
+  ],
+  "maskingRules": [
+    {
+      "id": "logs",
+      "kind": "email",
+      "enabled": true
+    }
+  ],
+  "agentModelPreferences": [
+    {
+      "agent": "coding",
+      "models": [
+        "engineering"
+      ]
+    }
+  ],
+  "providers": [
+    {
+      "id": "primary",
+      "baseURL": "https://provider.example.invalid/v1"
+    },
+    {
+      "id": "reserve",
+      "baseURL": "https://reserve.example.invalid/v1"
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "sources": [
+    {
+      "repository": "zxfccmm4/magpie-remote",
+      "url": "https://github.com/zxfccmm4/magpie-remote",
+      "branch": "main",
+      "commit": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68"
+    },
+    {
+      "repository": "yetone/magpie",
+      "url": "https://github.com/yetone/magpie",
+      "branch": "main",
+      "commit": "257e9488b1af19c2e7310fc9a4e22700ed652667"
+    },
+    {
+      "repository": "deepseek-ai/deepseek-harness",
+      "url": "https://github.com/deepseek-ai/deepseek-harness",
+      "branch": "master",
+      "commit": "841f76d3c51966375ebed9b25512ebce4ac02079"
+    },
+    {
+      "repository": "given33/t3code",
+      "url": "https://github.com/given33/t3code",
+      "branch": "main",
+      "commit": "b32924316a2412c10d57ab7e66cb01b69e50a396",
+      "mobileLinkProvenance": "hosts/t3-mobile-link/README.md"
+    }
+  ],
+  "deploymentSources": [
+    {
+      "source": "DSH Mobile reference checkout",
+      "commit": "80c34b14ee75d8c3a5a28e7f59d76bdffff36e94"
+    },
+    {
+      "repository": "given33/t3code-mobile-open",
+      "commit": "34bfad8e9909e5781d2e545d569211324043eb51"
+    }
+  ],
+  "importedSources": [
+    {
+      "repository": "zxfccmm4/magpie-remote",
+      "url": "https://github.com/zxfccmm4/magpie-remote",
+      "branch": "main",
+      "commit": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68"
+    }
+  ]
+}

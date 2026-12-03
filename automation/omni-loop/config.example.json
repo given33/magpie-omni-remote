@@ -1,0 +1,72 @@
+{
+  "codexReviewer": {
+    "responsibilities": [
+      "code_correctness",
+      "conflict_resolution",
+      "protocol_and_security",
+      "final_merge_decision",
+      "deploy_failure_self_heal"
+    ]
+  },
+  "dshReviewer": {
+    "responsibilities": [
+      "changelog_memory",
+      "cloud_deploy_impact",
+      "smoke_test_plan",
+      "daily_bark_digest",
+      "lessons_retrospective"
+    ]
+  },
+  "nodes": [
+    "aliyun-primary",
+    "hk-mirror"
+  ],
+  "loopStatusPort": 18401,
+  "loop_guard": {
+    "tokenBudget": 200000,
+    "maxRepairs": 3,
+    "maxDeployAttempts": 3,
+    "cooldownSeconds": 900
+  },
+  "workflowRepositories": {
+    "default": {
+      "path": "/var/lib/omni-loop/repositories/default",
+      "scope": ["docs/*", "MagpieOmni/*", "Packages/*", "hosts/*", "automation/*", "deploy/*"]
+    }
+  },
+  "pollSeconds": 60,
+  "routing": {
+    "orchestration": {
+      "provider": "antigravity",
+      "host": "t3code",
+      "model": "gemini-4-neon",
+      "reasoningEffort": "high",
+      "magpieRouteGroup": "loop-orchestration",
+      "failoverGroup": "loop-orchestration"
+    },
+    "hard": {
+      "provider": "codex",
+      "host": "codex",
+      "model": "gpt-6.2-astra",
+      "reasoningEffort": "xhigh",
+      "magpieRouteGroup": "loop-hard-backend",
+      "failoverGroup": "loop-hard-backend"
+    },
+    "medium": {
+      "provider": "codex",
+      "host": "codex",
+      "model": "gpt-6.1-sol",
+      "reasoningEffort": "xhigh",
+      "magpieRouteGroup": "loop-medium-review",
+      "failoverGroup": "loop-medium-review"
+    },
+    "fast": {
+      "provider": "dsh",
+      "host": "dsh",
+      "model": "deepseek-4.1-flash",
+      "reasoningEffort": "default",
+      "magpieRouteGroup": "loop-fast-triage",
+      "failoverGroup": "loop-fast-triage"
+    }
+  }
+}

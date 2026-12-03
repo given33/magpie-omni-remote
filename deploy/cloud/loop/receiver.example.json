@@ -1,0 +1,92 @@
+{
+  "repository": "example/omni",
+  "services": {
+    "magpie": {
+      "build": [
+        [
+          "python3",
+          "deploy/cloud/loop/build_release.py",
+          "magpie"
+        ]
+      ],
+      "restart": [
+        "systemctl",
+        "--user",
+        "restart",
+        "magpie-cloud.service"
+      ],
+      "smoke": [
+        "curl",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--retry",
+        "5",
+        "--retry-connrefused",
+        "--max-time",
+        "10",
+        "--output",
+        "/dev/null",
+        "http://127.0.0.1:3426/"
+      ]
+    },
+    "dsh": {
+      "build": [
+        [
+          "python3",
+          "deploy/cloud/loop/build_release.py",
+          "dsh"
+        ]
+      ],
+      "restart": [
+        "systemctl",
+        "--user",
+        "restart",
+        "dsh-cloud.service"
+      ],
+      "smoke": [
+        "curl",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--retry",
+        "5",
+        "--retry-connrefused",
+        "--max-time",
+        "10",
+        "--output",
+        "/dev/null",
+        "http://127.0.0.1:18361/"
+      ]
+    },
+    "t3": {
+      "build": [
+        [
+          "python3",
+          "deploy/cloud/loop/build_release.py",
+          "t3"
+        ]
+      ],
+      "restart": [
+        "systemctl",
+        "--user",
+        "restart",
+        "t3-cloud.service"
+      ],
+      "smoke": [
+        "curl",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--retry",
+        "5",
+        "--retry-connrefused",
+        "--max-time",
+        "10",
+        "--output",
+        "/dev/null",
+        "http://127.0.0.1:18371/"
+      ]
+    }
+  }
+}

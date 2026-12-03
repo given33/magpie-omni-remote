@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "library": "Magpie Library",
+  "clients": {
+    "t3code": {
+      "mcp": "magpie-mcp",
+      "skills": "magpie-skills",
+      "memory": "magpie-memory"
+    },
+    "codex": {
+      "mcp": "magpie-mcp",
+      "skills": "magpie-skills",
+      "memory": "magpie-memory"
+    },
+    "dsh": {
+      "mcp": "magpie-mcp",
+      "skills": "magpie-skills",
+      "memory": "magpie-memory"
+    }
+  },
+  "sharedMemory": {
+    "scope": "cross-project",
+    "authorization": "explicit",
+    "excludedSources": [
+      "LESSONS.md"
+    ],
+    "excludedTypes": [
+      "lesson",
+      "promotionCandidate",
+      "retrospective"
+    ]
+  }
+}

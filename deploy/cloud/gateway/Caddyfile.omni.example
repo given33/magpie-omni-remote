@@ -1,0 +1,33 @@
+# Backend for the Magpie SNI route. The two Mobile Links keep their original TLS.
+{
+    admin off
+    auto_https off
+}
+https://magpie.example.invalid:9443 {
+    bind 127.0.0.1
+    tls /etc/omni/tls/server.crt /etc/omni/tls/server.key {
+        client_auth {
+            mode require_and_verify
+            trust_pool file /etc/omni/tls/device-ca.crt
+        }
+    }
+    @web path / /api/* /assets/*
+    handle @web {
+        reverse_proxy 127.0.0.1:3426
+    }
+    handle {
+        respond 404
+    }
+}
+https://loop.example.invalid:18443 {
+    bind 127.0.0.1
+    tls /etc/omni/tls/server.crt /etc/omni/tls/server.key
+    handle /api/v1/loop/* {
+        reverse_proxy 127.0.0.1:18401 {
+            flush_interval -1
+        }
+    }
+    handle {
+        respond 404
+    }
+}

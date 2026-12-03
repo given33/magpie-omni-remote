@@ -1,0 +1,47 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Xcode & Build Artifacts
+build/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+!project.yml
+xcuserdata/
+*.xcuserstate
+*.xcresult
+*.ipa
+*.xcarchive
+*.dSYM.zip
+
+# Swift Package Manager
+.swiftpm/
+.build/
+
+# 本地开发凭据、日志与联调数据（含密钥，绝不提交）
+.dev/
+*.log
+*.tmp
+
+# MCP & Agent caches
+.playwright-mcp/
+.claude/
+# Local configuration, authentication and signing
+cookies.txt
+.env
+.env.*
+*.local.xcconfig
+*.p8
+*.p12
+*.pfx
+*.key
+*.pem
+*.mobileprovision
+credentials.json
+*.xcconfig
+local.config.*
+node_modules/
+__pycache__/
+*.py[cod]

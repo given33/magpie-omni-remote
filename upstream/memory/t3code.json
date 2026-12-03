@@ -1,0 +1,20 @@
+{
+  "project": "t3code",
+  "repository": "given33/t3code",
+  "trackingBranch": "main",
+  "branch": "upstream/t3code",
+  "label": "upstream/t3code",
+  "titlePrefix": "[upstream:t3code]",
+  "oldSha": "b32924316a2412c10d57ab7e66cb01b69e50a396",
+  "newSha": "b32924316a2412c10d57ab7e66cb01b69e50a396",
+  "release": null,
+  "commits": [],
+  "modules": [
+    "T3MobileCore",
+    "t3-mobile-link"
+  ],
+  "conflictPreflight": "baseline",
+  "requiresCloudDeploy": false,
+  "services": [],
+  "forkHealth": null
+}

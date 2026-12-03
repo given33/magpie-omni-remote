@@ -1,0 +1,169 @@
+import Foundation
+import SwiftData
+import UIKit
+import XCTest
+@testable import MagpieOmni
+
+@MainActor
+final class TabShellTests: XCTestCase {
+    private func makeIsolatedStore(
+        initialRaw: String? = nil
+    ) -> (store: TabStore, defaults: UserDefaults, key: String, cleanup: () -> Void) {
+        let suiteName = "app.magpie.tests.tabstore.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let key = "tabs_test"
+        if let initialRaw {
+            defaults.set(initialRaw, forKey: key)
+        }
+        let store = TabStore(defaults: defaults, storageKey: key)
+        let cleanup = {
+            UserDefaults().removePersistentDomain(forName: suiteName)
+        }
+        return (store, defaults, key, cleanup)
+    }
+
+    func testTabStoreDefaultAndCaps() {
+        let ctx = makeIsolatedStore()
+        defer { ctx.cleanup() }
+        let store = ctx.store
+
+        XCTAssertEqual(store.pinnedTabs, [.agents, .sessions, .library, .providers])
+        XCTAssertEqual(store.pinnedTabs.count, TabStore.maxPinned)
+        XCTAssertFalse(store.unpinnedTabs.contains(.more))
+        XCTAssertTrue(store.unpinnedTabs.contains(.usage))
+
+        // At maxPinned (4), pinning another tab is a no-op
+        store.pinTab(.usage)
+        XCTAssertEqual(store.pinnedTabs.count, 4)
+        XCTAssertFalse(store.pinnedTabs.contains(.usage))
+
+        // Unpinning down to minPinned (2) works, below minPinned is blocked
+        store.unpinTab(.providers)
+        store.unpinTab(.library)
+        XCTAssertEqual(store.pinnedTabs, [.agents, .sessions])
+        store.unpinTab(.sessions)
+        XCTAssertEqual(store.pinnedTabs, [.agents, .sessions])
+
+        // Can pin back up to maxPinned (4)
+        store.pinTab(.usage)
+        store.pinTab(.groups)
+        XCTAssertEqual(store.pinnedTabs, [.agents, .sessions, .usage, .groups])
+    }
+
+    func testTabStoreClampsOverFourPinnedTabs() {
+        let ctx = makeIsolatedStore(initialRaw: "agents,sessions,library,providers,usage")
+        defer { ctx.cleanup() }
+
+        XCTAssertEqual(ctx.store.pinnedTabs, [.agents, .sessions, .library, .providers])
+        XCTAssertEqual(ctx.defaults.string(forKey: ctx.key), "agents,sessions,library,providers")
+    }
+
+    func testSpring1DConvergesAndHandlesLargeDT() {
+        var spring = MagpieSpring1D(value: 0, velocity: 0)
+        for _ in 0..<240 {
+            spring.step(dt: 1.0 / 120.0, target: 1.0, stiffness: 340, damping: 24)
+        }
+        XCTAssertTrue(spring.isSettled(near: 1.0, epsilon: 0.01))
+
+        // Closing spring back to 0
+        for _ in 0..<240 {
+            spring.step(dt: 1.0 / 120.0, target: 0.0, stiffness: 420, damping: 38)
+        }
+        XCTAssertTrue(spring.isSettled(near: 0.0, epsilon: 0.01))
+
+        // Large dt must remain finite and clamped
+        var shock = MagpieSpring1D(value: 0, velocity: 0)
+        shock.step(dt: 5.0, target: 1.0, stiffness: 340, damping: 24)
+        XCTAssertTrue(shock.value.isFinite)
+        XCTAssertTrue(shock.velocity.isFinite)
+    }
+
+    func testLiquidOverflowLayoutAndDragHitTesting() {
+        let anchor = LiquidOverflowAnchor(
+            platterFrame: CGRect(x: 16, y: 760, width: 350, height: 54),
+            moreSlotFrame: CGRect(x: 296, y: 762, width: 70, height: 50),
+            bottomMargin: 30
+        )
+        let bounds = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let safe = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+
+        // 9 items (8 unpinned + customize) on tall portrait phone: anchors at platter maxY, fits without scroll
+        let tallMetrics = LiquidOverflowLayout.menuMetrics(
+            for: 9,
+            hasSeparatorBeforeLast: true,
+            anchor: anchor,
+            containerBounds: bounds,
+            safeArea: safe
+        )
+        XCTAssertEqual(tallMetrics.frame.maxY, anchor.platterFrame.maxY, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(tallMetrics.frame.minY, safe.top + 16 - 0.5)
+        XCTAssertFalse(tallMetrics.scrollable)
+        XCTAssertEqual(tallMetrics.rowHeight, 44)
+
+        // Hit-testing each row including separator gap before customize row
+        for idx in 0..<9 {
+            let rowRect = LiquidOverflowLayout.rowFrame(
+                at: idx,
+                itemCount: 9,
+                contentWidth: tallMetrics.frame.width,
+                rowHeight: tallMetrics.rowHeight,
+                hasSeparatorBeforeLast: true
+            )
+            let hit = LiquidOverflowLayout.rowIndex(
+                at: CGPoint(x: rowRect.midX, y: rowRect.midY),
+                itemCount: 9,
+                rowHeight: tallMetrics.rowHeight,
+                hasSeparatorBeforeLast: true
+            )
+            XCTAssertEqual(hit, idx)
+        }
+
+        // Short landscape height: caps height and enables scroll
+        let landscapeAnchor = LiquidOverflowAnchor(
+            platterFrame: CGRect(x: 60, y: 310, width: 320, height: 48),
+            moreSlotFrame: CGRect(x: 310, y: 312, width: 66, height: 44),
+            bottomMargin: 20
+        )
+        let landscapeBounds = CGRect(x: 0, y: 0, width: 874, height: 402)
+        let landscapeMetrics = LiquidOverflowLayout.menuMetrics(
+            for: 9,
+            hasSeparatorBeforeLast: true,
+            anchor: landscapeAnchor,
+            containerBounds: landscapeBounds,
+            safeArea: UIEdgeInsets(top: 0, left: 59, bottom: 21, right: 59)
+        )
+        XCTAssertEqual(landscapeMetrics.rowHeight, 38)
+        XCTAssertTrue(landscapeMetrics.scrollable)
+        XCTAssertLessThan(landscapeMetrics.frame.height, landscapeMetrics.contentHeight)
+    }
+
+    func testCompactShellUpdateBeforeAndAfterLoadDoesNotCrash() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Upstream UIKit reference requires iOS 26") }
+        let config = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: Connection.self, configurations: config)
+        let controller = MagpieCompactShellController(app: AppModel(), modelContainer: container)
+
+        // Exact makeUIViewController sequence: update called before accessing .view
+        controller.update(
+            selection: .agents,
+            pinnedTabs: TabStore.defaultPinned,
+            unpinnedTabs: TabStore.shared.unpinnedTabs,
+            openMoreOnAppear: false
+        )
+
+        controller.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        controller.view.layoutIfNeeded()
+
+        // 4 pinned tabs + 1 More slot = 5 tabs total (no detached button)
+        XCTAssertEqual(controller.barController.systemBar.tabs.count, TabStore.defaultPinned.count + 1)
+
+        // Switch to an overflow page hosted under the More slot
+        controller.update(
+            selection: .usage,
+            pinnedTabs: TabStore.defaultPinned,
+            unpinnedTabs: TabStore.shared.unpinnedTabs,
+            openMoreOnAppear: false
+        )
+        XCTAssertEqual(controller.barController.systemBar.selectedTab?.identifier, "magpie.tab.more")
+    }
+}

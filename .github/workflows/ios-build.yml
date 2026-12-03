@@ -1,0 +1,89 @@
+name: iOS build and XCTest
+on:
+  push:
+    tags: ['v*']
+  schedule:
+    - cron: '15 2 * * 0'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish the unsigned IPA in a GitHub Release
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Select the newest installed stable Xcode 26
+        run: |
+          sudo xcode-select --switch "$(python3 scripts/select-apple-ci.py xcode)/Contents/Developer"
+          xcodebuild -version
+      - run: brew list --versions xcodegen >/dev/null || brew install xcodegen
+      - run: xcodegen generate
+      - run: swift test --package-path Packages/DSHCore
+      - run: swift test --package-path Packages/T3MobileCore
+      - name: Build for the iOS 17 deployment target
+        run: |
+          xcodebuild -project MagpieOmni.xcodeproj -scheme MagpieOmni -destination 'generic/platform=iOS Simulator' IPHONEOS_DEPLOYMENT_TARGET=17.0 CODE_SIGNING_ALLOWED=NO build-for-testing
+      - name: Run XCTest on an installed iPhone
+        run: |
+          set -eo pipefail
+          udid=$(xcrun simctl list devices available --json | python3 scripts/select-apple-ci.py simulator)
+          xcodebuild test -project MagpieOmni.xcodeproj -scheme MagpieOmni -destination "platform=iOS Simulator,id=$udid" IPHONEOS_DEPLOYMENT_TARGET=17.0 CODE_SIGNING_ALLOWED=NO
+      - name: Archive and package the unsigned app
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          xcodebuild archive -project MagpieOmni.xcodeproj -scheme MagpieOmni -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MagpieOmni.xcarchive" IPHONEOS_DEPLOYMENT_TARGET=17.0 CODE_SIGNING_ALLOWED=NO
+          cd "$RUNNER_TEMP"
+          mkdir Payload
+          ditto MagpieOmni.xcarchive/Products/Applications/MagpieOmni.app Payload/MagpieOmni.app
+          test -d Payload/MagpieOmni.app/PlugIns/TaskIsland.appex
+          ditto -c -k --keepParent Payload MagpieOmni.ipa
+          shasum -a 256 MagpieOmni.ipa > MagpieOmni.ipa.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MagpieOmni-unsigned
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/MagpieOmni.ipa
+            ${{ runner.temp }}/MagpieOmni.ipa.sha256
+  release:
+    needs: build
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: MagpieOmni-unsigned
+      - name: Publish verified artifacts from this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check MagpieOmni.ipa.sha256
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="manual-$GITHUB_RUN_ID"
+          fi
+          gh release create --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --notes 'Unsigned iPhone/iPad build. Re-sign for installation.' -- "$tag" MagpieOmni.ipa MagpieOmni.ipa.sha256
+  notify:
+    needs: [build, release]
+    if: always() && needs.build.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Optional IPA readiness notification
+        env:
+          OMNI_BARK_URL: ${{ secrets.BARK_BASE_URL }}
+          OMNI_BARK_KEY: ${{ secrets.BARK_DEVICE_KEY }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+        run: python3 automation/omni-loop/bark_digest.py --ipa

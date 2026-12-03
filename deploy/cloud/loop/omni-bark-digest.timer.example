@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily upstream digest in UTC
+[Timer]
+OnCalendar=*-*-* 23:55:00 UTC
+Persistent=true
+Unit=omni-bark-digest.service
+[Install]
+WantedBy=timers.target

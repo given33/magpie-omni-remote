@@ -1,0 +1,15 @@
+{
+  "enabled": true,
+  "host": "127.0.0.1",
+  "port": 13081,
+  "actions": false,
+  "terminal": false,
+  "tunnels": [
+    "https://dsh.example.invalid"
+  ],
+  "taskSync": {
+    "role": "cloud",
+    "turnRelay": false,
+    "portableSteps": false
+  }
+}

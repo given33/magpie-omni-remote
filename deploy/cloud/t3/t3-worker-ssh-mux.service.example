@@ -1,0 +1,25 @@
+[Unit]
+Description=Persistent SSH connection for the Codex worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=t3-cloud
+Group=t3-cloud
+RuntimeDirectory=t3-cloud
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/ssh -F /etc/t3-cloud/ssh_config -fNT -o ControlMaster=yes -o ControlPersist=yes -S /run/t3-cloud/worker.mux worker.example.invalid
+ExecStop=/usr/bin/ssh -F /etc/t3-cloud/ssh_config -S /run/t3-cloud/worker.mux -O exit worker.example.invalid
+Restart=always
+RestartSec=2
+TimeoutStartSec=20
+NoNewPrivileges=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

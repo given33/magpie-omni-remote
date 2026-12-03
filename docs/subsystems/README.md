@@ -1,0 +1,24 @@
+# 子系统设计索引
+
+| 边界 | 源码入口与职责 | 验证命令 |
+|---|---|---|
+| Magpie | `MagpieOmni/Features/`、`deploy/cloud/magpie/` 负责网关管理、路由与脱敏策略交换 | `python -m unittest discover -s deploy/tests -v` |
+| DSH | `Packages/DSHCore/`、`hosts/dsh-mobile-link/` 负责任务、宿主身份与转移 | `npm --prefix hosts/dsh-mobile-link test` |
+| T3 Code | `Packages/T3MobileCore/`、`hosts/t3-mobile-link/` 负责工程线程与执行宿主 | `npm --prefix hosts/t3-mobile-link test` |
+| Unified Fleet | `MagpieOmni/Core/`、`MagpieOmni/App/`、`Packages/` 组合域适配器、节点状态和设备选择 | `python scripts/check-omni-project.py`、`node scripts/check-ios-compat.mjs`，Apple 主机执行 XCTest |
+| Cloud Deployment | `deploy/cloud/`、`automation/omni-loop/deployment.py` 负责隔离、滚动激活、冒烟和反向回滚 | `python deploy/cloud/verify-omni-stack.py --self-test`、`python -m unittest discover -s deploy/tests -v` |
+| Auto-Loop | `automation/omni-loop/`、`.github/workflows/upstream-sync.yml` 负责独立候选、审查、状态镜像和夜间复盘 | `python -m unittest discover -s automation/tests -v`、`python scripts/check-workflows.py` |
+
+PR 正文写明修改前后用户或调用方观察到的差别、输入和持久化格式、兼容边界、权限变化、受影响的兄弟节点与验证结果。对照入口逐条核对设计声明和实际行为。涉及两个以上子系统时分别列出影响。接口、路由、认证、状态或部署顺序发生语义变化时，同一 PR 更新此索引和所属运行手册。实现细节调整无需臆造语义变化。
+
+### 通用工作流、Magpie 切换与移动投影
+
+`automation/omni-loop/workflow_planner.py` 从独立授权的队列生成、验证并执行 DAG。`magpie_router.py` 负责管理会话、成员健康、精确推理路由与冷却。主控 journal 驱动 HK、SSE、每日摘要及 `MagpieOmni/Features/Loop/` 两个新分段。原 PR、部署和复盘共享状态服务。运行手册见 `docs/AUTO-LOOP.md`。协议与故障测试运行 `python -m unittest discover -s automation/tests -v`，移动端运行 LoopCenterTests。
+
+三端 Library 绑定、DSH 托管回执、配额与 Token 暂停、设备听写和实时活动、主控协议金丝雀的接口与失败处理见 `docs/ULTIMATE-WORKFLOW.md`。离线回归入口为 `automation/tests/test_omni_synergy.py` 和 `MagpieOmniTests/LoopCenterTests.swift`。
+
+### 连接恢复与只读预览
+
+DSH、T3、Loop 的冷启动预览只保存记录类别、标识摘要和活动标记。实时名称、正文、权限与续传状态来自已认证的连接。缓存按域和节点隔离，最多 32 个文件，每文件 32 KiB、128 行。Loop 恢复同一内存投影时使用最后提交的 SSE 事件 ID。服务端投影由追加日志恢复，跨进程写入会使已编码的响应失效。运行 `python scripts/bench-omni.py --assert-budget` 测量真实快照、Diff 和 DAG 热路径。
+
+T3 的 `orchestration.subscribeShell` 和 `orchestration.subscribeThread` 遵循锁定宿主 `b329243` 的 `packages/contracts/src/orchestrationV2.ts`。Shell 从 `snapshot.snapshotSequence` 建立游标，Thread 从帧顶层的 `snapshotSequence` 建立游标。客户端只在对应投影应用成功后推进 `sequence`，以 `afterSequence` 和 `requestCompletionMarker` 恢复订阅。缺少游标时重新读取快照。DSH 使用已验证的历史记录交集接回宿主分页。切换配对时分别清除旧节点的内存续传状态。

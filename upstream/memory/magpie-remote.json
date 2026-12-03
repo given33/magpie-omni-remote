@@ -1,0 +1,20 @@
+{
+  "project": "magpie-remote",
+  "repository": "zxfccmm4/magpie-remote",
+  "trackingBranch": "main",
+  "branch": "upstream/magpie-remote",
+  "label": "upstream/magpie-remote",
+  "titlePrefix": "[upstream:magpie-remote]",
+  "oldSha": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68",
+  "newSha": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68",
+  "release": null,
+  "commits": [],
+  "modules": [
+    "SwiftUI",
+    "XCTest"
+  ],
+  "conflictPreflight": "baseline",
+  "requiresCloudDeploy": false,
+  "services": [],
+  "forkHealth": null
+}

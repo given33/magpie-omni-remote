@@ -1,0 +1,443 @@
+{
+  "schemaVersion": 2,
+  "routing": {
+    "orchestration": {
+      "provider": "antigravity",
+      "host": "t3code",
+      "model": "gemini-4-neon",
+      "reasoningEffort": "high",
+      "magpieRouteGroup": "loop-orchestration",
+      "failoverGroup": "loop-orchestration",
+      "calls": 0,
+      "completed": 0,
+      "totalMs": 0,
+      "averageMs": null,
+      "lastRouteGroup": null,
+      "status": "idle"
+    },
+    "hard": {
+      "provider": "codex",
+      "host": "codex",
+      "model": "gpt-6.2-astra",
+      "reasoningEffort": "xhigh",
+      "magpieRouteGroup": "loop-hard-backend",
+      "failoverGroup": "loop-hard-backend",
+      "calls": 1,
+      "completed": 1,
+      "totalMs": 75,
+      "averageMs": 75.0,
+      "lastRouteGroup": "loop-hard-backend",
+      "status": "approved"
+    },
+    "medium": {
+      "provider": "codex",
+      "host": "codex",
+      "model": "gpt-6.1-sol",
+      "reasoningEffort": "xhigh",
+      "magpieRouteGroup": "loop-medium-review",
+      "failoverGroup": "loop-medium-review",
+      "calls": 0,
+      "completed": 0,
+      "totalMs": 0,
+      "averageMs": null,
+      "lastRouteGroup": null,
+      "status": "idle"
+    },
+    "fast": {
+      "provider": "dsh",
+      "host": "dsh",
+      "model": "deepseek-4.1-flash",
+      "reasoningEffort": "default",
+      "magpieRouteGroup": "loop-fast-triage",
+      "failoverGroup": "loop-fast-triage",
+      "calls": 0,
+      "completed": 0,
+      "totalMs": 0,
+      "averageMs": null,
+      "lastRouteGroup": null,
+      "status": "idle"
+    }
+  },
+  "decisions": [
+    {
+      "provider": "codex",
+      "host": "magpie",
+      "model": "gpt-6.2-astra",
+      "reasoningEffort": "xhigh",
+      "magpieRouteGroup": "loop-hard-backend",
+      "failoverGroup": "loop-hard-backend",
+      "tier": "hard",
+      "executionHost": "codex",
+      "role": "codexReviewer",
+      "callId": "fixture-call",
+      "taskType": "review",
+      "pr": "example/mobile#42",
+      "project": "magpie",
+      "head": "HEAD_SHA",
+      "status": "started",
+      "durationMs": null,
+      "at": "2026-11-30T12:00:00.275000+00:00",
+      "id": 2
+    },
+    {
+      "provider": "codex",
+      "host": "magpie",
+      "model": "gpt-6.2-astra",
+      "reasoningEffort": "xhigh",
+      "magpieRouteGroup": "loop-hard-backend",
+      "failoverGroup": "loop-hard-backend",
+      "tier": "hard",
+      "executionHost": "codex",
+      "role": "codexReviewer",
+      "callId": "fixture-call",
+      "taskType": "review",
+      "pr": "example/mobile#42",
+      "project": "magpie",
+      "head": "HEAD_SHA",
+      "status": "approved",
+      "durationMs": 75,
+      "at": "2026-11-30T12:00:00.350000+00:00",
+      "id": 3
+    }
+  ],
+  "promotionCandidates": {
+    "smoke-timeout": {
+      "rootCause": "smoke-timeout",
+      "firstQualifiedOn": "2026-11-30",
+      "dates": [
+        "2026-11-28",
+        "2026-11-29",
+        "2026-11-30"
+      ],
+      "target": "docs/code-standards.md",
+      "rule": "Require a regression check for smoke-timeout before rollout."
+    }
+  },
+  "eventId": 10,
+  "eventOffset": 10240,
+  "updatedAt": "2026-11-30T12:00:00.875000+00:00",
+  "nextIpaAt": "2026-12-06T02:15:00+00:00",
+  "upstreams": {
+    "t3code": {
+      "project": "t3code",
+      "repository": "given33/t3code",
+      "trackingBranch": "main",
+      "branch": "upstream/t3code",
+      "label": "upstream/t3code",
+      "titlePrefix": "[upstream:t3code]",
+      "oldSha": "BASE_SHA",
+      "newSha": "BASE_SHA",
+      "release": null,
+      "commits": [],
+      "modules": [
+        "T3MobileCore",
+        "t3-mobile-link"
+      ],
+      "conflictPreflight": "baseline",
+      "requiresCloudDeploy": false,
+      "services": [],
+      "forkHealth": null
+    },
+    "magpie": {
+      "project": "magpie",
+      "repository": "yetone/magpie",
+      "trackingBranch": "main",
+      "branch": "upstream/magpie",
+      "label": "upstream/magpie",
+      "titlePrefix": "[upstream:magpie]",
+      "oldSha": "BASE_SHA",
+      "newSha": "HEAD_SHA",
+      "release": "v1.2",
+      "commits": [
+        "Update gateway"
+      ],
+      "modules": [
+        "Magpie gateway",
+        "policy"
+      ],
+      "conflictPreflight": "baseline",
+      "requiresCloudDeploy": true,
+      "services": [
+        "magpie"
+      ],
+      "forkHealth": null
+    },
+    "dsh": {
+      "project": "dsh",
+      "repository": "deepseek-ai/deepseek-harness",
+      "trackingBranch": "master",
+      "branch": "upstream/dsh",
+      "label": "upstream/dsh",
+      "titlePrefix": "[upstream:dsh]",
+      "oldSha": "BASE_SHA",
+      "newSha": "BASE_SHA",
+      "release": null,
+      "commits": [],
+      "modules": [
+        "DSHCore",
+        "dsh-mobile-link"
+      ],
+      "conflictPreflight": "baseline",
+      "requiresCloudDeploy": false,
+      "services": [],
+      "forkHealth": null
+    },
+    "magpie-remote": {
+      "project": "magpie-remote",
+      "repository": "zxfccmm4/magpie-remote",
+      "trackingBranch": "main",
+      "branch": "upstream/magpie-remote",
+      "label": "upstream/magpie-remote",
+      "titlePrefix": "[upstream:magpie-remote]",
+      "oldSha": "BASE_SHA",
+      "newSha": "BASE_SHA",
+      "release": null,
+      "commits": [],
+      "modules": [
+        "SwiftUI",
+        "XCTest"
+      ],
+      "conflictPreflight": "baseline",
+      "requiresCloudDeploy": false,
+      "services": [],
+      "forkHealth": null
+    }
+  },
+  "prs": {
+    "example/mobile#42": {
+      "difficultyTier": "hard",
+      "harmCheck": {
+        "status": "pass",
+        "reviewedHeadSha": "HEAD_SHA",
+        "findings": []
+      },
+      "evidenceSummary": {
+        "reviewedHeadSha": "HEAD_SHA",
+        "reviewedBaseSha": "BASE_SHA",
+        "harmCheck": "pass",
+        "routes": [
+          {
+            "provider": "dsh",
+            "host": "dsh",
+            "model": "deepseek-4.1-flash",
+            "reasoningEffort": "default",
+            "magpieRouteGroup": "loop-fast-triage",
+            "failoverGroup": "loop-fast-triage",
+            "tier": "fast",
+            "role": "dshReviewer",
+            "approved": true,
+            "summaries": [
+              "Reviewed head"
+            ]
+          },
+          {
+            "provider": "codex",
+            "host": "codex",
+            "model": "gpt-6.2-astra",
+            "reasoningEffort": "xhigh",
+            "magpieRouteGroup": "loop-hard-backend",
+            "failoverGroup": "loop-hard-backend",
+            "tier": "hard",
+            "role": "codexReviewer",
+            "approved": true,
+            "summaries": [
+              "Reviewed head"
+            ]
+          }
+        ],
+        "final": {
+          "provider": "antigravity",
+          "host": "t3code",
+          "model": "gemini-4-neon",
+          "reasoningEffort": "high",
+          "magpieRouteGroup": "loop-orchestration",
+          "failoverGroup": "loop-orchestration",
+          "tier": "orchestration",
+          "approved": true,
+          "summary": "Approve"
+        },
+        "ran": [
+          "Fixture checks"
+        ],
+        "counterexamples": [
+          "Invalid ledger rejected"
+        ],
+        "notRun": [
+          "Device tests"
+        ],
+        "commentId": 812
+      },
+      "worktreeStatus": "released",
+      "orchestrationSteps": [
+        {
+          "provider": "codex",
+          "host": "magpie",
+          "model": "gpt-6.2-astra",
+          "reasoningEffort": "xhigh",
+          "magpieRouteGroup": "loop-hard-backend",
+          "failoverGroup": "loop-hard-backend",
+          "tier": "hard",
+          "executionHost": "codex",
+          "role": "codexReviewer",
+          "callId": "fixture-call",
+          "taskType": "review",
+          "pr": "example/mobile#42",
+          "project": "magpie",
+          "head": "HEAD_SHA",
+          "status": "started",
+          "durationMs": null,
+          "at": "2026-11-30T12:00:00.275000+00:00",
+          "id": 2
+        },
+        {
+          "provider": "codex",
+          "host": "magpie",
+          "model": "gpt-6.2-astra",
+          "reasoningEffort": "xhigh",
+          "magpieRouteGroup": "loop-hard-backend",
+          "failoverGroup": "loop-hard-backend",
+          "tier": "hard",
+          "executionHost": "codex",
+          "role": "codexReviewer",
+          "callId": "fixture-call",
+          "taskType": "review",
+          "pr": "example/mobile#42",
+          "project": "magpie",
+          "head": "HEAD_SHA",
+          "status": "approved",
+          "durationMs": 75,
+          "at": "2026-11-30T12:00:00.350000+00:00",
+          "id": 3
+        }
+      ],
+      "key": "example/mobile#42",
+      "repo": "example/mobile",
+      "number": 42,
+      "project": "magpie",
+      "branch": "upstream/magpie",
+      "fork": false,
+      "head": "HEAD_SHA",
+      "base": "BASE_SHA",
+      "status": "merged",
+      "memory": {
+        "project": "magpie",
+        "repository": "yetone/magpie",
+        "trackingBranch": "main",
+        "branch": "upstream/magpie",
+        "label": "upstream/magpie",
+        "titlePrefix": "[upstream:magpie]",
+        "oldSha": "BASE_SHA",
+        "newSha": "HEAD_SHA",
+        "release": "v1.2",
+        "commits": [
+          "Update gateway"
+        ],
+        "modules": [
+          "Magpie gateway",
+          "policy"
+        ],
+        "conflictPreflight": "baseline",
+        "requiresCloudDeploy": true,
+        "services": [
+          "magpie"
+        ],
+        "forkHealth": null
+      },
+      "ci": "green",
+      "conflictPreflight": "clean",
+      "steps": [
+        {
+          "head": "HEAD_SHA",
+          "status": "preflight",
+          "at": "2026-11-30T12:00:00.200000+00:00",
+          "id": 1
+        },
+        {
+          "status": "merged",
+          "at": "2026-11-30T12:00:00.500000+00:00",
+          "id": 5
+        }
+      ],
+      "mergeSha": "MERGE_SHA",
+      "repairs": 1,
+      "deployAttempts": 1
+    }
+  },
+  "reviews": [
+    {
+      "id": 4,
+      "type": "review",
+      "key": "example/mobile#42",
+      "at": "2026-11-30T12:00:00.425000+00:00",
+      "data": {
+        "provider": "codex",
+        "host": "codex",
+        "model": "gpt-6.2-astra",
+        "reasoningEffort": "xhigh",
+        "magpieRouteGroup": "loop-hard-backend",
+        "failoverGroup": "loop-hard-backend",
+        "role": "codexReviewer",
+        "action": "review",
+        "head": "HEAD_SHA",
+        "tier": "hard",
+        "approved": true,
+        "step": "finished",
+        "summary": "Reviewed head",
+        "findings": {
+          "code_correctness": "Checks passed"
+        }
+      }
+    }
+  ],
+  "deployments": {
+    "aliyun-primary": {
+      "magpie": {
+        "node": "aliyun-primary",
+        "service": "magpie",
+        "status": "healthy",
+        "revision": "MERGE_SHA",
+        "pr": "example/mobile#42",
+        "at": "2026-11-30T12:00:00.650000+00:00"
+      }
+    },
+    "hk-mirror": {
+      "magpie": {
+        "node": "hk-mirror",
+        "service": "magpie",
+        "status": "healthy",
+        "revision": "MERGE_SHA",
+        "pr": "example/mobile#42",
+        "at": "2026-11-30T12:00:00.725000+00:00"
+      }
+    }
+  },
+  "lessons": {
+    "smoke-timeout": {
+      "detail": "Smoke timed out",
+      "days": [
+        "2026-11-28",
+        "2026-11-29",
+        "2026-11-30"
+      ],
+      "promote": true,
+      "promotionCandidate": {
+        "rootCause": "smoke-timeout",
+        "firstQualifiedOn": "2026-11-30",
+        "dates": [
+          "2026-11-28",
+          "2026-11-29",
+          "2026-11-30"
+        ],
+        "target": "docs/code-standards.md",
+        "rule": "Require a regression check for smoke-timeout before rollout."
+      }
+    }
+  },
+  "digests": {
+    "2026-11-30": {
+      "status": "sent",
+      "summary": "Two nodes healthy",
+      "retrospectiveDraft": null
+    }
+  }
+}

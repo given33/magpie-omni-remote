@@ -1,0 +1,133 @@
+{
+  "routingGroups": [
+    {
+      "id": "loop-orchestration",
+      "members": [
+        "orchestration-primary/gemini-4-neon",
+        "orchestration-reserve/gemini-4-neon"
+      ],
+      "routing": "ordered"
+    },
+    {
+      "id": "loop-hard-backend",
+      "members": [
+        "hard-primary/gpt-6.2-astra",
+        "hard-reserve/gpt-6.2-astra"
+      ],
+      "routing": "ordered"
+    },
+    {
+      "id": "loop-medium-review",
+      "members": [
+        "medium-primary/gpt-6.1-sol",
+        "medium-reserve/gpt-6.1-sol"
+      ],
+      "routing": "ordered"
+    },
+    {
+      "id": "loop-fast-triage",
+      "members": [
+        "fast-primary/deepseek-4.1-flash",
+        "fast-reserve/deepseek-4.1-flash"
+      ],
+      "routing": "ordered"
+    }
+  ],
+  "fallbackPolicies": [
+    {
+      "id": "loop-orchestration",
+      "order": [
+        "orchestration-primary/gemini-4-neon",
+        "orchestration-reserve/gemini-4-neon"
+      ]
+    },
+    {
+      "id": "loop-hard-backend",
+      "order": [
+        "hard-primary/gpt-6.2-astra",
+        "hard-reserve/gpt-6.2-astra"
+      ]
+    },
+    {
+      "id": "loop-medium-review",
+      "order": [
+        "medium-primary/gpt-6.1-sol",
+        "medium-reserve/gpt-6.1-sol"
+      ]
+    },
+    {
+      "id": "loop-fast-triage",
+      "order": [
+        "fast-primary/deepseek-4.1-flash",
+        "fast-reserve/deepseek-4.1-flash"
+      ]
+    }
+  ],
+  "maskingRules": [
+    {
+      "id": "logs",
+      "kind": "email",
+      "enabled": true
+    }
+  ],
+  "agentModelPreferences": [
+    {
+      "agent": "orchestration",
+      "models": [
+        "group/loop-orchestration"
+      ]
+    },
+    {
+      "agent": "hard",
+      "models": [
+        "group/loop-hard-backend"
+      ]
+    },
+    {
+      "agent": "medium",
+      "models": [
+        "group/loop-medium-review"
+      ]
+    },
+    {
+      "agent": "fast",
+      "models": [
+        "group/loop-fast-triage"
+      ]
+    }
+  ],
+  "providers": [
+    {
+      "id": "orchestration-primary",
+      "baseURL": "https://orchestration-primary.example.invalid/v1"
+    },
+    {
+      "id": "orchestration-reserve",
+      "baseURL": "https://orchestration-reserve.example.invalid/v1"
+    },
+    {
+      "id": "hard-primary",
+      "baseURL": "https://hard-primary.example.invalid/v1"
+    },
+    {
+      "id": "hard-reserve",
+      "baseURL": "https://hard-reserve.example.invalid/v1"
+    },
+    {
+      "id": "medium-primary",
+      "baseURL": "https://medium-primary.example.invalid/v1"
+    },
+    {
+      "id": "medium-reserve",
+      "baseURL": "https://medium-reserve.example.invalid/v1"
+    },
+    {
+      "id": "fast-primary",
+      "baseURL": "https://fast-primary.example.invalid/v1"
+    },
+    {
+      "id": "fast-reserve",
+      "baseURL": "https://fast-reserve.example.invalid/v1"
+    }
+  ]
+}

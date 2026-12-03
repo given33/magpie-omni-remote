@@ -1,0 +1,28 @@
+[Unit]
+Description=Magpie authenticated cloud gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=magpie-cloud
+Group=magpie-cloud
+StateDirectory=magpie-cloud
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/magpie-cloud
+Environment=HOME=/var/lib/magpie-cloud
+EnvironmentFile=/etc/magpie-cloud/magpie.env
+# The web startup banner includes the login link. Keep it out of the journal.
+StandardOutput=null
+StandardError=null
+ExecStart=/usr/bin/env MAGPIE_ADDR=127.0.0.1:3425 /opt/magpie-cloud/bin/magpie web --gateway --no-open --addr 127.0.0.1:3426
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+CapabilityBoundingSet=
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
