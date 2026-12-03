@@ -10,6 +10,17 @@ private final class ParseCounter: @unchecked Sendable {
     func next() -> Int { lock.lock(); defer { lock.unlock() }; calls += 1; return calls }
 }
 
+private final class SnapshotWriteRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var writes: [Data.WritingOptions] = []
+
+    func record(_ options: Data.WritingOptions) {
+        lock.withLock { writes.append(options) }
+    }
+
+    var options: [Data.WritingOptions] { lock.withLock { writes } }
+}
+
 final class PerformanceTests: XCTestCase {
     func testT3ResumeRequiresAppliedSnapshotAndMonotonicSequence() {
         var cursor = T3SubscriptionCursor()
@@ -85,18 +96,45 @@ final class PerformanceTests: XCTestCase {
     func testSnapshotClosedSchemaIsolationProtectionAndPurge() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
-        let cache = OmniSnapshotCache(directory: root, maxFiles: 2)
+        let recorder = SnapshotWriteRecorder()
+        let cache = OmniSnapshotCache(directory: root, maxFiles: 2) { data, url, options in
+            recorder.record(options)
+            try data.write(to: url, options: options)
+        }
         let marker = "synthetic-credential-marker"
         let one = OmniPreviewRow(.session, id: marker)
         cache.save("dsh:a", rows: [one]); cache.save("t3:a", rows: [])
         let first = await cache.load("dsh:a"), second = await cache.load("t3:a")
         XCTAssertEqual(first, [one]); XCTAssertEqual(second, [])
-        for url in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+        let writes = recorder.options
+        XCTAssertEqual(writes.count, 2)
+        for options in writes + [OmniSnapshotCache.writeOptions] {
+            XCTAssertTrue(options.contains(.atomic))
+            XCTAssertTrue(options.contains(.completeFileProtectionUntilFirstUserAuthentication))
+        }
+
+        let fm = FileManager.default
+        #if targetEnvironment(simulator)
+        let probeURL = root.appending(path: "protection-probe")
+        try Data([1]).write(to: probeURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let probeProtection = try fm.attributesOfItem(atPath: probeURL.path)[.protectionKey]
+        try fm.removeItem(at: probeURL)
+        #endif
+
+        let snapshots = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        XCTAssertEqual(snapshots.count, 2)
+        for url in snapshots {
             let data = try Data(contentsOf: url)
             XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(marker))
             let objects = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
             for row in objects { XCTAssertEqual(Set(row.keys), ["kind", "fingerprint", "active"]) }
-            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            let attrs = try fm.attributesOfItem(atPath: url.path)
+            #if targetEnvironment(simulator)
+            if attrs[.protectionKey] == nil {
+                XCTAssertNil(probeProtection, "Only accept a missing attribute when the control file also omits it")
+                continue
+            }
+            #endif
             XCTAssertEqual(attrs[.protectionKey] as? FileProtectionType, .completeUntilFirstUserAuthentication)
         }
         for _ in 0..<20 { cache.save("dsh:a", rows: [one]) }

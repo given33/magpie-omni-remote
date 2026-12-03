@@ -26,11 +26,20 @@ struct OmniPreviewRow: Codable, Identifiable, Sendable, Equatable {
 final class OmniSnapshotCache: Sendable {
     static let shared = OmniSnapshotCache()
     static let rowLimit = 128
+    static let writeOptions: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+    static let directoryProtection: FileProtectionType = .completeUntilFirstUserAuthentication
     private let queue = DispatchQueue(label: "omni.snapshot.disk", qos: .utility)
     private let directory: URL?
     private let maxFiles: Int
     private let maxBytes = 32 * 1024
-    init(directory: URL? = nil, maxFiles: Int = 32) { self.directory = directory; self.maxFiles = max(1, maxFiles) }
+    private let writer: @Sendable (Data, URL, Data.WritingOptions) throws -> Void
+
+    init(directory: URL? = nil, maxFiles: Int = 32,
+         writer: @escaping @Sendable (Data, URL, Data.WritingOptions) throws -> Void = { try $0.write(to: $1, options: $2) }) {
+        self.directory = directory
+        self.maxFiles = max(1, maxFiles)
+        self.writer = writer
+    }
     private var root: URL { directory ?? URL.cachesDirectory.appending(path: "OmniPreview-v1", directoryHint: .isDirectory) }
     private func file(_ node: String) -> URL {
         root.appending(path: SHA256.hash(data: Data(node.utf8)).map { String(format: "%02x", $0) }.joined())
@@ -53,7 +62,7 @@ final class OmniSnapshotCache: Sendable {
                 let data = try JSONEncoder().encode(Array(rows.prefix(Self.rowLimit)))
                 guard data.count <= maxBytes else { return }
                 try fm.createDirectory(at: root, withIntermediateDirectories: true,
-                    attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+                    attributes: [.protectionKey: Self.directoryProtection])
                 let url = file(node)
                 let others = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
                     .filter { $0.lastPathComponent != url.lastPathComponent }.sorted {
@@ -61,7 +70,7 @@ final class OmniSnapshotCache: Sendable {
                         ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
                     }
                 for old in others.dropFirst(maxFiles - 1) { try fm.removeItem(at: old) }
-                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                try writer(data, url, Self.writeOptions)
             } catch { /* Cache availability never gates an authenticated connection. */ }
         }
     }
