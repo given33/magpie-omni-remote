@@ -19,8 +19,9 @@ final class PairingTests: XCTestCase {
     }
 
     func testWakeUsesOnlyPairedHostsAndExplicitPublicPort() {
-        let lan = Endpoint(host: "\(lan)", port: 443), relay = Endpoint(host: "example.test", port: 443)
-        let routes = [lan, lan, relay]
+        let lanEndpoint = Endpoint(host: lan, port: 443)
+        let relay = Endpoint(host: "example.test", port: 443)
+        let routes = [lanEndpoint, lanEndpoint, relay]
         XCTAssertEqual(Endpoint.wakeRoutes(routes, localPort: nil, publicPort: 8444), [])
         XCTAssertEqual(Endpoint.wakeRoutes(routes, localPort: 3444, publicPort: nil).map(\.authority), ["\(lan):3444"])
         XCTAssertEqual(Endpoint.wakeRoutes(routes, localPort: 3444, publicPort: 8444).map(\.authority), ["\(lan):3444", "example.test:8444"])
