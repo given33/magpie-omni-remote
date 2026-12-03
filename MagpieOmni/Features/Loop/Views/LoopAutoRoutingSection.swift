@@ -38,7 +38,9 @@ struct LoopAutoRoutingSection: View {
             ForEach(routing.switches.reversed()) { change in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(change.groupId).font(.headline)
-                    Text((change.oldMember ?? "等待") + " → " + change.displayReason + " → " + (change.newMember ?? "等待"))
+                    let previous = change.oldMember ?? "等待"
+                    let next = change.newMember ?? "等待"
+                    Text(verbatim: "\(previous) → \(change.displayReason) → \(next)")
                     Text(change.at).font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).magpieLiquidCard()
             }
