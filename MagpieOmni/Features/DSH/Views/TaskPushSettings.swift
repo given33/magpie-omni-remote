@@ -26,7 +26,10 @@ import DSHCore
     private var misses = 0
 
     func bind(_ desk: PairedDesktop?, _ channel: PinnedTransport?) {
-        if let old=current?.id,old != desk?.id {for a in Island.activities where a.attributes.desktopId==old { Task {await a.end(nil,dismissalPolicy:.immediate)} }}
+        if let old = current?.id, old != desk?.id {
+            let ids = Island.activities.filter { $0.attributes.desktopId == old }.map(\.id)
+            Task { for id in ids { await Self.finishActivity(id) } }
+        }
         loop?.cancel(); stopObserving(); uploaded.removeAll(); current=desk; transport=channel; endpoint=desk?.preferred ?? desk?.endpoints.first
         bark=false; island=false; relay=false; busy=false; message=""; misses=0; burstUntil=Date().addingTimeInterval(10)
         if let desk, UserDefaults.standard.bool(forKey:"dsh.island."+desk.id) { island=true;relay=true;observe();Task {await reconcileTokens()} };poll()
@@ -60,22 +63,47 @@ import DSHCore
         misses=0
         // A background push-to-start can wake the app before the transport or LAN route is ready.
         let was=island; bark=status.bark;island=status.island;relay=status.relay;UserDefaults.standard.set(island && relay,forKey:"dsh.island."+desk.id)
-        guard island else {stopObserving(); if was {for a in Island.activities where a.attributes.desktopId==desk.id {await a.end(nil,dismissalPolicy:.immediate)}};return}
+        guard island else {
+            stopObserving()
+            if was {
+                let ids = Island.activities.filter { $0.attributes.desktopId == desk.id }.map(\.id)
+                for id in ids { await Self.finishActivity(id) }
+            }
+            return
+        }
         observe();await reconcileTokens();guard ActivityAuthorizationInfo().areActivitiesEnabled else {message="系统未允许实时活动，可在系统设置中开启。";return}
         for row in status.tasks { if Task.isCancelled || current?.id != desk.id{return};await apply(row, desk.id) }
         if !was && foreground {poll()}
     }
     private func apply(_ r:Row,_ desk:String) async {let s=r.content
-        let content=ActivityContent(state:s,staleDate:Date().addingTimeInterval(180))
-        if let a=Island.activities.first(where:{$0.attributes.desktopId==desk && $0.attributes.sessionId==r.sessionId && $0.attributes.turn==s.turn}) {
-            if s.terminal && !a.content.state.terminal {await a.end(content,dismissalPolicy:s.phase=="completed" ? .immediate : .after(.now.addingTimeInterval(300)))}
-            else if a.content.state.updatedAt<s.updatedAt {await a.update(content)}
+        if let id = Island.activities.first(where: {
+            $0.attributes.desktopId == desk && $0.attributes.sessionId == r.sessionId && $0.attributes.turn == s.turn
+        })?.id {
+            await Self.updateActivity(id, state: s)
         } else if !s.terminal && !r.remoteStarting && foreground && UIApplication.shared.applicationState == .active {
+            let content = ActivityContent(state: s, staleDate: Date().addingTimeInterval(180))
             let attrs=DSHTaskAttributes(desktopId:desk,sessionId:r.sessionId,turn:s.turn)
             do {let a=try Island.request(attributes:attrs,content:content,pushType:relay ? .token:nil);watch(a)}
             catch {message="实时活动未能启动，请检查系统权限及应用签名。"}
         }
     }
+    // Resolve ActivityKit handles where they are used. Only the ID and value-type state cross isolation.
+    private nonisolated static func finishActivity(_ id: String) async {
+        guard let activity = Island.activities.first(where: { $0.id == id }) else { return }
+        await activity.end(nil, dismissalPolicy: .immediate)
+    }
+
+    private nonisolated static func updateActivity(_ id: String, state: DSHTaskAttributes.ContentState) async {
+        guard let activity = Island.activities.first(where: { $0.id == id }) else { return }
+        let previous = activity.content.state
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(180))
+        if state.terminal && !previous.terminal {
+            await activity.end(content, dismissalPolicy: state.phase == "completed" ? .immediate : .after(.now.addingTimeInterval(300)))
+        } else if previous.updatedAt < state.updatedAt {
+            await activity.update(content)
+        }
+    }
+
     private func register(_ key:String,_ token:Data,_ args:[String:Any]) async {
         let text=token.map{String(format:"%02x",$0)}.joined();guard uploaded[key] != text else{return};var b=args;b["token"]=text
         do {_=try await request(b);uploaded[key]=text} catch {} // Retry current tokens during the next foreground sync.
