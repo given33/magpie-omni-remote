@@ -114,6 +114,33 @@ final class SettingsCrashTests: XCTestCase {
         let app = AppModel()
         app.apply(try makeSampleState())
 
+        let suite = "app.magpie.tests.settings-tabs.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = TabStore(defaults: defaults)
+        let overflow = try XCTUnwrap(store.unpinnedTabs.first { $0 == .settings })
+        let morePage = try XCTUnwrap(MorePage(rawValue: overflow.rawValue))
+        let embedded = NavigationStack {
+            morePage.destination.environment(\.magpieEmbeddedNavigation, true)
+        }
+        store.unpinTab(.library)
+        store.pinTab(.settings)
+        let pinned = try XCTUnwrap(store.pinnedTabs.first { $0 == .settings })
+        XCTAssertFalse(store.unpinnedTabs.contains(.settings))
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for route in [AnyView(embedded), AnyView(pinned.destination)] {
+            let host = UIHostingController(rootView: route.environment(app).modelContainer(container))
+            window.rootViewController = host
+            host.view.frame = window.bounds
+            host.view.layoutIfNeeded()
+            XCTAssertTrue(host.view.window === window)
+        }
+
+        // The upstream UIKit reference shell only exists on iOS 26 and later.
+        guard #available(iOS 26.0, *) else { return }
         let controller = MagpieCompactShellController(app: app, modelContainer: container)
         controller.view.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
 
