@@ -21,6 +21,160 @@ struct SettingsView: View {
     }
 }
 
+// MARK: - 全软件设置入口
+
+private struct SettingsConnectionsSectionView: View {
+    @Environment(UnifiedFleetStore.self) private var fleet
+    @Environment(T3DomainStore.self) private var t3
+    @Environment(\.openFleetPanel) private var openFleetPanel
+    @State private var sheet: Sheet?
+    private enum Sheet: String, Identifiable {
+        case pairing, primary, mirror
+        var id: Self { self }
+    }
+
+    var body: some View {
+        @Bindable var fleet = fleet
+        @Bindable var t3 = t3
+        SettingsSectionContainer(String(localized: "连接与设备接力"), icon: "arrow.left.arrow.right", tint: MagpieTheme.cyan) {
+            NavigationLink {
+                ConnectionListView().environment(\.magpieEmbeddedNavigation, true)
+            } label: {
+                SettingsCenterRow(title: String(localized: "Magpie 服务器管理"),
+                                  subtitle: String(localized: "支持 /omni-magpie/ 与 /local-magpie/ 路径前缀"), icon: "server.rack")
+            }
+            SettingsRowDividerView()
+            Button { t3.pairText = ""; sheet = .pairing } label: {
+                SettingsCenterRow(title: String(localized: "配对 T3 Code 宿主"),
+                                  subtitle: t3.active?.host.name ?? String(localized: "扫描或粘贴宿主配对链接"), icon: "qrcode")
+            }
+            SettingsRowDividerView()
+            Button(action: openFleetPanel) {
+                SettingsCenterRow(title: String(localized: "桌面与云端切换"),
+                                  subtitle: String(localized: "Magpie、T3 Code 节点与接力状态"), icon: "desktopcomputer")
+            }
+            SettingsRowDividerView()
+            Button { sheet = .primary } label: {
+                SettingsCenterRow(title: String(localized: "Loop 阿里云主控"),
+                                  subtitle: String(localized: "主控节点地址与设备凭据"), icon: "cloud")
+            }
+            SettingsRowDividerView()
+            Button { sheet = .mirror } label: {
+                SettingsCenterRow(title: String(localized: "Loop 香港镜像"),
+                                  subtitle: String(localized: "镜像节点地址与设备凭据"), icon: "cloud")
+            }
+            SettingsRowDividerView()
+            Toggle(String(localized: "Magpie 自动接力"), isOn: $fleet.policy.automatic)
+                .padding(16)
+            SettingsRowDividerView()
+            Toggle(String(localized: "T3 Code 自动接力"), isOn: $t3.automatic)
+                .padding(16)
+        }
+        .buttonStyle(.plain)
+        .sheet(item: $sheet) { item in
+            switch item {
+            case .pairing: T3PairingView()
+            case .primary: LoopEndpointSheet(store: .shared, initialRole: .primary)
+            case .mirror: LoopEndpointSheet(store: .shared, initialRole: .mirror)
+            }
+        }
+    }
+}
+
+private struct SettingsClientNavigationSectionView: View {
+    @State private var customizing = false
+
+    var body: some View {
+        SettingsSectionContainer(String(localized: "客户端与隐私"), icon: "iphone", tint: MagpieTheme.accent) {
+            Button { customizing = true } label: {
+                SettingsCenterRow(title: String(localized: "自定义底栏"),
+                                  subtitle: String(localized: "选择和排序常用页面"), icon: "slider.horizontal.3")
+            }
+            SettingsRowDividerView()
+            NavigationLink { AppPage.masking.destination.environment(\.magpieEmbeddedNavigation, true) } label: {
+                SettingsCenterRow(title: String(localized: "隐私脱敏规则"),
+                                  subtitle: String(localized: "管理 Magpie 敏感数据过滤"), icon: "shield.lefthalf.filled")
+            }
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $customizing) { TabBarCustomizationSheet() }
+    }
+}
+
+private struct SettingsT3PreferencesSectionView: View {
+    @Environment(T3DomainStore.self) private var t3
+    @State private var hostSettings = false
+
+    private var permission: String {
+        guard let session = t3.session else { return String(localized: "未连接") }
+        return session.actions ? String(localized: "可写") : String(localized: "只读")
+    }
+
+    var body: some View {
+        SettingsSectionContainer(String(localized: "T3 Code 偏好"), icon: "chevron.left.forwardslash.chevron.right", tint: MagpieTheme.purple) {
+            LabeledContent(String(localized: "当前宿主"), value: t3.active?.host.name ?? String(localized: "未配对"))
+                .padding(16)
+            SettingsRowDividerView()
+            LabeledContent(String(localized: "网页状态"), value: t3.session == nil ? String(localized: "未连接") :
+                           t3.ready ? String(localized: "网页已就绪") : String(localized: "正在载入网页"))
+                .padding(16)
+            SettingsRowDividerView()
+            LabeledContent(String(localized: "连接权限"), value: permission)
+                .padding(16)
+            SettingsRowDividerView()
+            LabeledContent(String(localized: "终端权限"), value: t3.session?.actions == true && t3.session?.terminal == true ?
+                           String(localized: "可用") : String(localized: "未授权"))
+                .padding(16)
+            SettingsRowDividerView()
+            Button { hostSettings = true } label: {
+                SettingsCenterRow(title: String(localized: "T3 宿主与 Family"),
+                                  subtitle: String(localized: "安全码、连接探测、接力与撤销配对"), icon: "server.rack")
+            }
+            .buttonStyle(.plain)
+            .disabled(t3.active == nil)
+            Text(String(localized: "工作流、模型与终端偏好由当前 T3 Code 官方前端管理。"))
+                .font(.caption).foregroundStyle(MagpieTheme.textSecondary)
+                .padding(.horizontal, 16).padding(.bottom, 16)
+        }
+        .sheet(isPresented: $hostSettings) { T3SettingsView() }
+    }
+}
+
+private struct SettingsAboutPrivacySectionView: View {
+    var body: some View {
+        SettingsSectionContainer(String(localized: "关于与隐私"), icon: "info.circle", tint: MagpieTheme.cyan) {
+            NavigationLink { AboutView().environment(\.magpieEmbeddedNavigation, true) } label: {
+                SettingsCenterRow(title: String(localized: "版本、致谢与隐私"),
+                                  subtitle: String(localized: "关于 Magpie Omni Remote"), icon: "info.circle")
+            }
+            SettingsRowDividerView()
+            Text(String(localized: "设备凭据保存在本机钥匙串；连接与接力遵循各宿主的授权。"))
+                .font(.caption).foregroundStyle(MagpieTheme.textSecondary).padding(16)
+        }.buttonStyle(.plain)
+    }
+}
+
+private struct SettingsCenterRow: View {
+    let title: String
+    let subtitle: String
+    let icon: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            SettingsGlyphView(icon: icon, tint: MagpieTheme.accent)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(MagpieTheme.textPrimary)
+                Text(subtitle).font(.caption2).foregroundStyle(MagpieTheme.textSecondary)
+            }
+            Spacer(minLength: 6)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(MagpieTheme.textMuted)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
 // MARK: - 弹窗状态聚合
 
 struct SettingsModalState: Sendable {
@@ -78,63 +232,18 @@ struct SettingsPageContent: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                SettingsServerHeroCard(viewModel: viewModel)
-                SettingsStatusBannersView(
-                    errorMessage: viewModel.errorMessage,
-                    actionNotice: viewModel.actionNotice,
-                    configBlocked: (viewModel.settings ?? app.state?.settings)?.configBlocked,
-                    onRepairConfig: {
-                        guard let client = app.client else { return }
-                        Task { _ = await viewModel.repairConfig(client: client) }
+                SettingsConnectionsSectionView()
+                VStack(alignment: .leading, spacing: 14) {
+                    MagpieSectionLabel(title: String(localized: "Magpie 设置"))
+                    SettingsClientNavigationSectionView()
+                    if app.client == nil {
+                        Text(String(localized: "连接 Magpie 后可修改服务器偏好；T3 Code 与 Loop 的连接和设置可独立使用。"))
+                            .font(.callout).foregroundStyle(MagpieTheme.textSecondary)
                     }
-                )
-                SettingsAppearanceSectionView(
-                    viewModel: viewModel,
-                    onUpdateString: updateString,
-                    onUpdateInt: updateInt
-                )
-                SettingsUsageSectionView(
-                    viewModel: viewModel,
-                    onUpdateString: updateString,
-                    onUpdateInt: updateInt,
-                    onUpdateBool: updateBool
-                )
-                SettingsNetworkSectionView(
-                    viewModel: viewModel,
-                    onUpdateBool: updateBool,
-                    onOpenProxies: { modals.showingProxies = true },
-                    onOpenAlertChannels: { modals.showingAlertChannels = true },
-                    onOpenSecurity: { modals.showingSecurity = true }
-                )
-                SettingsModelsSectionView(
-                    viewModel: viewModel,
-                    onUpdateString: updateString,
-                    onUpdateBool: updateBool,
-                    onOpenAgentTuning: { modals.showingAgentTuning = true }
-                )
-                SettingsPrivacySectionView(
-                    viewModel: viewModel,
-                    onUpdateBool: updateBool,
-                    onOpenPrivacyModel: { modals.showingPrivacyModel = true }
-                )
-                SettingsObservabilitySectionView(viewModel: viewModel)
-                SettingsBackupSectionView(
-                    backupError: modals.backupError,
-                    onOpenBackup: { modals.openBackupSheet() },
-                    onOpenImport: { modals.showingBackupImport = true }
-                )
-                SettingsDavsyncSectionView(
-                    davsyncStatus: modals.davsyncStatus,
-                    davsyncResult: modals.davsyncResult,
-                    onOpenDavsync: openDavsync
-                )
-                SettingsAboutSectionView(
-                    viewModel: viewModel,
-                    onUpdateString: updateString,
-                    onOpenServerWhatsNew: { modals.showingServerWhatsNew = true },
-                    onRequestRestart: { modals.showingRestartConfirm = true },
-                    onRequestDisconnect: { modals.showingDisconnect = true }
-                )
+                    magpieSettings.disabled(app.client == nil)
+                }
+                SettingsT3PreferencesSectionView()
+                SettingsAboutPrivacySectionView()
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
@@ -142,11 +251,11 @@ struct SettingsPageContent: View {
             .magpieReadableContent()
         }
         .magpiePageBackground()
-        .navigationTitle(String(localized: "设置"))
+        .navigationTitle(String(localized: "设置中心"))
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .navigationBarTitleDisplayMode(.large)
-        .task {
-            if let client = app.client, viewModel.settings == nil {
+        .task(id: app.activeID) {
+            if let client = app.client {
                 await viewModel.load(client: client)
                 if let loaded = viewModel.settings {
                     app.syncSettings(loaded, from: client)
@@ -172,6 +281,68 @@ struct SettingsPageContent: View {
                     ProgressView().controlSize(.small)
                 }
             }
+        }
+    }
+
+    private var magpieSettings: some View {
+        VStack(spacing: 18) {
+            SettingsServerHeroCard(viewModel: viewModel)
+            SettingsStatusBannersView(
+                errorMessage: viewModel.errorMessage,
+                actionNotice: viewModel.actionNotice,
+                configBlocked: (viewModel.settings ?? app.state?.settings)?.configBlocked,
+                onRepairConfig: {
+                    guard let client = app.client else { return }
+                    Task { _ = await viewModel.repairConfig(client: client) }
+                }
+            )
+            SettingsAppearanceSectionView(
+                viewModel: viewModel,
+                onUpdateString: updateString,
+                onUpdateInt: updateInt
+            )
+            SettingsUsageSectionView(
+                viewModel: viewModel,
+                onUpdateString: updateString,
+                onUpdateInt: updateInt,
+                onUpdateBool: updateBool
+            )
+            SettingsNetworkSectionView(
+                viewModel: viewModel,
+                onUpdateBool: updateBool,
+                onOpenProxies: { modals.showingProxies = true },
+                onOpenAlertChannels: { modals.showingAlertChannels = true },
+                onOpenSecurity: { modals.showingSecurity = true }
+            )
+            SettingsModelsSectionView(
+                viewModel: viewModel,
+                onUpdateString: updateString,
+                onUpdateBool: updateBool,
+                onOpenAgentTuning: { modals.showingAgentTuning = true }
+            )
+            SettingsPrivacySectionView(
+                viewModel: viewModel,
+                onUpdateBool: updateBool,
+                onOpenPrivacyModel: { modals.showingPrivacyModel = true }
+            )
+            SettingsObservabilitySectionView(viewModel: viewModel)
+            SettingsBackupSectionView(
+                backupError: modals.backupError,
+                onOpenBackup: { modals.openBackupSheet() },
+                onOpenImport: { modals.showingBackupImport = true }
+            )
+            SettingsDavsyncSectionView(
+                davsyncStatus: modals.davsyncStatus,
+                davsyncResult: modals.davsyncResult,
+                onOpenDavsync: openDavsync
+            )
+            SettingsAboutSectionView(
+                viewModel: viewModel,
+                onUpdateString: updateString,
+                onOpenServerWhatsNew: { modals.showingServerWhatsNew = true },
+                onRequestRestart: { modals.showingRestartConfirm = true },
+                onRequestDisconnect: { modals.showingDisconnect = true }
+            )
         }
     }
 

@@ -8,9 +8,13 @@ struct ConnectionEditView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppModel.self) private var app
     @State private var viewModel: ConnectionEditViewModel
+    @Query private var connections: [Connection]
+    private let editing: Connection?
+    @State private var confirmingDelete = false
     @State private var importing: ConnectionEditViewModel.CertificateKind?
 
     init(editing: Connection? = nil) {
+        self.editing = editing
         _viewModel = State(initialValue: ConnectionEditViewModel(editing: editing))
     }
 
@@ -23,6 +27,17 @@ struct ConnectionEditView: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .magpieCard(padding: 14, cornerRadius: 18)
                     certificateSection
+                    if editing != nil {
+                        Button(role: .destructive) { confirmingDelete = true } label: {
+                            Label(String(localized: "删除此连接"), systemImage: "trash")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(MagpieTheme.red)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .magpieCard(padding: 12, cornerRadius: 18)
+                        .accessibilityHint(String(localized: "删除服务器配置和本机凭据"))
+                    }
 
                     if let error = viewModel.validationError {
                         errorCard(error)
@@ -59,6 +74,12 @@ struct ConnectionEditView: View {
                     break
                 }
             }
+            .confirmationDialog(String(localized: "删除此连接及本机凭据？"), isPresented: $confirmingDelete, titleVisibility: .visible) {
+                Button(String(localized: "删除连接"), role: .destructive) { deleteConnection() }
+                Button(String(localized: "取消"), role: .cancel) {}
+            } message: {
+                Text(String(localized: "此操作会移除本机保存的服务器配置、凭据与节点配对关系。"))
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(String(localized: "取消")) { dismiss() }
@@ -80,6 +101,28 @@ struct ConnectionEditView: View {
                     .disabled(viewModel.isSaving)
                 }
             }
+        }
+    }
+
+    private func deleteConnection() {
+        guard let editing else { return }
+        let id = editing.id
+        if let family = editing.familyID {
+            for peer in connections where peer.familyID == family && peer.id != id {
+                peer.familyID = nil
+                peer.fleetRole = nil
+            }
+        }
+        context.delete(editing)
+        do {
+            try context.save()
+            if app.activeID == id { app.disconnect() }
+            ClientCertificateStore.delete(for: id.uuidString)
+            KeychainStore.delete(for: id.uuidString)
+            dismiss()
+        } catch {
+            context.rollback()
+            viewModel.validationError = String(localized: "无法删除连接，请重试。")
         }
     }
 
@@ -105,7 +148,7 @@ struct ConnectionEditView: View {
                     Image(systemName: "link")
                         .foregroundStyle(MagpieTheme.cyan)
                         .frame(width: 22)
-                    TextField(String(localized: "服务器地址（如 https://magpie.example.invalid）"), text: $viewModel.urlString)
+                    TextField(String(localized: "服务器地址（可包含路径前缀）"), text: $viewModel.urlString)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
@@ -132,6 +175,10 @@ struct ConnectionEditView: View {
                 }
             }
             .magpieLiquidCard(padding: 16, cornerRadius: 20)
+
+            Text(String(localized: "支持 /omni-magpie/ 与 /local-magpie/ 等路径前缀，保存时保留完整地址。"))
+                .font(.caption)
+                .foregroundStyle(MagpieTheme.textMuted)
 
             Text(viewModel.isEditing
                  ? String(localized: "留空 Web Key 则保持不变。")

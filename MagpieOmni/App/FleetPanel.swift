@@ -2,63 +2,56 @@ import SwiftData
 import SwiftUI
 
 struct FleetPanel: View {
-    @Binding var domain: OmniDomain
     @Bindable var fleet: UnifiedFleetStore
     let connections: [Connection]
     let topology: OmniTopologySummary
-    /// 配对请求交给壳层：等本 Sheet 真正 dismiss 后再呈现配对界面。
-    @Binding var pendingPairing: OmniDomain?
+    /// 交给壳层等当前 Sheet 退场后呈现配对界面。
+    @Binding var pendingPairing: Bool
     @Environment(T3DomainStore.self) private var t3
-    @Environment(DSHDomainStore.self) private var dsh
     @Environment(AppModel.self) private var app
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @State private var domain = OmniDomain.magpie
     @State private var desktop: UUID?
     @State private var cloud: UUID?
     @State private var message: String?
     @State private var adding = false
+    @State private var editingLoop: LoopNodeRole?
+    @State private var switchingAll = false
 
+    private let engines: [OmniDomain] = [.magpie, .t3code]
+    private var loop: LoopStore { .shared }
     private var nodes: [FleetNode] { fleet.nodes.filter { $0.service == domain } }
+    private var busy: Bool {
+        if switchingAll || fleet.switchingDomain != nil { return true }
+        if case .switching = fleet.state { return true }
+        return false
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                // 拓扑直接铺成分组行，不再套一层卡片：分组列表本身已经是卡片。
-                Section(String(localized: "Magpie 网关 → 工作台")) { topologyRows }
-                Section(String(localized: "自动循环")) {
-                    NavigationLink {
-                        LoopCenterView().environment(\.magpieEmbeddedNavigation, true)
-                    } label: {
-                        LoopNodeStatus(store: .shared)
-                    }
-                }
-                Section(String(localized: "按域管理")) {
-                    Picker(String(localized: "工作台"), selection: $domain) {
-                        ForEach(OmniDomain.allCases) { item in Text(item.title).tag(item) }
+                Section(String(localized: "桌面 ↔ 云端")) { topologyRows }
+                Section(String(localized: "分域管理")) {
+                    Picker(String(localized: "引擎"), selection: $domain) {
+                        ForEach(engines) { item in Text(item.title).tag(item) }
                     }.pickerStyle(.segmented)
                 }
                 Section(String(localized: "节点")) {
                     if nodes.isEmpty { Text(String(localized: "尚未配置节点")).foregroundStyle(.secondary) }
                     ForEach(nodes) { node in nodeRow(node) }
-                    if domain == .magpie { Button(String(localized: "添加连接")) { adding = true } }
+                    if domain == .magpie { Button(String(localized: "添加 Magpie 连接")) { adding = true } }
                 }
                 if domain == .t3code {
-                    Section(String(localized: "T3 接力")) {
+                    Section(String(localized: "T3 Code 接力")) {
                         Toggle(String(localized: "断线后自动接力"), isOn: Binding(get: { t3.automatic }, set: { t3.automatic = $0 }))
-                        Button(String(localized: "配对 T3 宿主")) { pendingPairing = .t3code; dismiss() }
-                        if let message = t3.problem { Text(message).foregroundStyle(MagpieTheme.amber) }
-                    }
-                }
-                if domain == .dsh {
-                    Section(String(localized: "DSH 接力")) {
-                        Toggle(String(localized: "断线后接力同一会话"), isOn: Binding(get: { dsh.automatic }, set: { dsh.automatic = $0 }))
-                        if let problem = dsh.problem { Text(problem).foregroundStyle(MagpieTheme.amber) }
-                        Button(String(localized: "扫码或粘贴配对链接")) { pendingPairing = .dsh; dismiss() }
+                        Button(String(localized: "配对 T3 Code 宿主")) { pendingPairing = true; dismiss() }
+                        if let problem = t3.problem { Text(problem).foregroundStyle(MagpieTheme.amber) }
                     }
                 }
                 if domain == .magpie {
-                    Section(String(localized: "桌面与云端配对")) {
-                        Picker(String(localized: "桌面节点"), selection: $desktop) { choices(excluding: cloud) }
+                    Section(String(localized: "Magpie 本地与云端配对")) {
+                        Picker(String(localized: "本地节点"), selection: $desktop) { choices(excluding: cloud) }
                         Picker(String(localized: "云端节点"), selection: $cloud) { choices(excluding: desktop) }
                         Button(String(localized: "配对节点")) { pair() }.disabled(desktop == nil || cloud == nil)
                         ForEach(nodes.filter { $0.role == .desktop && $0.familyID != nil }) { node in
@@ -69,15 +62,38 @@ struct FleetPanel: View {
                             }
                         }
                     }
-                    Section(String(localized: "接力策略")) {
+                    Section(String(localized: "Magpie 接力策略")) {
                         Toggle(String(localized: "自动接力"), isOn: $fleet.policy.automatic)
                         Toggle(String(localized: "局域网优先桌面"), isOn: $fleet.policy.preferLAN)
                         if case .failed = fleet.state { Text(app.errorMessage ?? String(localized: "切换失败")) }
                         if let message { Text(message) }
                     }
                 }
+                Section {
+                    LoopNodeStatus(store: loop)
+                    ForEach(LoopNodeRole.allCases) { role in
+                        Button { loop.select(role) } label: {
+                            HStack {
+                                Label(role == .primary ? String(localized: "阿里云主控") : String(localized: "香港镜像"), systemImage: "cloud")
+                                Spacer()
+                                if loop.selected == role { Image(systemName: "checkmark") }
+                            }
+                        }
+                        .disabled(!loop.endpoints.contains(where: { $0.role == role }))
+                        Button(role == .primary ? String(localized: "设置主控节点") : String(localized: "设置镜像节点")) {
+                            editingLoop = role
+                        }
+                    }
+                    NavigationLink(String(localized: "打开 Loop 中心")) {
+                        LoopCenterView().environment(\.magpieEmbeddedNavigation, true)
+                    }
+                } header: {
+                    Text(String(localized: "Loop · 主控 ↔ 镜像"))
+                } footer: {
+                    Text(String(localized: "Loop 使用独立的云端主控与镜像，按需选择状态节点。"))
+                }
             }
-            .modifier(LoopObservation(store: .shared))
+            .modifier(LoopObservation(store: loop))
             .navigationTitle(String(localized: "设备接力"))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -85,11 +101,12 @@ struct FleetPanel: View {
                 }
             }
             .sheet(isPresented: $adding) { ConnectionEditView() }
+            .sheet(item: $editingLoop) { role in LoopEndpointSheet(store: loop, initialRole: role) }
         }
     }
 
     @ViewBuilder private var topologyRows: some View {
-        ForEach(OmniDomain.allCases) { item in
+        ForEach(engines) { item in
             let node = topology.active[item]
             HStack {
                 if node?.health == .online { MagpiePulseDot(color: MagpieTheme.green) }
@@ -105,28 +122,30 @@ struct FleetPanel: View {
                 }
             }.accessibilityElement(children: .combine)
         }
-        Text("\(modeLabel) · 备用节点就绪 \(topology.readyDomains.count)/3").font(.subheadline)
+        Text("\(modeLabel) · 备用节点就绪 \(topology.readyDomains.intersection(Set(engines)).count)/2")
+            .font(.subheadline)
         ViewThatFits(in: .horizontal) {
             HStack { switchButtons }
             VStack(alignment: .leading) { switchButtons }
-        }.disabled(fleet.switchingDomain != nil)
-        if let item = fleet.switchingDomain { ProgressView("正在检查 \(item.title)") }
+        }.disabled(busy)
+        Text(String(localized: "全量切换适用于 Magpie 与 T3 Code。"))
+            .font(.caption).foregroundStyle(.secondary)
+        if busy { ProgressView(String(localized: "正在检查并切换节点…")) }
         if let report = fleet.lastReport {
-            ForEach(OmniDomain.allCases) { item in
+            ForEach(engines) { item in
                 if let outcome = report.results[item] { Text("\(item.title) · \(outcome.label)").font(.caption) }
             }
         }
     }
 
     private func nodeRow(_ node: FleetNode) -> some View {
-        let activeID = domain == .dsh ? dsh.activeID : domain == .t3code ? t3.activeID : app.activeID
+        let activeID = domain == .t3code ? t3.activeID : app.activeID
         let isActive = activeID == node.id
         let isSwitching: Bool = { if case .switching(let id) = fleet.state { return id == node.id }; return false }()
         return Button {
             MagpieHaptics.selection()
             Task {
-                if domain == .dsh { await fleet.select(node, using: DSHFleetAdapter(store: dsh)) }
-                else if domain == .t3code { await fleet.select(node, using: T3FleetAdapter(store: t3)) }
+                if domain == .t3code { await fleet.select(node, using: T3FleetAdapter(store: t3)) }
                 else { await fleet.select(node, using: MagpieFleetAdapter(app: app)) }
             }
         } label: {
@@ -142,23 +161,26 @@ struct FleetPanel: View {
                 if isActive { Image(systemName: "checkmark") }
             }
         }
-        .disabled(fleet.switchingDomain != nil || isSwitching)
+        .disabled(busy)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     private var modeLabel: String {
-        switch topology.mode {
-        case .desktopPreferred: String(localized: "桌面优先")
-        case .cloudPreferred: String(localized: "云端优先")
-        case .custom: String(localized: "按域独立")
-        }
+        let active = engines.compactMap { topology.active[$0] }
+        if active.count == 2, active.allSatisfy({ $0.role == .desktop }) { return String(localized: "桌面优先") }
+        if active.count == 2, active.allSatisfy({ $0.role == .cloud }) { return String(localized: "云端优先") }
+        return String(localized: "按域独立")
     }
+
     @ViewBuilder private var switchButtons: some View {
         ForEach([FleetNode.Role.desktop, .cloud], id: \.self) { role in
             Button(role == .desktop ? String(localized: "全量切桌面") : String(localized: "全量切云端")) {
-                Task { _ = await fleet.switchAll(to: role, adapters: [MagpieFleetAdapter(app: app),
-                                     DSHFleetAdapter(store: dsh), T3FleetAdapter(store: t3)]) }
+                switchingAll = true
+                Task {
+                    defer { switchingAll = false }
+                    _ = await fleet.switchAll(to: role, adapters: [MagpieFleetAdapter(app: app), T3FleetAdapter(store: t3)])
+                }
             }.buttonStyle(.bordered).fixedSize(horizontal: true, vertical: false)
         }
     }

@@ -98,6 +98,9 @@ struct AgentsView: View {
             .navigationTitle(String(localized: "Agents"))
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { FleetToolbarButton() }
+            }
             .navigationDestination(for: AgentRoute.self) { route in
                 AgentDetailView(agentID: route.id)
                     .magpieZoomDestination(id: route.id, in: zoomNamespace)

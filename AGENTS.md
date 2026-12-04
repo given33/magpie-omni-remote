@@ -1,6 +1,6 @@
 # Project conventions
 
-Product UI is pure SwiftUI. WebKit and WKWebView are prohibited.
+Magpie and Loop product UI is pure SwiftUI. The sole browser exception is the audited official T3 Code mobile container, limited to the two files named in scripts/t3-web-container.mjs. It requires leaf P-256 SPKI pinning, isolated host data, strict session cookies and origin checks.
 
 Use only Apple frameworks and repository-local code. Keep Magpie, DSH and T3 Code behind the unified domain and adapter contracts. Use `@Observable` main-actor stores, `MagpieTheme` colors and `MagpieLiquidGlass` surfaces. Keep network work off the rendering path. Preserve keyboard navigation, Dynamic Type and the system Reduce Motion preference.
 

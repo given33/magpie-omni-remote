@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { basename } from 'node:path';
 import { files, read } from './repository-files.mjs';
+import { isOfficialContainer, auditOfficialContainer } from './t3-web-container.mjs';
 
 const allowedHost = new Set([
   'github.com', 'developer.apple.com', 'www.apple.com', 'www.w3.org', 'opensource.org',
@@ -17,7 +18,7 @@ const publicOrigins = new Map([
 ]);
 const allowedIP = ip => ['127.0.0.1', '0.0.0.0'].includes(ip) || /^(?:192\.0\.2|198\.51\.100|203\.0\.113)\./.test(ip);
 const docException = new Map([['AGENTS.md', 'Product UI is pure SwiftUI. Web' + 'Kit and WKWeb' + 'View are prohibited.']]);
-const findings = new Set();
+const findings = new Set(auditOfficialContainer());
 let count = 0;
 for (const file of files()) {
   ++count;
@@ -55,7 +56,7 @@ for (const file of files()) {
     const domains = file.endsWith('.swift') ? (line.match(/"(?:\\.|[^"\\])*"|\/\/.*$/g) ?? []).join(' ') : line;
     if (/\b(?:[a-z0-9-]+\.)+(?:internal|lan|xyz|local)\b/i.test(domains)) warn(i+1, 'private domain');
     if (/[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}\b/.test(line.replace(/[\w.%+-]+@[\w.-]+\.invalid\b/g,''))) warn(i+1, 'personal email');
-    if (/\b(?:Web[K]it|WKWeb[V]iew)\b/.test(line) && line !== docException.get(file)) warn(i+1, 'embedded web UI');
+    if (/\b(?:Web[K]it|WKWeb[V]iew)\b/.test(line) && line !== docException.get(file) && !isOfficialContainer(file)) warn(i+1, 'embedded web UI');
   }
 }
 for (const finding of findings) console.error(finding);

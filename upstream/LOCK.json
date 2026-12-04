@@ -42,6 +42,13 @@
       "url": "https://github.com/zxfccmm4/magpie-remote",
       "branch": "main",
       "commit": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68"
+    },
+    {
+      "repository": "given33/t3code-mobile-open",
+      "url": "https://github.com/given33/t3code-mobile-open",
+      "branch": "main",
+      "commit": "34bfad8e9909e5781d2e545d569211324043eb51",
+      "provenance": "docs/subsystems/t3-official-container.md"
     }
   ]
 }

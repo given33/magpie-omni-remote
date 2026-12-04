@@ -4,7 +4,7 @@
 |---|---|---|
 | Magpie | `MagpieOmni/Features/`、`deploy/cloud/magpie/` 负责网关管理、路由与脱敏策略交换 | `python -m unittest discover -s deploy/tests -v` |
 | DSH | `Packages/DSHCore/`、`hosts/dsh-mobile-link/` 负责任务、宿主身份与转移 | `npm --prefix hosts/dsh-mobile-link test` |
-| T3 Code | `Packages/T3MobileCore/`、`hosts/t3-mobile-link/` 负责工程线程与执行宿主 | `npm --prefix hosts/t3-mobile-link test` |
+| T3 Code | `Features/T3Code/` 官方前端容器、`Packages/T3MobileCore/` 协议、`hosts/t3-mobile-link/` 宿主，详见 [容器边界](t3-official-container.md) | `npm --prefix hosts/t3-mobile-link test` |
 | Unified Fleet | `MagpieOmni/Core/`、`MagpieOmni/App/`、`Packages/` 组合域适配器、节点状态和设备选择 | `python scripts/check-omni-project.py`、`node scripts/check-ios-compat.mjs`，Apple 主机执行 XCTest |
 | Cloud Deployment | `deploy/cloud/`、`automation/omni-loop/deployment.py` 负责隔离、滚动激活、冒烟和反向回滚 | `python deploy/cloud/verify-omni-stack.py --self-test`、`python -m unittest discover -s deploy/tests -v` |
 | Auto-Loop | `automation/omni-loop/`、`.github/workflows/upstream-sync.yml` 负责独立候选、审查、状态镜像和夜间复盘 | `python -m unittest discover -s automation/tests -v`、`python scripts/check-workflows.py` |
@@ -24,3 +24,5 @@ DSH、T3、Loop 的冷启动预览只保存记录类别、标识摘要和活动�
 T3 的 `orchestration.subscribeShell` 和 `orchestration.subscribeThread` 遵循锁定宿主 `b329243` 的 `packages/contracts/src/orchestrationV2.ts`。Shell 从 `snapshot.snapshotSequence` 建立游标，Thread 从帧顶层的 `snapshotSequence` 建立游标。客户端只在对应投影应用成功后推进 `sequence`，以 `afterSequence` 和 `requestCompletionMarker` 恢复订阅。缺少游标时重新读取快照。DSH 使用已验证的历史记录交集接回宿主分页。切换配对时分别清除旧节点的内存续传状态。
 
 Auto-Loop 的难度契约采用六个角色，模型顺序和 Gemini ACP 边界见 `../ULTIMATE-WORKFLOW.md`。相邻边界为 Magpie 五组路由、T3 Code Gemini ACP 适配器及移动端 v2 快照；公开 tier 枚举保持四档，并新增 difficultyRole。验证同时覆盖 `automation/tests`、`deploy/tests` 与 `deploy/cloud/verify-omni-stack.py --self-test`。
+
+当前移动端以 Magpie 原版壳为入口，默认底栏为 Agents / 用量 / 路由 / 会话（T3 Code）/ 更多；DSH 不再是独立前端域。T3 是严格限定路径的官方网页容器例外，Magpie 与 Loop 继续使用原生 SwiftUI；右上 Fleet 与“更多 → 设置中心”共享当前域存储。

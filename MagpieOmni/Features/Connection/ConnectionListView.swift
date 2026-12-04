@@ -9,9 +9,11 @@ struct ConnectionListView: View {
     @Environment(\.modelContext) private var context
     @State private var showAdd = false
     @State private var editing: Connection?
+    @State private var pendingDelete: Connection?
+    @State private var deletionError: String?
 
     var body: some View {
-        NavigationStack {
+        MagpieNavigationContainer {
             ScrollView {
                 VStack(spacing: 20) {
                     // MARK: - 官方品牌 Header
@@ -78,7 +80,24 @@ struct ConnectionListView: View {
             .magpiePageBackground()
             .navigationTitle("Magpie Remote")
             .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog(String(localized: "删除此连接及本机凭据？"), isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ), titleVisibility: .visible) {
+                Button(String(localized: "删除连接"), role: .destructive) {
+                    if let connection = pendingDelete { delete(connection) }
+                    pendingDelete = nil
+                }
+                Button(String(localized: "取消"), role: .cancel) { pendingDelete = nil }
+            }
+            .alert(String(localized: "无法删除连接"), isPresented: Binding(
+                get: { deletionError != nil },
+                set: { if !$0 { deletionError = nil } }
+            )) {
+                Button(String(localized: "完成"), role: .cancel) { deletionError = nil }
+            } message: { Text(deletionError ?? "") }
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { FleetToolbarButton() }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         showAdd = true
@@ -258,23 +277,29 @@ struct ConnectionListView: View {
             Button { editing = connection } label: {
                 Label(String(localized: "编辑连接"), systemImage: "pencil")
             }
-            Button(role: .destructive) { delete(connection) } label: {
+            Button(role: .destructive) { pendingDelete = connection } label: {
                 Label(String(localized: "删除连接"), systemImage: "trash")
             }
         }
     }
 
     private func delete(_ connection: Connection) {
-        if app.activeID == connection.id { app.disconnect() }
+        let id = connection.id
         if let family = connection.familyID {
-            for peer in connections where peer.familyID == family && peer.id != connection.id {
+            for peer in connections where peer.familyID == family && peer.id != id {
                 peer.familyID = nil
                 peer.fleetRole = nil
             }
         }
-        ClientCertificateStore.delete(for: connection.id.uuidString)
-        KeychainStore.delete(for: connection.id.uuidString)
         context.delete(connection)
-        try? context.save()
+        do {
+            try context.save()
+            if app.activeID == id { app.disconnect() }
+            ClientCertificateStore.delete(for: id.uuidString)
+            KeychainStore.delete(for: id.uuidString)
+        } catch {
+            context.rollback()
+            deletionError = String(localized: "服务器配置未能保存，请重试。")
+        }
     }
 }

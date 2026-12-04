@@ -34,7 +34,7 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
         case .usage: return String(localized: "用量统计")
         case .masking: return String(localized: "脱敏规则")
         case .plugins: return String(localized: "扩展插件")
-        case .settings: return String(localized: "客户端设置")
+        case .settings: return String(localized: "设置中心")
         case .about: return String(localized: "关于")
         case .more: return String(localized: "更多")
         }
@@ -62,7 +62,7 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .agents: return String(localized: "智能体与执行器")
-        case .sessions: return String(localized: "历史对话与记录")
+        case .sessions: return String(localized: "T3 Code 项目、线程与 Loop")
         case .library: return String(localized: "技能、指令与记忆")
         case .providers: return String(localized: "模型接入与鉴权")
         case .loop: return String(localized: "上游 PR、分级审查与双机发布")
@@ -72,7 +72,7 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
         case .usage: return String(localized: "消耗与配额走势")
         case .masking: return String(localized: "敏感数据过滤")
         case .plugins: return String(localized: "扩展插件与市场")
-        case .settings: return String(localized: "服务器与偏好设置")
+        case .settings: return String(localized: "连接、设备接力与全部偏好")
         case .about: return String(localized: "版本、致谢与隐私")
         case .more: return String(localized: "全部页面与系统设置")
         }
@@ -125,20 +125,38 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
     @ViewBuilder
     var destination: some View {
         switch self {
-        case .agents: AgentsView()
-        case .sessions: SessionsView()
-        case .library: LibraryView()
-        case .providers: ProvidersView()
+        case .agents: MagpiePageGate { AgentsView() }
+        case .sessions: T3RootView()
+        case .library: MagpiePageGate { LibraryView() }
+        case .providers: MagpiePageGate { ProvidersView() }
         case .loop: LoopCenterView()
-        case .routing: RoutingView()
-        case .groups: GroupsView()
-        case .gateway: GatewayView()
-        case .usage: UsageView()
-        case .masking: MaskingView()
-        case .plugins: PluginsView()
+        case .routing: MagpiePageGate { RoutingView() }
+        case .groups: MagpiePageGate { GroupsView() }
+        case .gateway: MagpiePageGate { GatewayView() }
+        case .usage: MagpiePageGate { UsageView() }
+        case .masking: MagpiePageGate { MaskingView() }
+        case .plugins: MagpiePageGate { PluginsView() }
         case .settings: SettingsView()
         case .about: AboutView()
         case .more: MoreView()
+        }
+    }
+}
+
+/// Magpie 的连接状态只影响本域页面，T3 Code、Loop 与设置保持独立可达。
+private struct MagpiePageGate<Content: View>: View {
+    @Environment(AppModel.self) private var app
+    private let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        if app.isConnected {
+            content().id(app.activeID)
+        } else {
+            ConnectionListView()
         }
     }
 }
@@ -151,7 +169,7 @@ final class TabStore {
 
     static let minPinned = 2
     static let maxPinned = 4
-    static let defaultPinned: [AppPage] = [.agents, .sessions, .library, .providers]
+    static let defaultPinned: [AppPage] = [.agents, .usage, .routing, .sessions]
 
     private let defaults: UserDefaults
     private let storageKey: String
@@ -226,7 +244,6 @@ struct MainTabView: View {
         #endif
         return .agents
     }()
-    @State private var showCustomization = false
 
     var body: some View {
         Group {
@@ -260,41 +277,21 @@ struct MainTabView: View {
             }
         }
         .tint(MagpieTheme.accent)
-        .sheet(isPresented: $showCustomization) { TabBarCustomizationSheet() }
     }
 
     @ViewBuilder private var compactTabs: some View {
         if #available(iOS 26.0, *) {
-            TabView(selection: $selection) {
+            TabView(selection: compactSelection) {
                 ForEach(store.pinnedTabs) { page in
                     Tab(page.shortTitle, systemImage: page.icon, value: page) { page.destination }
                 }
-                Tab(AppPage.more.shortTitle, systemImage: AppPage.more.icon, value: overflowPage) {
-                    overflowPage.destination.id(overflowPage)
+                Tab(AppPage.more.shortTitle, systemImage: AppPage.more.icon, value: AppPage.more) {
+                    MoreView()
                 }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
-            .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
-                // A native Menu also supports holding and sliding to an overflow destination.
-                Menu {
-                    ForEach(store.unpinnedTabs) { page in
-                        Button { selection = page } label: { Label(page.title, systemImage: page.icon) }
-                    }
-                    Divider()
-                    Button { showCustomization = true } label: { Label("自定义底栏", systemImage: "slider.horizontal.3") }
-                } label: {
-                    // 用「全部页面」网格图标与第 5 个 Tab 的省略号区分开。
-                    Image(systemName: "square.grid.2x2")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .magpieLiquidCapsule(interactive: true)
-                }
-                .accessibilityLabel(String(localized: "全部页面"))
-                .padding(.trailing, 12)
-            }
         } else {
-            TabView(selection: Binding(get: { store.pinnedTabs.contains(selection) ? selection : AppPage.more },
-                                       set: { selection = $0 })) {
+            TabView(selection: compactSelection) {
                 ForEach(store.pinnedTabs) { page in
                     page.destination.tabItem { Label(page.shortTitle, systemImage: page.icon) }.tag(page)
                 }
@@ -303,17 +300,19 @@ struct MainTabView: View {
         }
     }
 
+    private var compactSelection: Binding<AppPage> {
+        Binding(get: { store.pinnedTabs.contains(selection) ? selection : .more },
+                set: { selection = $0 })
+    }
+
     /// 侧栏「全部页面」：不含「更多」、系统页与已固定页面。
     private var sidebarPages: [AppPage] {
         AppPage.allCases.filter { $0 != .more && $0 != .settings && $0 != .about && !store.pinnedTabs.contains($0) }
     }
 
-    /// 侧栏「系统」：未被固定到底部栏的设置与关于。
-    private var systemPages: [AppPage] {
-        [AppPage.settings, AppPage.about].filter { !store.pinnedTabs.contains($0) }
-    }
+    /// 侧栏也沿用「更多 → 设置中心」的统一入口。
+    private var systemPages: [AppPage] { [.more] }
 
-    private var overflowPage: AppPage { store.unpinnedTabs.contains(selection) ? selection : .more }
 }
 
 // MARK: - 底部栏自定义配置 Sheet
@@ -379,11 +378,7 @@ struct TabBarCustomizationSheet: View {
                 } header: {
                     Text(String(localized: "显示在底部栏（\(store.pinnedTabs.count)/4，可拖动排序）"))
                 } footer: {
-                    if #available(iOS 26.0, *) {
-                        Text(String(localized: "底部栏至少保留 2 个、最多 4 个标签；第 5 个入口固定为「全部页面」液态按钮，按住底栏拖向它可直接滑选页面。"))
-                    } else {
-                        Text(String(localized: "底部栏至少保留 2 个、最多 4 个标签；第 5 个标签固定为「更多」页，其余页面在「更多」里打开。"))
-                    }
+                    Text(String(localized: "底部栏至少保留 2 个、最多 4 个标签；第 5 个标签固定为「更多」页，其余页面在「更多」里打开。"))
                 }
 
                 // 菜单中的其他标签

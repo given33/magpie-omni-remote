@@ -76,6 +76,7 @@ struct RoutingView: View {
             .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: String(localized: "搜索模型、提供方、Agent 或会话…"))
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { FleetToolbarButton() }
                 // 1. 账号脱敏遮蔽开关 (Web 1:1 Hide accounts)
                 ToolbarItem(placement: .topBarLeading) {
                     Button {

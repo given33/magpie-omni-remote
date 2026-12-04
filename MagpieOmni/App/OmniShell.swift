@@ -20,19 +20,18 @@ struct OmniShell: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scene
     @Query(sort: \Connection.createdAt) private var connections: [Connection]
-    @AppStorage("omni.domain") private var domain = OmniDomain.magpie
     @State private var fleet = UnifiedFleetStore()
     @State private var t3 = T3DomainStore()
     @State private var dsh = DSHDomainStore()
     @State private var route = NetworkRoute()
     private enum Panel: Identifiable, Hashable {
-        case fleet, loop(OmniLoopLink)
+        case fleet, loopCenter, loop(OmniLoopLink), t3Pairing
         var id: Self { self }
     }
     @State private var panel: Panel?
     /// 配对请求先落到这里：只有当前 Sheet 真正 dismiss 之后才呈现配对界面，
     /// 否则在 Sheet 还在退场时触发的配对 Sheet 会被系统直接丢弃（跨 Sheet 竞态）。
-    @State private var pendingPairing: OmniDomain?
+    @State private var pendingPairing = false
     @State private var pairingLink: String?
 
     private var inventory: [FleetNode] {
@@ -43,25 +42,13 @@ struct OmniShell: View {
         } + dsh.fleetNodes + t3.fleetNodes
     }
     private var topology: OmniTopologySummary {
-        let ids: [OmniDomain: UUID?] = [.magpie: app.activeID, .dsh: dsh.activeID, .t3code: t3.activeID]
+        let ids: [OmniDomain: UUID?] = [.magpie: app.activeID, .t3code: t3.activeID]
         return .init(nodes: fleet.nodes, activeIDs: ids.compactMapValues { $0 })
     }
     private struct MonitorKey: Equatable { let nodes: [FleetNode]; let revisions: [UUID?]; let foreground: Bool }
 
     var body: some View {
-        Group {
-            if domain == .magpie {
-                RootView()
-            } else if domain == .dsh {
-                DSHRootView()
-            } else {
-                T3RootView()
-            }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            UnifiedFleetPillBar(domain: $domain, topology: topology,
-                                busy: fleet.switchingDomain != nil, state: fleet.state, openFleet: { panel = .fleet })
-        }
+        RootView()
         .sheet(item: $panel, onDismiss: { flushPairing() }) { item in
             switch item {
             case .loop(let link):
@@ -79,28 +66,32 @@ struct OmniShell: View {
                         }
                     }
                 }.modifier(LoopObservation(store: .shared))
+            case .loopCenter:
+                NavigationStack {
+                    LoopCenterView()
+                        .environment(\.magpieEmbeddedNavigation, true)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(String(localized: "完成")) { panel = nil }
+                            }
+                        }
+                }
+            case .t3Pairing:
+                T3PairingView()
             case .fleet:
-                // Sheet 继承呈现者的 environment，dsh / t3 / fleet 已在下面注入，无需重复注入。
-                FleetPanel(domain: $domain, fleet: fleet, connections: connections, topology: topology,
+                FleetPanel(fleet: fleet, connections: connections, topology: topology,
                            pendingPairing: $pendingPairing)
             }
         }
         .environment(dsh).environment(t3).environment(fleet)
+        .environment(\.openFleetPanel, { panel = .fleet })
+        .environment(\.openLoopCenter, { panel = .loopCenter })
+        .environment(\.fleetTopology, topology)
         .modifier(LoopObservation(store: .shared))
         .onOpenURL { url in
-            guard ["dshmobile", "t3mobile", "magpieomni"].contains(url.scheme?.lowercased() ?? "") else { return }
+            guard let scheme = url.scheme?.lowercased(), ["t3mobile", "magpieomni"].contains(scheme) else { return }
             if let link = OmniLoopLink(url: url) { panel = .loop(link); return }
-            if url.scheme == "t3mobile" {
-                guard url.host == "pair" else { return }
-                requestPairing(.t3code, link: url.absoluteString)
-            } else if url.host == "pair", url.scheme == "dshmobile" {
-                requestPairing(.dsh, link: url.absoluteString)
-            } else if url.host == "task" {
-                let parts = url.pathComponents.filter { $0 != "/" }
-                guard parts.count == 2, let target = dsh.devices.first(where: { $0.id == parts[0] }) else { return }
-                domain = .dsh; panel = nil
-                Task { if await dsh.activate(target, automatic: false) { dsh.selection = parts[1] } }
-            }
+            if scheme == "t3mobile", url.host?.lowercased() == "pair" { requestPairing(link: url.absoluteString) }
         }
         .onChange(of: scene, initial: true) { _, phase in dsh.taskPush.scene(phase == .active); if phase == .active { FastReconnectPolicy.networkReturned() } }
         .task(id: MonitorKey(nodes: inventory, revisions: connections.map(\.configurationRevision), foreground: scene == .active)) {
@@ -134,77 +125,93 @@ struct OmniShell: View {
     }
 
     /// 跨 Sheet 配对：先记下请求并关掉当前 Sheet，交给 `onDismiss` 统一呈现。
-    private func requestPairing(_ target: OmniDomain, link: String) {
-        pendingPairing = target
+    private func requestPairing(link: String) {
+        pendingPairing = true
         pairingLink = link
         if panel == nil { flushPairing() } else { panel = nil }
     }
 
     private func flushPairing() {
-        guard let target = pendingPairing else { return }
-        pendingPairing = nil
-        let link = pairingLink ?? ""
+        guard pendingPairing else { return }
+        pendingPairing = false
+        t3.pairText = pairingLink ?? ""
         pairingLink = nil
-        domain = target
-        switch target {
-        case .t3code: t3.presentPairing(link)
-        case .dsh: dsh.presentPairing(link.isEmpty ? nil : link)
-        case .magpie: break
-        }
+        panel = .t3Pairing
     }
 }
 
-struct UnifiedFleetPillBar: View {
-    @Binding var domain: OmniDomain
-    let topology: OmniTopologySummary
-    let busy: Bool
-    let state: HandoffPolicy.State
-    let openFleet: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+private struct OpenFleetPanelKey: EnvironmentKey {
+    static var defaultValue: () -> Void { {} }
+}
 
-    private var switching: Bool { if case .switching = state { true } else { false } }
-    private var failed: Bool { if case .failed = state { true } else { false } }
-    private var deviceStatus: String {
-        if failed { return String(localized: "上次切换失败，点按重试") }
-        return topology.allOnline ? String(localized: "三域均在线") : String(localized: "部分节点未就绪")
+private struct OpenLoopCenterKey: EnvironmentKey {
+    static var defaultValue: () -> Void { {} }
+}
+
+private struct FleetTopologyKey: EnvironmentKey {
+    static var defaultValue: OmniTopologySummary { .init(nodes: [], activeIDs: [:]) }
+}
+
+extension EnvironmentValues {
+    var openFleetPanel: () -> Void {
+        get { self[OpenFleetPanelKey.self] }
+        set { self[OpenFleetPanelKey.self] = newValue }
+    }
+
+    var openLoopCenter: () -> Void {
+        get { self[OpenLoopCenterKey.self] }
+        set { self[OpenLoopCenterKey.self] = newValue }
+    }
+
+    var fleetTopology: OmniTopologySummary {
+        get { self[FleetTopologyKey.self] }
+        set { self[FleetTopologyKey.self] = newValue }
+    }
+}
+
+/// 使用系统工具栏表面，44 点热区不会挤占大标题或内容安全区。
+struct FleetToolbarButton: View {
+    @Environment(\.openFleetPanel) private var openFleetPanel
+    @Environment(\.fleetTopology) private var topology
+
+    private var engines: [FleetNode] {
+        let domains: [OmniDomain] = [.magpie, .t3code]
+        return domains.compactMap { topology.active[$0] }
+    }
+
+    private var icon: String {
+        guard engines.count == 2 else { return "arrow.left.arrow.right.circle" }
+        if engines.allSatisfy({ $0.role == .desktop }) { return "desktopcomputer" }
+        if engines.allSatisfy({ $0.role == .cloud }) { return "cloud" }
+        return "arrow.left.arrow.right.circle"
+    }
+
+    private var health: Color {
+        if engines.contains(where: { $0.health == .offline }) { return MagpieTheme.red }
+        if engines.count == 2, engines.allSatisfy({ $0.health == .online }), LoopStore.shared.online {
+            return MagpieTheme.green
+        }
+        return MagpieTheme.amber
     }
 
     var body: some View {
-        HStack {
-            Menu {
-                Picker("Workspace", selection: $domain) {
-                    ForEach(OmniDomain.allCases) { item in Label(item.title, systemImage: item.icon).tag(item) }
+        Button {
+            MagpieHaptics.selection()
+            openFleetPanel()
+        } label: {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .overlay(alignment: .bottomTrailing) {
+                    Circle().fill(health).frame(width: 7, height: 7)
+                        .offset(x: 4, y: 3)
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: domain.icon)
-                    Text(domain.title).font(.headline)
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(MagpieTheme.textSecondary)
-                }
-                .padding(.horizontal, 14).frame(minHeight: 44).magpieLiquidCapsule(interactive: true)
-            }
-            .accessibilityLabel(String(localized: "工作区，\(domain.title)"))
-            Spacer()
-            Button(action: openFleet) {
-                HStack(spacing: 6) {
-                    if busy || switching { ProgressView().controlSize(.small) }
-                    else if failed { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(MagpieTheme.red) }
-                    else { Image(systemName: topology.allOnline ? "circle.fill" : "exclamationmark.circle")
-                            .foregroundStyle(topology.allOnline ? MagpieTheme.green : MagpieTheme.amber) }
-                    Text(topology.active[domain]?.name ?? "设备").lineLimit(1)
-                }.font(.subheadline).padding(.horizontal, 14).frame(minHeight: 44).magpieLiquidCapsule(interactive: true)
-            }
-            .accessibilityLabel("设备，\(deviceStatus)")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 4)
-        .foregroundStyle(MagpieTheme.textPrimary)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(MagpieTheme.borderSubtle).frame(height: 0.5)
-        }
-        .onChange(of: domain) { _, _ in MagpieHaptics.selection() }
-        .animation(MagpieMotion.snappy(reduceMotion: reduceMotion), value: domain)
+        .accessibilityLabel(String(localized: "桌面与云端设备接力"))
+        .accessibilityValue(engines.count == 2 && engines.allSatisfy({ $0.health == .online })
+                            ? String(localized: "双引擎在线") : String(localized: "部分节点未就绪"))
+        .accessibilityHint(String(localized: "管理 Magpie、T3 Code 和 Loop 节点"))
+        .accessibilityIdentifier("fleet-toolbar-button")
     }
 }

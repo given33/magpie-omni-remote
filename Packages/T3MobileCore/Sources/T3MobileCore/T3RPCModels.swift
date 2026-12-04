@@ -77,10 +77,21 @@ public struct T3ThreadSummary: Codable, Sendable, Identifiable {
     public let branch, worktreePath, status, settledAt, archivedAt, activeRunId, activityRunStatus: String?
     public let linkedPullRequest, branchPullRequest, modelSelection: T3Value?
     public let pullRequests: [T3Value]?
+    public let pinnedAt, pinOrderKey, createdAt, updatedAt, lastVisitedAt, latestRunId: String?
+    public let runtimeMode, interactionMode, providerInstanceId: String?
+    public let latestVisibleMessage, pendingRuntimeRequest: T3Value?
+    public let pendingBackgroundTasks: [T3Value]?
     public var badge: String { settledAt != nil ? "Settled" : (activityRunStatus ?? status ?? "idle") }
 }
-public struct T3Message: Codable, Sendable, Identifiable { public let id, role, text: String }
-public struct T3Activity: Codable, Sendable, Identifiable { public let id, kind: String; public let status, title: String? }
+public struct T3Message: Codable, Sendable, Identifiable {
+    public let id, role, text: String
+    public let runId, createdAt, updatedAt: String?
+    public let attachments: [T3Value]?
+}
+public struct T3Activity: Codable, Sendable, Identifiable {
+    public let id, kind: String
+    public let status, title, runId, parentNodeId, startedAt, completedAt: String?
+}
 public struct NativeChildWork: Codable, Sendable, Identifiable {
     public let conversationId, role, prompt: String
     public let steps: [T3Value]?, truncated: Bool
@@ -94,7 +105,7 @@ public struct T3ThreadProjection: Codable, Sendable {
     public private(set) var messages: [T3Message]
     private var messageIndex: [String: Int]?
     private enum CodingKeys: String, CodingKey {
-        case messages, thread, nodes, runtimeRequests, checkpoints, subagents, visibleTurnItems
+        case messages, thread, nodes, runtimeRequests, checkpoints, subagents, visibleTurnItems, plans, runs, turnItems
     }
     public mutating func apply(_ updates: [T3Message]) {
         if messageIndex == nil {
@@ -112,10 +123,19 @@ public struct T3ThreadProjection: Codable, Sendable {
     }
     public let thread: T3ThreadSummary, nodes: [T3Activity], runtimeRequests: [T3PendingRequest]
     public let checkpoints, subagents, visibleTurnItems: [T3Value]
+    public let plans, runs, turnItems: [T3Value]?
 }
 public struct T3DiffHunk: Codable, Sendable { public let header: String; public var lines: [String] }
 public struct T3DiffFile: Codable, Sendable {
-    public let path: String; public var hunks: [T3DiffHunk]
+    public var path: String; public var hunks: [T3DiffHunk]
+    public var additions: Int { hunks.flatMap(\.lines).filter { $0.hasPrefix("+") && !$0.hasPrefix("+++") }.count }
+    public var deletions: Int { hunks.flatMap(\.lines).filter { $0.hasPrefix("-") && !$0.hasPrefix("---") }.count }
+    public var changeKind: String {
+        let metadata = hunks.flatMap(\.lines)
+        if metadata.contains(where: { $0.hasPrefix("new file mode") }) { return "A" }
+        if metadata.contains(where: { $0.hasPrefix("deleted file mode") }) { return "D" }
+        return "M"
+    }
     public static func parse(_ patch: String) -> [Self] {
         var files: [Self] = []
         for line in patch.components(separatedBy: "\n") {
@@ -123,6 +143,8 @@ public struct T3DiffFile: Codable, Sendable {
                 files.append(Self(path: line.hasPrefix("diff --git ") ? String(line.dropFirst(11)) : "Diff", hunks: []))
             }
             let i = files.count - 1
+            if line.hasPrefix("+++ b/") { files[i].path = String(line.dropFirst(6)) }
+            else if line.hasPrefix("--- a/"), files[i].path.hasPrefix("a/") { files[i].path = String(line.dropFirst(6)) }
             if line.hasPrefix("@@") || files[i].hunks.isEmpty { files[i].hunks.append(.init(header: line, lines: [])) }
             else { let j = files[i].hunks.count - 1; files[i].hunks[j].lines.append(line) }
         }
@@ -133,4 +155,21 @@ public struct T3TerminalSession: Codable, Sendable { public let threadId, termin
 public struct T3ServerConfig: Codable, Sendable {
     public let cwd: String, providers: [T3Value], environment: T3Value
     public let shellOlderSettled: Bool?
+}
+extension T3Value {
+    public var prettyText: String {
+        if let text { return text }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(self) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+
+extension T3ThreadProjection {
+    /// AppThread has no activeRunId; it is derived from runs in a full projection.
+    public var activeRunID: String? {
+        (runs ?? []).last { ["preparing", "starting", "running", "waiting"].contains($0["status"].text ?? "") }?["id"].text ?? thread.activeRunId
+    }
 }

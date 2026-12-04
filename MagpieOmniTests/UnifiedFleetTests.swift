@@ -107,7 +107,7 @@ final class UnifiedFleetTests: XCTestCase {
     }
 
     func testProductionCompactShellBuildsWithAllDestinationsReachable() {
-        let host = UIHostingController(rootView: MainTabView().environment(AppModel()).environment(\.horizontalSizeClass, .compact))
+        let host = UIHostingController(rootView: MainTabView().environment(AppModel()).environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] })).environment(UnifiedFleetStore()).environment(\.horizontalSizeClass, .compact))
         host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         host.view.layoutIfNeeded()
         XCTAssertEqual(Set(MorePage.allCases.map(\.rawValue)), Set(AppPage.allCases.filter { $0 != .more }.map(\.rawValue)))

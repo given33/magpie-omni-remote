@@ -1,27 +1,103 @@
 """Check both local packages, the app graph, pinned transports and the mobile host contract."""
 import json
 import re
-import runpy
 from pathlib import Path
 
-base = runpy.run_path(str(Path(__file__).with_name('check-dsh-project.py')))
-root, targets = base['root'], base['targets']
+from pathlib import Path
+import plistlib
+import re
+import yaml
+
+root = Path(__file__).resolve().parents[1]
+project = yaml.safe_load((root / 'project.yml').read_text('utf-8'))
+targets = project['targets']
+assert project['options']['deploymentTarget']['iOS'] == '17.0'
+assert project['packages'] == {name: {'path': f'Packages/{name}'} for name in ('DSHCore', 'T3MobileCore')}
+assert (root / 'Packages/DSHCore/Package.swift').is_file()
+for name in ('MagpieOmni', 'MagpieOmniTests', 'TaskIsland'):
+    target = targets[name]
+    assert target['platform'] == 'iOS'
+    for source in target['sources']:
+        assert (root / (source['path'] if isinstance(source, dict) else source)).is_dir()
+    if 'info' in target:
+        actual = plistlib.loads((root / target['info']['path']).read_bytes())
+        assert all(actual[k] == v for k, v in target['info']['properties'].items())
+assert all({'package': 'DSHCore'} in targets[name]['dependencies'] for name in ('MagpieOmni', 'MagpieOmniTests'))
+assert {'target': 'TaskIsland', 'embed': True} in targets['MagpieOmni']['dependencies']
+extension = targets['TaskIsland']
+assert extension['type'] == 'app-extension'
+assert set(extension['sources']) == {'SharedTaskUI', 'TaskIsland'}
+assert extension['settings']['base']['PRODUCT_BUNDLE_IDENTIFIER'] == 'app.magpieomni.remote.TaskIsland'
+assert extension['info']['properties']['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension'
+info = targets['MagpieOmni']['info']['properties']
+assert info['NSSupportsLiveActivities'] is True
+ats = info['NSAppTransportSecurity']
+assert ats == {'NSAllowsArbitraryLoads': True}, 'Magpie ATS settings'
+
+# The native DSH client secures its routes independently of the app-wide ATS settings.
+connection = root / 'MagpieOmni/Features/DSH/Connection'
+pairing = (root / 'Packages/DSHCore/Sources/DSHCore/Pairing.swift').read_text('utf-8')
+tls = (connection / 'PinnedTransport.swift').read_text('utf-8')
+link = (connection / 'LinkSession.swift').read_text('utf-8')
+assert r'var baseURL: URL { URL(string: "https://\(authority)/")!' in pairing, 'DSH endpoints require HTTPS'
+assert 'c.scheme = "wss"; req.url = c.url' in tls and 'transport.streams.webSocketTask(with: req)' in tls, 'pinned WSS mux'
+assert 'lease = PinnedTransport.lease(desktop)' in link and 'var transport: PinnedTransport { lease.value }' in link
+assert 'pool.acquire([desktop.id, desktop.fingerprint]' in tls and 'create: { PinnedTransport(fingerprint: desktop.fingerprint) }' in tls, 'pool by desktop and pin'
+assert 'URLSession(configuration: config, delegate: self,' in tls, 'pinned session delegate'
+assert re.search(r'if PinnedTransport\.spkiFingerprint\(of: trust\) == fingerprint \{\s*'
+                 r'completionHandler\(\.useCredential, URLCredential\(trust: trust\)\)\s*\} else \{\s*'
+                 r'completionHandler\(\.cancelAuthenticationChallenge, nil\)', tls), 'reject a different leaf key'
+for step in ('let leaf = chain.first', 'SecCertificateCopyKey(leaf)', '== kSecAttrKeyTypeECSECPrimeRandom as String',
+             'kSecAttrKeySizeInBits as String] as? Int == 256', 'Fingerprint.p256SPKI(rawPoint: Array(raw))',
+             'SHA256.hash(data: Data(spki))'):
+    assert step in tls, f'DSH leaf P-256 SPKI verification: {step}'
+assert re.search(r'willPerformHTTPRedirection[^{}]+\{\s*completionHandler\(nil\)\s*\}', tls), 'reject redirects'
+assert set(info['CFBundleURLTypes'][0]['CFBundleURLSchemes']) == {'dshmobile', 't3mobile', 'magpieomni'}
+for key in ('NSLocalNetworkUsageDescription', 'NSCameraUsageDescription', 'NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
+    assert info[key].strip()
+
 for name in ('MagpieOmni', 'MagpieOmniTests'):
     assert {'package': 'T3MobileCore'} in targets[name]['dependencies']
 core = root / 'Packages/T3MobileCore'
 assert 'platforms: [.iOS(.v17), .macOS(.v13)]' in (core / 'Package.swift').read_text('utf-8')
 feature = root / 'MagpieOmni/Features/T3Code'
 shell = (root / 'MagpieOmni/App/OmniShell.swift').read_text('utf-8')
-assert all(v + '()' in shell for v in ('RootView', 'DSHRootView', 'T3RootView'))
+tabs = (root/'MagpieOmni/App/MainTabView.swift').read_text('utf-8')
+root_view = (root/'MagpieOmni/App/RootView.swift').read_text('utf-8')
+assert 'RootView()' in shell and 'MainTabView()' in root_view
+assert 'DSHRootView()' not in shell and 'case .sessions: T3RootView()' in tabs
+assert '.safeAreaInset(edge: .top)' not in shell
+assert 'defaultPinned: [AppPage] = [.agents, .usage, .routing, .sessions]' in tabs
 views = {p.stem: p.read_text('utf-8') for p in (feature / 'Views').glob('*.swift')}
-found = {'T3RootView'}
-while True:
-    more = {v for k in found for v in views if re.search(r'\b' + v + r'\s*[({]', views[k])}
-    if more <= found:
-        break
-    found |= more
-assert found == set(views), sorted(set(views) - found)
-assert len(found) >= 11
+t3root = views['T3RootView']
+for call in ('OfficialWebView(model: store, session: session)', 'T3PairingView()', 'T3DictationSheet(',
+             'FleetToolbarButton()', 'store.browser?.toggleSidebar()', 'Button(action: openLoopCenter)',
+             '.topBarLeading', '.topBarTrailing', 'store.observeBrowser()'):
+    assert call in t3root, call
+assert '.safeAreaInset' not in t3root
+assert 'MagpieNavigationContainer {' in t3root
+assert not any(name in views for name in ('T3SidebarView', 'T3ThreadDetailView', 'T3ComposerView', 'T3DiffSheet'))
+web = views['OfficialWebView']
+browser = (feature/'Connection/BrowserSession.swift').read_text('utf-8')
+api_t3 = (feature/'Connection/T3APIClient.swift').read_text('utf-8')
+for requirement in ('WKWebsiteDataStore(forIdentifier: session.storeID)', 'httpCookieStore.setCookie(s.cookie)',
+                    'policy: T3PinPolicy', 'policy.accepts(trust)', 'policy.decision(for: challenge)',
+                    'm.frameInfo.isMainFrame', 's.endpoint.matches(m.frameInfo.request.url)',
+                    'action.targetFrame?.isMainFrame == true', 'action.sourceFrame.isMainFrame',
+                    'compileContentRuleList', '"type": "block"', 'data.count <= 32768', 'BridgeEvent.self'):
+    assert requirement in web, requirement
+for method in ('toggleSidebar()', 'openRoute(route)', 'insertDraft(text)', 'setKeyboard(px, ms)', 'reconnect()', 'voiceEvent(event)'):
+    assert 'window.__T3_MOBILE_BRIDGE__?.' + method in web, method
+for requirement in ('c.isHTTPOnly', 'c.isSecure', 'c.path == "/"', 'flags.contains("samesite=strict")',
+                    '!flags.contains(where: { $0.hasPrefix("domain=") })', '(1...3600).contains(age)', 'expiresAt > Date()'):
+    assert requirement in browser, requirement
+assert 'request(WebSessionResponse.self, Wire.webSession, "POST", token: node.token)' in api_t3
+assert 'try result.value.verify(node.host)' in api_t3
+allowed_web = {feature/'Views/OfficialWebView.swift', feature/'Connection/BrowserSession.swift'}
+for folder in ('MagpieOmni', 'Packages', 'SharedTaskUI', 'TaskIsland', 'MagpieOmniTests'):
+    for path in (root/folder).rglob('*.swift'):
+        if path not in allowed_web:
+            assert not re.search(r'\b(?:Web[K]it|WKWeb[V]iew)\b', path.read_text('utf-8-sig')), path
 transport = (feature / 'Connection/T3PinnedTransport.swift').read_text('utf-8')
 fp = (core / 'Sources/T3MobileCore/Fingerprint.swift').read_text('utf-8')
 for step in ('u.scheme == "https"', 'parts.scheme == "https"', 'parts.scheme = "wss"', 'session.webSocketTask(with: request)',
@@ -44,7 +120,7 @@ for name, requirement in [('readRpc', 'true'), ('writeRpc', 'actions'), ('termin
 assert all_host == set(methods.values())
 sources = json.loads((root / 'upstream/LOCK.json').read_text())['sources']
 assert len(sources) == 4 and all(s['url'] == 'https://github.com/' + s['repository'] for s in sources)
-print(f'Magpie, DSH, T3 reachable; {len(found)} T3 view files; {len(methods)} pinned-host RPC methods with matching permissions')
+print(f'Magpie original tabs + official T3 container; {len(methods)} retained pinned-host RPC methods with matching permissions')
 print('T3 and DSH HTTPS/WSS leaf SPKI and redirect gates passed; ATS arbitrary-loads only; 4 public upstream sources')
 
 # Trace the actual compact MorePage, primary and Fleet entries, including nested detail links.
@@ -54,7 +130,7 @@ more_page = (root / 'MagpieOmni/Features/More/MoreView.swift').read_text('utf-8'
 fleet = (root / 'MagpieOmni/App/FleetPanel.swift').read_text('utf-8')
 assert 'case .loop: LoopCenterView()' in tabs and 'case .loop: AppPage.loop.destination' in more_page
 assert 'LoopCenterView()' in fleet and 'LoopNodeStatus(' in fleet
-assert 'defaultPinned: [AppPage] = [.agents, .sessions, .library, .providers]' in tabs
+assert 'defaultPinned: [AppPage] = [.agents, .usage, .routing, .sessions]' in tabs
 loop_views = {p.stem: p.read_text('utf-8') for p in (loop / 'Views').glob('*.swift')}
 required = {'LoopCenterView', 'LoopWorkflowStageCard', 'LoopDecisionsList', 'LoopPRList', 'LoopPRDetailView',
             'LoopDeploymentsSection', 'LoopLessonsAndDigestsSection', 'LoopEndpointSheet', 'LoopWorkflowsSection', 'LoopWorkflowDetailView', 'LoopAutoRoutingSection'}
@@ -93,7 +169,9 @@ print(f'Loop v2: {len(reachable)} reachable view files, {len(swift_files)} nativ
 shared = (root/'MagpieOmni/Core/Unified/OmniVoiceDictation.swift').read_text('utf-8')
 assert 'requiresOnDeviceRecognition = true' in shared and 'supportsOnDeviceRecognition' in shared
 assert 'OmniVoiceButton(' in (root/'MagpieOmni/Features/DSH/Views/Composer.swift').read_text('utf-8')
-assert 'OmniVoiceInput(' in views['T3ComposerView'] and 'OmniVoiceInput(' in loop_views['LoopWorkflowsSection']
+assert 'requiresOnDeviceRecognition = true' in views['VoiceDictation'] and 'supportsOnDeviceRecognition' in views['VoiceDictation']
+assert 'browser.insertDraft(voice.text)' in views['VoiceDictation']
+assert 'OmniVoiceInput(' in loop_views['LoopWorkflowsSection']
 island = (root/'TaskIsland/TaskIsland.swift').read_text('utf-8')
 assert '@main struct OmniTaskIslandBundle: WidgetBundle' in island and all(w+'()' in island for w in ('DSHTaskIsland','OmniLoopIsland'))
 assert 'struct OmniLoopAttributes: ActivityAttributes' in (root/'SharedTaskUI/OmniLoopAttributes.swift').read_text('utf-8')
@@ -115,15 +193,15 @@ print('M5E: shared offline voice, dual activity bundle, detail links and four de
 # Verify production call sites as well as the standalone testable helpers.
 app_sources = {p.stem: p.read_text('utf-8') for p in (root/'MagpieOmni').rglob('*.swift')}
 for component, clients in {
-    'WindowedHistorySlice': ['ConversationView', 'T3ThreadDetailView', 'LoopDecisionsList', 'LoopPRDetailView'],
+    'WindowedHistorySlice': ['ConversationView', 'LoopDecisionsList', 'LoopPRDetailView'],
     'FastReconnectPolicy': ['LoopStore', 'LinkSession', 'T3DomainStore'],
     'StreamBatchCoalescer': ['LoopStore', 'LinkSession', 'T3DomainStore'],
-    'OmniRenderCache': ['MarkdownView', 'T3DiffSheet'],
+    'OmniRenderCache': ['MarkdownView'],
     'OmniSnapshotPreview': ['LoopStore', 'DSHDomainStore', 'T3DomainStore'],
 }.items():
     for client in clients:
         assert component in app_sources[client], (client, component)
-for client in ['ConversationView', 'SessionListView', 'T3ThreadDetailView', 'T3SidebarView', 'LoopCenterView', 'LoopPRDetailView']:
+for client in ['ConversationView', 'SessionListView', 'LoopCenterView', 'LoopPRDetailView']:
     assert re.search(r'\b(?:List|LazyVStack)\s*[({]', app_sources[client]), client
 preview = app_sources['OmniSnapshotCache']
 fields = re.findall(r'^    let (\w+): ([\w]+)$', preview.split('final class OmniSnapshotCache')[0], re.M)
@@ -140,6 +218,21 @@ for site in ('shellCursor.configure(&fields)', 'threadCursor.configure(&fields)'
     assert site in app_sources['T3DomainStore'], site
 assert 'bench-omni.py --assert-budget' in (root/'.github/workflows/ci.yml').read_text()
 print('M5F: render/stream/window call sites, closed preview schema, native lists and animation entry points verified')
+
+# Unified settings remain reachable without a Magpie connection; no separate settings toolbar route.
+settings = (root/'MagpieOmni/Features/Settings/SettingsView.swift').read_text('utf-8')
+for symbol in ('SettingsConnectionsSectionView', 'SettingsT3PreferencesSectionView', 'SettingsClientNavigationSectionView',
+               'T3PairingView()', 'LoopEndpointSheet(', 'ConnectionListView()', 'T3DomainStore.self', 'UnifiedFleetStore.self'):
+    assert symbol in settings, symbol
+assert 'case .settings: SettingsView()' in tabs
+assert 't3.session' in settings and 'T3SettingsView()' in settings
+assert 't3.defaultInteractionMode' not in settings and 't3.terminalColumns' not in settings
+assert 'if app.isConnected' not in root_view.split('#if DEBUG')[0]
+for page in ('Agents/AgentsView.swift', 'Usage/UsageView.swift', 'Routing/RoutingView.swift', 'More/MoreView.swift'):
+    assert 'FleetToolbarButton()' in (root/'MagpieOmni/Features'/page).read_text('utf-8'), page
+lock = json.loads((root/'upstream/LOCK.json').read_text('utf-8'))
+assert any(x.get('repository') == 'given33/t3code-mobile-open' for x in lock['importedSources'])
+print('Original five slots, unified settings, per-page Fleet and T3 Loop entry verified')
 
 # A trailing anchor takes the trailing edge itself. Subtracting the child width
 # here displaced every user bubble by a second full bubble width.

@@ -159,7 +159,7 @@ final class LoopCenterTests: XCTestCase {
         XCTAssertEqual(s.lessons["smoke-timeout"]?.days.count, 3)
         XCTAssertEqual(s.promotionCandidates["smoke-timeout"]?.target, "docs/code-standards.md")
         XCTAssertEqual(s.digests["2026-11-30"]?.status, "sent")
-        XCTAssertEqual(TabStore.defaultPinned, [.agents, .sessions, .library, .providers])
+        XCTAssertEqual(TabStore.defaultPinned, [.agents, .usage, .routing, .sessions])
         XCTAssertEqual(TabStore(defaults: try defaults()).unpinnedTabs.first, .loop)
         XCTAssertEqual(MorePage.loop.rawValue, AppPage.loop.rawValue)
     }

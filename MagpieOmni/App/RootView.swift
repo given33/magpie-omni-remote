@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// 根视图：未连接时管理连接，已连接时进入主界面。
+/// 主壳始终可达；各 Magpie 页面自行呈现连接引导。
 struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.modelContext) private var context
@@ -14,16 +14,7 @@ struct RootView: View {
     }
 
     var body: some View {
-        Group {
-            if app.isConnected {
-                MainTabView().id(app.activeID)
-                    .transition(.magpieContent)
-            } else {
-                ConnectionListView()
-                    .transition(.magpieContent)
-            }
-        }
-        .animation(.spring(response: 0.4, dampingFraction: 0.88), value: app.isConnected)
+        MainTabView()
         .task {
             guard !Self.isRunningUnitTests else { return }
             await devConnectIfNeeded()

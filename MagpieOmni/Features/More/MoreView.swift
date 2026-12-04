@@ -6,7 +6,8 @@ import Foundation
 struct MoreView: View {
     @Environment(AppModel.self) private var app
     @Namespace private var zoomNamespace
-    @State private var showingCustomizationSheet = false
+
+    private var visiblePages: [MorePage] { MorePage.allCases.filter { $0 != .masking && $0 != .about } }
 
     private var agentsCount: Int { app.state?.agents.count ?? 0 }
     private var servedCount: Int { app.state?.served ?? 0 }
@@ -21,9 +22,9 @@ struct MoreView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         MagpieSectionLabel(
                             title: String(localized: "全部功能"),
-                            detail: "\(MorePage.allCases.count)"
+                            detail: "\(visiblePages.count)"
                         )
-                        bubbleGrid(MorePage.allCases)
+                        bubbleGrid(visiblePages)
                     }
 
                     footer
@@ -37,18 +38,7 @@ struct MoreView: View {
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingCustomizationSheet = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.body.weight(.medium))
-                    }
-                    .accessibilityLabel(String(localized: "自定义底栏"))
-                }
-            }
-            .sheet(isPresented: $showingCustomizationSheet) {
-                TabBarCustomizationSheet()
+                ToolbarItem(placement: .topBarTrailing) { FleetToolbarButton() }
             }
             .navigationDestination(for: MorePage.self) { page in
                 page.destination

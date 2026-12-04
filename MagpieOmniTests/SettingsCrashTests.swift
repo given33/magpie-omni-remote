@@ -65,6 +65,8 @@ final class SettingsCrashTests: XCTestCase {
         let host = UIHostingController(
             rootView: SettingsView()
                 .environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore())
                 .background(
                     StackPointerProbe { sp in
                         if innerSP == nil { innerSP = sp }
@@ -80,6 +82,8 @@ final class SettingsCrashTests: XCTestCase {
             rootView: NavigationStack {
                 SettingsView()
                     .environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore())
                     .environment(\.magpieEmbeddedNavigation, true)
             }
         )
@@ -96,9 +100,15 @@ final class SettingsCrashTests: XCTestCase {
         let vm = SettingsViewModel()
         vm.settings = app.state?.settings
         for sheetView in [
-            AnyView(ProxiesSheet(viewModel: vm).environment(app)),
-            AnyView(SettingsAlertChannelsSheet(viewModel: vm).environment(app)),
-            AnyView(SettingsAgentTuningSheet(viewModel: vm).environment(app)),
+            AnyView(ProxiesSheet(viewModel: vm).environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore())),
+            AnyView(SettingsAlertChannelsSheet(viewModel: vm).environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore())),
+            AnyView(SettingsAgentTuningSheet(viewModel: vm).environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore())),
             AnyView(BackupExportSheet { _, _, _, _ in nil })
         ] {
             let sheetHost = UIHostingController(rootView: sheetView)
@@ -123,7 +133,7 @@ final class SettingsCrashTests: XCTestCase {
         let embedded = NavigationStack {
             morePage.destination.environment(\.magpieEmbeddedNavigation, true)
         }
-        store.unpinTab(.library)
+        store.unpinTab(.routing)
         store.pinTab(.settings)
         let pinned = try XCTUnwrap(store.pinnedTabs.first { $0 == .settings })
         XCTAssertFalse(store.unpinnedTabs.contains(.settings))
@@ -132,7 +142,9 @@ final class SettingsCrashTests: XCTestCase {
         window.isHidden = false
         defer { window.isHidden = true; window.rootViewController = nil }
         for route in [AnyView(embedded), AnyView(pinned.destination)] {
-            let host = UIHostingController(rootView: route.environment(app).modelContainer(container))
+            let host = UIHostingController(rootView: route.environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()).modelContainer(container))
             window.rootViewController = host
             host.view.frame = window.bounds
             host.view.layoutIfNeeded()
@@ -378,17 +390,37 @@ final class SettingsCrashTests: XCTestCase {
         libVM.library = try JSONDecoder().decode(LibraryDTO.self, from: sampleLibJSON)
 
         var renderTargets: [(String, AnyView)] = AppPage.allCases.map { page in
-            ("AppPage.\(page.rawValue)", AnyView(page.destination.environment(app).modelContainer(container)))
+            ("AppPage.\(page.rawValue)", AnyView(page.destination.environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()).modelContainer(container)))
         }
-        renderTargets.append(("ProviderDetailView", AnyView(NavigationStack { ProviderDetailView(providerID: "claude").environment(app) })))
-        renderTargets.append(("AddProviderView", AnyView(AddProviderView().environment(app).environment(ProvidersViewModel()))))
-        renderTargets.append(("AgentModelsView", AnyView(NavigationStack { AgentModelsView(agentID: "claude").environment(app) })))
-        renderTargets.append(("AgentDetailView", AnyView(NavigationStack { AgentDetailView(agentID: "claude").environment(app) })))
-        renderTargets.append(("LibraryEnvSection", AnyView(ScrollView { LibraryEnvSection(viewModel: libVM, searchText: "").environment(app) })))
-        renderTargets.append(("LibraryRulesSection", AnyView(ScrollView { LibraryRulesSection(viewModel: libVM, searchText: "").environment(app) })))
-        renderTargets.append(("LibraryCommandsSection", AnyView(ScrollView { LibraryCommandsSection(viewModel: libVM, searchText: "").environment(app) })))
-        renderTargets.append(("LibrarySubagentsSection", AnyView(ScrollView { LibrarySubagentsSection(viewModel: libVM, searchText: "").environment(app) })))
-        renderTargets.append(("LibraryHooksSection", AnyView(ScrollView { LibraryHooksSection(viewModel: libVM, searchText: "").environment(app) })))
+        renderTargets.append(("ProviderDetailView", AnyView(NavigationStack { ProviderDetailView(providerID: "claude").environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()) })))
+        renderTargets.append(("AddProviderView", AnyView(AddProviderView().environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()).environment(ProvidersViewModel()))))
+        renderTargets.append(("AgentModelsView", AnyView(NavigationStack { AgentModelsView(agentID: "claude").environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()) })))
+        renderTargets.append(("AgentDetailView", AnyView(NavigationStack { AgentDetailView(agentID: "claude").environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()) })))
+        renderTargets.append(("LibraryEnvSection", AnyView(ScrollView { LibraryEnvSection(viewModel: libVM, searchText: "").environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()) })))
+        renderTargets.append(("LibraryRulesSection", AnyView(ScrollView { LibraryRulesSection(viewModel: libVM, searchText: "").environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()) })))
+        renderTargets.append(("LibraryCommandsSection", AnyView(ScrollView { LibraryCommandsSection(viewModel: libVM, searchText: "").environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()) })))
+        renderTargets.append(("LibrarySubagentsSection", AnyView(ScrollView { LibrarySubagentsSection(viewModel: libVM, searchText: "").environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()) })))
+        renderTargets.append(("LibraryHooksSection", AnyView(ScrollView { LibraryHooksSection(viewModel: libVM, searchText: "").environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore()) })))
         renderTargets.append((
             "LibraryEnvEditorSheet",
             AnyView(

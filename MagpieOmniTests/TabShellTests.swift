@@ -27,19 +27,19 @@ final class TabShellTests: XCTestCase {
         defer { ctx.cleanup() }
         let store = ctx.store
 
-        XCTAssertEqual(store.pinnedTabs, [.agents, .sessions, .library, .providers])
+        XCTAssertEqual(store.pinnedTabs, [.agents, .usage, .routing, .sessions])
         XCTAssertEqual(store.pinnedTabs.count, TabStore.maxPinned)
         XCTAssertFalse(store.unpinnedTabs.contains(.more))
-        XCTAssertTrue(store.unpinnedTabs.contains(.usage))
+        XCTAssertTrue(store.unpinnedTabs.contains(.library))
 
         // At maxPinned (4), pinning another tab is a no-op
-        store.pinTab(.usage)
+        store.pinTab(.library)
         XCTAssertEqual(store.pinnedTabs.count, 4)
-        XCTAssertFalse(store.pinnedTabs.contains(.usage))
+        XCTAssertFalse(store.pinnedTabs.contains(.library))
 
         // Unpinning down to minPinned (2) works, below minPinned is blocked
-        store.unpinTab(.providers)
-        store.unpinTab(.library)
+        store.unpinTab(.routing)
+        store.unpinTab(.usage)
         XCTAssertEqual(store.pinnedTabs, [.agents, .sessions])
         store.unpinTab(.sessions)
         XCTAssertEqual(store.pinnedTabs, [.agents, .sessions])
@@ -51,11 +51,11 @@ final class TabShellTests: XCTestCase {
     }
 
     func testTabStoreClampsOverFourPinnedTabs() {
-        let ctx = makeIsolatedStore(initialRaw: "agents,sessions,library,providers,usage")
+        let ctx = makeIsolatedStore(initialRaw: "agents,usage,routing,sessions,providers")
         defer { ctx.cleanup() }
 
-        XCTAssertEqual(ctx.store.pinnedTabs, [.agents, .sessions, .library, .providers])
-        XCTAssertEqual(ctx.defaults.string(forKey: ctx.key), "agents,sessions,library,providers")
+        XCTAssertEqual(ctx.store.pinnedTabs, [.agents, .usage, .routing, .sessions])
+        XCTAssertEqual(ctx.defaults.string(forKey: ctx.key), "agents,usage,routing,sessions")
     }
 
     func testSpring1DConvergesAndHandlesLargeDT() {
@@ -159,7 +159,7 @@ final class TabShellTests: XCTestCase {
 
         // Switch to an overflow page hosted under the More slot
         controller.update(
-            selection: .usage,
+            selection: .library,
             pinnedTabs: TabStore.defaultPinned,
             unpinnedTabs: TabStore.shared.unpinnedTabs,
             openMoreOnAppear: false

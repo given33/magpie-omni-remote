@@ -665,6 +665,8 @@ final class MagpieCompactShellController: UIViewController {
         let root = AnyView(
             page.destination
                 .environment(app)
+                .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
+                .environment(UnifiedFleetStore())
                 .modelContainer(modelContainer)
         )
         let host = UIHostingController(rootView: root)

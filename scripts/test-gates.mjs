@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { root } from './repository-files.mjs';
+import { officialWeb, browserSession } from './t3-web-container.mjs';
 
 const dir = mkdtempSync(join(root, 'm1-gate-test-'));
 const run = (gate, expected, diagnostics) => {
@@ -24,6 +25,38 @@ try {
     run('privacy', 1, ['non-documentation IPv4','credential signature','personal home directory','unreviewed endpoint host','embedded web UI']);
     run('ios-compat', 1, ['prohibited web framework']);
   });
+  // The directory alone never grants permission. Both gates reject an extra T3 browser.
+  for (const relative of ['MagpieOmni/Features/T3Code/Views/UntrustedContainer.swift',
+    'MagpieOmni/Features/Loop/Views/UntrustedContainer.swift', 'MagpieOmni/App/UntrustedContainer.swift',
+    'MagpieOmni/Features/Agents/UntrustedContainer.swift']) {
+  const extra = join(root, relative);
+  try {
+    writeFileSync(extra, `import ${embeddedUI}`);
+    run('privacy', 1, ['embedded web UI']);
+    run('ios-compat', 1, ['prohibited web framework']);
+  } finally { unlinkSync(extra); }
+  }
+  const officialPath = join(root, officialWeb), original = readFileSync(officialPath, 'utf8');
+  for (const invariant of ['policy.accepts(trust)', 's.endpoint.matches(u)', 'm.frameInfo.isMainFrame', 'compileContentRuleList']) {
+    try {
+      assert.ok(original.includes(invariant));
+      writeFileSync(officialPath, original.replaceAll(invariant, 'removedSecurityCheck'));
+      run('privacy', 1, ['incomplete official T3 security boundary']);
+      run('ios-compat', 1, ['incomplete official T3 security boundary']);
+    } finally { writeFileSync(officialPath, original); }
+  }
+  for (const [relative, invariant] of [
+    [browserSession, 'c.isSecure'],
+    ['MagpieOmni/Features/T3Code/Connection/T3PinnedTransport.swift', 'return actual == fingerprint'],
+  ]) {
+    const path = join(root, relative), original = readFileSync(path, 'utf8');
+    try {
+      assert.ok(original.includes(invariant));
+      writeFileSync(path, original.replaceAll(invariant, 'removedSecurityCheck'));
+      run('privacy', 1, ['incomplete official T3 security boundary']);
+      run('ios-compat', 1, ['incomplete official T3 security boundary']);
+    } finally { writeFileSync(path, original); }
+  }
   testFile('availability.swift', 'func render() { if #available(iOS 26.0, *) { view.glassEffect() } else { view.glassEffect() }; MeshGradient() }', () => {
     run('ios-compat', 1, ['glassEffect requires iOS 26','MeshGradient requires iOS 18']);
   });

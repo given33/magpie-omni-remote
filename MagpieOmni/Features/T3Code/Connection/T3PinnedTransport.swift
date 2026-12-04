@@ -137,6 +137,28 @@ final class T3PinnedTransport: NSObject, URLSessionTaskDelegate, @unchecked Send
       http
     )
   }
+  /// Uses the same certificate policy, ephemeral session and redirect rejection as RPC setup.
+  func assetBytes(_ path: String, token: String, upload: Data? = nil, mimeType: String = "application/octet-stream") async throws -> Data {
+    guard T3AssetPath.accepts(path, upload: upload != nil), Wire.validSecret(token),
+          let url = URL(string: path, relativeTo: policy.endpoint.origin)?.absoluteURL,
+          url.scheme == "https", policy.endpoint.matches(url) else { throw T3LinkError.response }
+    var request = URLRequest(url: url)
+    request.httpMethod = upload == nil ? "GET" : "POST"
+    request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+    if let upload { request.httpBody = upload; request.setValue(mimeType, forHTTPHeaderField: "Content-Type") }
+    let (bytes, response) = try await session.bytes(for: request)
+    guard let http = response as? HTTPURLResponse, http.url == url else { throw T3LinkError.response }
+    guard (200...299).contains(http.statusCode) else { throw T3LinkError.status(http.statusCode) }
+    let limit = upload == nil ? 2 * 1024 * 1024 : 64 * 1024
+    guard response.expectedContentLength <= Int64(limit) else { throw T3LinkError.response }
+    var data = Data()
+    for try await byte in bytes {
+      guard data.count < limit else { throw T3LinkError.response }
+      data.append(byte)
+    }
+    return data
+  }
+
   func socket(token: String) throws -> URLSessionWebSocketTask {
     guard Wire.validSecret(token), var parts = URLComponents(url: policy.endpoint.origin, resolvingAgainstBaseURL: false), parts.scheme == "https" else { throw T3LinkError.response }
     parts.scheme = "wss"; parts.path = "/ws"

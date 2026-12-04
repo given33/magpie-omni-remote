@@ -57,6 +57,12 @@ struct T3Health: Sendable {
 }
 
 @Observable @MainActor final class T3DomainStore {
+    private(set) var session: BrowserSession?
+    private(set) var ready = false
+    private(set) var drawerOpen = false
+    @ObservationIgnored weak var browser: OfficialWebView.Coordinator?
+    @ObservationIgnored private var browserRetryAt: TimeInterval = 0
+    @ObservationIgnored private var routeTitle = ""
     private(set) var pairs: [PairedHost] = []
     private(set) var anchorID: String?
     private(set) var activeHostID: String?
@@ -67,6 +73,7 @@ struct T3Health: Sendable {
     private(set) var threads: [T3ThreadSummary] = []
     private(set) var projection: T3ThreadProjection?
     private(set) var children: [NativeChildWork] = []
+    private(set) var loadingOlder = false
     private(set) var olderBefore: T3Value?
     private(set) var config: T3ServerConfig?
     private(set) var switching = false
@@ -181,7 +188,7 @@ struct T3Health: Sendable {
         guard let node = active, let s = sample?.sync, s.actions, let relay = s.relay, relay.enabled,
               let peer = relay.peerRole, peer != node.host.role, let id = selection, let ep = sample?.probe?.endpoint,
               Wire.threadID("/" + s.environmentId + "/" + id, environment: s.environmentId) == id, checkpoint?.threadId != id else { return }
-        let req = HandoffRequest(id: UUID().uuidString, thread: id, title: projection?.thread.title ?? id, to: peer)
+        let req = HandoffRequest(id: UUID().uuidString, thread: id, title: routeTitle.isEmpty ? id : routeTitle, to: peer)
         let t = T3PinnedTransport(ep, pin: node.fingerprint); defer { t.close() }
         do { try await t.checkpoint(node, req); if active == node && selection == id { checkpoint = req } }
         catch { if !Task.isCancelled { problem = error.localizedDescription } }
@@ -209,6 +216,7 @@ struct T3Health: Sendable {
                   let ep = dest.probe?.endpoint else { throw T3LinkError.noEndpoint }
             let related = reciprocal(target, sync), source = active, original = selection
             var thread: String?
+            var targetRoute: String?
             if let source, let original {
                 guard related, sync.relay?.enabled == true, sync.relay?.conflicts == 0 else { throw PairError.identity }
                 if !auto { await armCheckpoint() }
@@ -228,7 +236,7 @@ struct T3Health: Sendable {
                         let path = try await channel.claimedRoute(target, req)
                         guard let safe = Wire.handoffRoute(path, environment: sync.environmentId) else { throw PairError.identity }
                         if safe != "/relay-inbox/" + req.handoffId {
-                            thread = Wire.threadID(safe, environment: sync.environmentId); break
+                            thread = Wire.threadID(safe, environment: sync.environmentId); targetRoute = safe; break
                         }
                     } catch T3LinkError.status(404) { /* Destination has not claimed this checkpoint yet. */ }
                     if attempt < 29 { try await Task.sleep(for: .seconds(2)) }
@@ -236,6 +244,7 @@ struct T3Health: Sendable {
                 guard thread != nil, active == source, selection == original else { throw T3LinkError.checkpoint }
             } else if auto && !related { throw PairError.identity }
             setActive(target, anchor: related ? anchorID : target.host.id); selection = thread
+            if let targetRoute { saveRoute(targetRoute, for: target) }
             policy.switched(at: ProcessInfo.processInfo.systemUptime); return true
         } catch { if !Task.isCancelled { problem = error.localizedDescription }; return false }
     }
@@ -248,6 +257,9 @@ struct T3Health: Sendable {
         guard !switching, let node = anchor, let ep = health[node.host.id]?.probe?.endpoint else { throw T3LinkError.noEndpoint }
         switching = true; defer { switching = false }
         let channel = T3PinnedTransport(ep, pin: node.fingerprint); defer { channel.close() }; try await channel.unpair(node)
+        let affected = [node] + (grants[node.host.id].map { peer in
+            pairs.contains(where: { $0.host.id == peer.host.id }) ? [] : [peer]
+        } ?? [])
         preview.purge("t3:" + node.host.id)
         if let peer = grants[node.host.id] { preview.purge("t3:" + peer.host.id) }
         var nextGrants = grants; nextGrants.removeValue(forKey: node.host.id)
@@ -255,12 +267,77 @@ struct T3Health: Sendable {
         let next = pairs.filter { $0.host.id != node.host.id }; try T3SecretStore.save(next); pairs = next
         invalidate(); health = [:]; selection = nil; activeHostID = next.first?.host.id; anchorID = activeHostID
         preview.bind(activeHostID.map { "t3:" + $0 })
+        for removed in affected {
+            defaults.removeObject(forKey: routeKey(removed))
+            await BrowserSession.clear(removed)
+        }
     }
     private func invalidate(preservingProjection: Bool = false) {
+        session = nil; ready = false; drawerOpen = false; browserRetryAt = 0
         if let connected { Task { await connected.close() } }; connected = nil; generation = UUID()
         guard !preservingProjection else { return }
         resumeKey = nil; shellCursor = .init(); threadCursor = .init(); checkpoint = nil
         projects = []; threads = []; projection = nil; children = []; config = nil; olderBefore = nil
+    }
+    /// Driven by the T3 navigation root while the app is foregrounded. Fleet owns health and failover.
+    func observeBrowser() async {
+        while !Task.isCancelled {
+            guard let node = active, let endpoint = sample?.probe?.endpoint,
+                  sample?.probe?.upstreamOk == true else { return }
+            let uptime = ProcessInfo.processInfo.systemUptime
+            if session == nil || session!.hostID != node.host.id || session!.endpoint != endpoint ||
+               session!.fingerprint != node.fingerprint || session!.expiresAt.timeIntervalSinceNow < 60 ||
+               session!.actions != sample?.sync?.actions || session!.terminal != sample?.sync?.terminal {
+                if uptime >= browserRetryAt {
+                    let transport = T3PinnedTransport(endpoint, pin: node.fingerprint)
+                    defer { transport.close() }
+                    do {
+                        let next = try await transport.webSession(node)
+                        guard !Task.isCancelled, active == node, sample?.probe?.endpoint == endpoint else { return }
+                        ready = false; drawerOpen = false; session = next; problem = nil
+                    } catch {
+                        guard !Task.isCancelled, active == node else { return }
+                        session = nil; ready = false
+                        browserRetryAt = uptime + 5; problem = error.localizedDescription
+                    }
+                }
+            }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        }
+    }
+    private func routeKey(_ node: PairedHost) -> String {
+        "t3.route." + BrowserSession.storeID(node.host.id, node.fingerprint).uuidString
+    }
+    private func saveRoute(_ path: String, for node: PairedHost) {
+        guard let safe = Wire.route(path) else { return }
+        defaults.set(safe, forKey: routeKey(node))
+    }
+    func route(_ session: BrowserSession) -> String {
+        guard let node = active, node.host.id == session.hostID, node.fingerprint == session.fingerprint else { return "/" }
+        return Wire.route(defaults.string(forKey: routeKey(node)) ?? "/") ?? "/"
+    }
+    func webFailed(_ id: UUID) {
+        guard session?.id == id else { return }
+        session = nil; ready = false; drawerOpen = false
+        browserRetryAt = ProcessInfo.processInfo.systemUptime + 2
+        problem = "T3 Code 网页连接已中断，正在重新连接。"
+    }
+    func bridge(_ event: BridgeEvent, in id: UUID) {
+        guard let session, session.id == id, let node = active, node.host.id == session.hostID else { return }
+        switch event {
+        case .ready: ready = true; problem = nil
+        case let .route(path, title):
+            guard let safe = Wire.route(path) else { return }
+            saveRoute(safe, for: node)
+            routeTitle = String(title.prefix(96))
+            selection = sample?.sync.flatMap { Wire.threadID(safe, environment: $0.environmentId) }
+            Task { await armCheckpoint() }
+        case .theme: break // Page styling stays entirely with the official frontend.
+        case let .ui(open): drawerOpen = open
+        case let .ws(state):
+            if state == .disconnected { browser?.reconnect() }
+        case .authExpired: webFailed(id)
+        }
     }
     func observeShell() async {
         let key = bindingKey
@@ -272,7 +349,7 @@ struct T3Health: Sendable {
             do {
                 let rpc = try T3RPCClient(node: node, endpoint: ep, sync: sync); client = rpc; await rpc.start()
                 let configuration = try await rpc.call(.serverGetConfig).decode(T3ServerConfig.self)
-                var fields: [String: T3Value] = configuration.shellOlderSettled == true ? ["omitOlderSettled": .bool(true)] : [:]
+                var fields: [String: T3Value] = configuration.shellOlderSettled == true ? ["omitOlderSettled": .bool(false)] : [:]
                 let resuming = shellCursor.sequence != nil
                 shellCursor.configure(&fields)
                 let options = T3Value.object(fields)
@@ -288,6 +365,10 @@ struct T3Health: Sendable {
                     if connected !== rpc, kind == "snapshot" || (resuming && kind == "synchronized") {
                         connected = rpc; generation = UUID(); retry.reset(); problem = nil
                         config = configuration
+                        // Older hosts may still return a bounded snapshot. Never leave the first screen empty.
+                        if threads.isEmpty, olderBefore != nil {
+                            do { try await loadOlder() } catch { problem = error.localizedDescription }
+                        }
                     }
                   }
                   preview.update { [self] in
@@ -330,7 +411,9 @@ struct T3Health: Sendable {
         }
     }
     func loadOlder() async throws {
-        guard let before = olderBefore else { return }
+        guard !loadingOlder, let before = olderBefore else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
         let value = try await call(.orchestrationGetOlderSettledThreads, ["before": before, "limit": .integer(50)])
         let page = try value["threads"].decode([T3ThreadSummary].self)
         for row in page where !threads.contains(where: { $0.id == row.id }) { threads.append(row) }
@@ -373,7 +456,7 @@ struct T3Health: Sendable {
                 if item["kind"].text == "snapshot" { threadCursor.install(item["snapshotSequence"]) }
                 else { threadCursor.applied(item["sequence"]) }
                 retry.reset()
-                if !next.subagents.isEmpty {
+                if !next.subagents.isEmpty || !(next.thread.pendingBackgroundTasks ?? []).isEmpty {
                     let work = try await rpc.call(.orchestrationGetNativeChildWork, payload)
                     if selection == id && connected === rpc { children = try work["children"].decode([NativeChildWork].self) }
                 } else { children = [] }
@@ -393,5 +476,52 @@ struct T3Health: Sendable {
         guard method.permitted(actions: writable, terminal: terminalAllowed) else { throw T3LinkError.status(403) }
         let generation = self.generation, value = try await rpc.call(method, payload)
         try Task.checkCancellation(); guard self.generation == generation else { throw CancellationError() }; return value
+    }
+}
+
+
+extension T3DomainStore {
+    func dispatch(_ type: String, thread: String, fields: [String: T3Value] = [:]) async throws {
+        let base: [String: T3Value] = ["type": .string(type), "threadId": .string(thread), "commandId": .string(UUID().uuidString)]
+        try await call(.orchestrationDispatchCommand, .object(base.merging(fields) { _, value in value }))
+    }
+}
+
+
+extension T3DomainStore {
+    func workspaceFile(thread: String, path: String) async throws -> String {
+        let stamp = generation
+        let result = try await call(.assetsCreateUrl, ["resource": ["_tag": "workspace-file", "threadId": .string(thread), "path": .string(path)]])
+        guard generation == stamp else { throw CancellationError() }
+        guard let relative = result["relativeUrl"].text else { throw T3LinkError.response }
+        let data = try await transferAsset(relative)
+        guard let text = String(data: data, encoding: .utf8), !text.contains("\0") else { throw T3LinkError.response }
+        return text
+    }
+    func uploadAttachment(data: Data, name: String, mime: String, image: Bool) async throws -> T3Value {
+        guard writable, !data.isEmpty, data.count <= (image ? 10 : 50) * 1024 * 1024 else { throw T3LinkError.response }
+        let stamp = generation
+        let type = image ? "image" : "file"
+        let fields: [String: T3Value] = ["type": .string(type), "name": .string(name), "mimeType": .string(mime), "sizeBytes": .integer(Int64(data.count))]
+        let result = try await call(.attachmentsCreateUploadUrl, .object(fields))
+        guard let id = result["attachmentId"].text, let relative = result["relativeUrl"].text else { throw T3LinkError.response }
+        guard generation == stamp else { throw CancellationError() }
+        do { _ = try await transferAsset(relative, upload: data, mime: mime) }
+        catch {
+            // Only the id minted by this task can be removed on a failed upload.
+            if generation == stamp { _ = try? await call(.attachmentsDelete, ["attachmentId": .string(id)]) }
+            throw error
+        }
+        return .object(fields.merging(["id": .string(id)]) { _, new in new })
+    }
+    private func transferAsset(_ path: String, upload: Data? = nil, mime: String = "application/octet-stream") async throws -> Data {
+        guard writable, let node = active, let endpoint = sample?.probe?.endpoint else { throw T3LinkError.noEndpoint }
+        let stamp = generation
+        let lease = T3PinnedTransport.lease(node, endpoint)
+        defer { withExtendedLifetime(lease) {} }
+        let bytes = try await lease.value.assetBytes(path, token: node.token, upload: upload, mimeType: mime)
+        try Task.checkCancellation()
+        guard generation == stamp, writable else { throw CancellationError() }
+        return bytes
     }
 }

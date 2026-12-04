@@ -12,8 +12,8 @@ struct T3HandoffSheet: View {
             ForEach(store.nodes, id: \.host.id) { node in
                 let h = store.health[node.host.id]
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack { Text(node.host.name).font(.headline); T3Badge(text: T3Label.hostRole(node.host.role.rawValue)) }
-                    Text([T3Label.health(h?.result.health.rawValue ?? "probing"), h?.probe.map { "\($0.latencyMs) ms" }].compactMap { $0 }.joined(separator: " · "))
+                    HStack { Text(node.host.name).font(.headline); Text(node.host.role == .local ? "桌面" : "云端").font(.caption).foregroundStyle(.secondary) }
+                    Text([h?.result.health.label ?? "探测中", h?.probe.map { "\($0.latencyMs) ms" }].compactMap { $0 }.joined(separator: " · "))
                         .font(.footnote).monospacedDigit().foregroundStyle(MagpieTheme.textSecondary)
                     if let r = h?.sync?.relay {
                         Text("租约 \(r.leaseState) · 冲突 \(r.conflicts)").font(.footnote).foregroundStyle(MagpieTheme.textSecondary)

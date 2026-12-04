@@ -19,9 +19,11 @@ struct T3SettingsView: View {
                 Button("探测 T3 服务") { Task {
                     probing = true; probeResult = nil; probeOK = nil
                     defer { probing = false }
-                    do { _ = try await store.call(.serverProbe); probeOK = true; probeResult = String(localized: "服务已响应") }
-                    catch { probeOK = false; probeResult = error.localizedDescription }
-                } }.disabled(store.connected == nil || probing)
+                    await store.retryConnection()
+                    probeOK = store.sample?.probe?.upstreamOk == true
+                    probeResult = probeOK == true ? String(localized: "服务已响应") :
+                        (store.problem ?? String(localized: "宿主或 T3 服务暂不可用"))
+                } }.disabled(store.active == nil || probing)
                 if probing { ProgressView("正在探测…").font(.footnote) }
                 if let probeResult {
                     Label(probeResult, systemImage: probeOK == true ? "checkmark.circle.fill" : "exclamationmark.triangle")
