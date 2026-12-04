@@ -13,7 +13,7 @@ import tempfile
 import threading
 from uuid import uuid4
 
-from contracts import TIERS, public_text, sensitive, sha
+from contracts import TIERS, TIER_ORDER, canonical_tier, wire_tier, public_text, sensitive, sha
 from engine_bridge import EngineBridge, delegation
 from github_ops import git
 from harm_guard import CREDENTIAL, inspect_diff
@@ -24,7 +24,7 @@ from store import lock, utc
 
 KINDS = ('general_task','upstream_pr','incident_repair','scheduled_goal')
 RULES = ('AGENTS.md','docs/code-standards.md','LESSONS.md')
-TIERS_ASC = ('fast','medium','hard','orchestration')
+TIERS_ASC = TIER_ORDER
 ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,47}')
 MAX_TASKS = 24
 
@@ -63,8 +63,9 @@ def enqueue(store, body):
 
 
 def assign(tier):
+    tier = canonical_tier(tier)
     route = TIERS[tier]
-    return dict(difficultyTier=tier,assignedHost=route['host'],assignedModel=route['model'],
+    return dict(difficultyTier=wire_tier(tier),difficultyRole=tier,assignedHost=route['host'],assignedModel=route['model'],
                 magpieRouteGroup=route['magpieRouteGroup'])
 
 
@@ -88,14 +89,21 @@ class TaskPlan:
                 raise InvalidPlan('invalid or duplicate subtask ID')
             deps = strings(row.get('dependsOn'),MAX_TASKS,48)
             files = strings(row.get('files',[]),20,180)
-            tier = row.get('difficultyTier')
+            tier = row.get('difficultyRole', row.get('difficultyTier'))
             criteria = strings(row.get('acceptanceCriteria'),8,200)
-            if (tier not in TIERS or not criteria or len(set(deps))!=len(deps)
+            if (not isinstance(tier,str) or not criteria or len(set(deps))!=len(deps)
                     or any(not file_allowed(path,scope) for path in files)):
                 raise InvalidPlan('invalid tier, criteria, dependencies or file scope')
-            floor = classify_task({},files,0,False,[], 'repair' if kind=='incident_repair' else 'review')
+            title = text(row.get('title'),120)
+            description = text(row.get('description'),600)
+            try:
+                tier = canonical_tier(tier)
+            except ValueError as exc:
+                raise InvalidPlan('invalid difficulty tier') from exc
+            floor = classify_task(dict(title=title,description=description),files,0,False,[],
+                                  'repair' if kind=='incident_repair' else 'execute')
             tier = max((floor,tier),key=TIERS_ASC.index)
-            tasks[key] = dict(id=key,title=text(row.get('title'),120),description=text(row.get('description'),600),
+            tasks[key] = dict(id=key,title=title,description=description,
                               dependsOn=deps,files=files,acceptanceCriteria=criteria,status='pending',attempts=0,
                               evidence=[],**delegation(row),**assign(tier))
         ordered = []
@@ -193,7 +201,8 @@ class WorkflowOrchestrator:
             self.store.append('workflow',wf['id'],deepcopy(wf))
 
     def call(self,tier,action,**data):
-        if isinstance(self.model,ModelExecutor) and (not self.model.router or not self.model.via_gateway(tier)):
+        if (isinstance(self.model,ModelExecutor) and canonical_tier(tier) != 'orchestration'
+                and (not self.model.router or not self.model.via_gateway(tier))):
             raise RouteWaiting('workflow gateway unavailable')
         role = {'workflow_plan':'workflowPlanner','workflow_execute':'workflowWorker','workflow_accept':'workflowAcceptor'}[action]
         result = invoke_routed(self.store,self.model,{},role,tier,action,data,self.guard.get("tokenBudget",DEFAULT_TOKEN_BUDGET))
@@ -208,8 +217,8 @@ class WorkflowOrchestrator:
         prior_diff = ''
         while task['attempts'] <= self.guard['maxRepairs']:
             attempt = task['attempts']+1
-            if attempt>1 and task['difficultyTier']!='orchestration':
-                self.update(wf,task,**assign('hard'))
+            if attempt>1 and task.get('difficultyRole', task['difficultyTier'])!='orchestration':
+                self.update(wf,task,**assign(max(('hard_coding', canonical_tier(task.get('difficultyRole', task['difficultyTier']))),key=TIERS_ASC.index)))
             self.update(wf,task,status='running',attempts=attempt)
             try:
                 with ws.checkout(wf['base']) as path:
@@ -220,7 +229,7 @@ class WorkflowOrchestrator:
                         self.bridge.issue(wf,task,base,ws.handoff_command)
                         return
                     source = {f:ws.blob(base,f) for f in task['files']}
-                    result = self.call(task['difficultyTier'],'workflow_execute',workflowId=wf['id'],goal=wf['goal'],constraints=wf['constraints'],
+                    result = self.call(task.get('difficultyRole', task['difficultyTier']),'workflow_execute',workflowId=wf['id'],goal=wf['goal'],constraints=wf['constraints'],
                                        subTask=task,source=source,priorVerifiedScopeDiff=prior_diff,prerequisites=[(n['id'],n['evidence']) for n in parents])
                     patch = result.get('patch','')
                     if patch:
@@ -235,7 +244,7 @@ class WorkflowOrchestrator:
                     proof = ws.verify(path,base,self.suite,task['acceptanceCriteria'])
                     revision = ws.commit(path,'Record workflow subtask '+task['id'])
                     git(ws.repo,'update-ref','refs/omni/workflows/'+wf['id']+'/'+task['id'],revision)
-                self.update(wf,task,status='done',revision=revision,**assign(result.get('servedTier', task['difficultyTier'])),evidence=task['evidence']+proof+[public_text(result['summary'])])
+                self.update(wf,task,status='done',revision=revision,**assign(result.get('servedTier', task.get('difficultyRole', task['difficultyTier']))),evidence=task['evidence']+proof+[public_text(result['summary'])])
                 return
             except BudgetPaused:
                 self.update(wf,task,status="budget-paused")

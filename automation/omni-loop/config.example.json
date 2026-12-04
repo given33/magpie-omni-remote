@@ -31,39 +31,62 @@
   "workflowRepositories": {
     "default": {
       "path": "/var/lib/omni-loop/repositories/default",
-      "scope": ["docs/*", "MagpieOmni/*", "Packages/*", "hosts/*", "automation/*", "deploy/*"]
+      "scope": [
+        "docs/*",
+        "MagpieOmni/*",
+        "Packages/*",
+        "hosts/*",
+        "automation/*",
+        "deploy/*"
+      ]
     }
   },
   "pollSeconds": 60,
   "routing": {
     "orchestration": {
-      "provider": "antigravity",
-      "host": "t3code",
+      "provider": "t3code-antigravity",
+      "host": "t3code-gemini-acp",
       "model": "gemini-4-neon",
       "reasoningEffort": "high",
-      "magpieRouteGroup": "loop-orchestration",
-      "failoverGroup": "loop-orchestration"
+      "magpieRouteGroup": "t3code-gemini-acp",
+      "failoverGroup": "t3code-gemini-acp"
     },
-    "hard": {
+    "hard_deep": {
       "provider": "codex",
       "host": "codex",
       "model": "gpt-6.2-astra",
       "reasoningEffort": "xhigh",
+      "magpieRouteGroup": "loop-hard-deep",
+      "failoverGroup": "loop-hard-deep"
+    },
+    "hard_coding": {
+      "provider": "codex",
+      "host": "codex",
+      "model": "gpt-6.2-sol",
+      "reasoningEffort": "xhigh",
       "magpieRouteGroup": "loop-hard-backend",
       "failoverGroup": "loop-hard-backend"
     },
-    "medium": {
+    "medium_review": {
       "provider": "codex",
       "host": "codex",
       "model": "gpt-6.1-sol",
-      "reasoningEffort": "xhigh",
+      "reasoningEffort": "high",
       "magpieRouteGroup": "loop-medium-review",
       "failoverGroup": "loop-medium-review"
     },
-    "fast": {
+    "medium_daily": {
       "provider": "dsh",
       "host": "dsh",
-      "model": "deepseek-4.1-flash",
+      "model": "glm-5.4",
+      "reasoningEffort": "medium",
+      "magpieRouteGroup": "loop-medium-daily",
+      "failoverGroup": "loop-medium-daily"
+    },
+    "fast_triage": {
+      "provider": "dsh",
+      "host": "dsh",
+      "model": "deepseek-v4.1-flash",
       "reasoningEffort": "default",
       "magpieRouteGroup": "loop-fast-triage",
       "failoverGroup": "loop-fast-triage"

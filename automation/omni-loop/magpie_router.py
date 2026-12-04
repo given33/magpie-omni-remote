@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 
-from contracts import TIERS
+from contracts import TIERS, FALLBACKS, canonical_tier, wire_tier, member_identity
 
 POLICY = Path(__file__).resolve().parents[2]/'deploy/cloud/magpie/loop-routing-groups.example.json'
 
@@ -75,14 +75,16 @@ def empty_groups(policy=None):
     orders = {row['id']: row['order'] for row in policy['fallbackPolicies']}
     declared = {row['id']:row['members'] for row in policy['routingGroups']}
     groups = {}
-    for tier, contract in TIERS.items():
-        gid = contract['magpieRouteGroup']
+    if set(orders) != set(declared) or set(declared) != {TIERS[t]['magpieRouteGroup'] for t in FALLBACKS}:
+        raise ValueError('five Magpie groups required; Gemini must use T3 Code ACP')
+    for tier, models in FALLBACKS.items():
+        gid = TIERS[tier]['magpieRouteGroup']
         order = orders[gid]
-        if not order or len(set(order)) != len(order) or set(order) != set(declared[gid]) or any(
-                not re.fullmatch(r'[A-Za-z0-9_-]{1,64}/[A-Za-z0-9.-]+',m) or
-                m.partition('/')[2] != contract['model'] for m in order):
-            raise ValueError('invalid fallback membership')
-        groups[gid] = dict(tier=tier, activeMember=None, status='unknown', members={
+        if (len(order) != 3 or len(set(order)) != 3 or order != declared[gid] or any(
+                member_identity(member)[0] != model or member_identity(member)[1] not in (None, effort)
+                for member,(model,effort) in zip(order,models))):
+            raise ValueError('invalid fallback membership or priority')
+        groups[gid] = dict(tier=wire_tier(tier), difficultyRole=tier, activeMember=None, status='unknown', members={
             m:dict(status='unknown',cooldownUntil=0,failures=0,slowSamples=0,latencyMs=None,
                    rateLimited=False,quotaExhausted=False) for m in order})
     return groups
@@ -145,8 +147,11 @@ class MagpieAutoRouter:
             elif previous in members and members[previous]['status']=='healthy':
                 active = previous
         status = 'ready' if active else 'degraded-waiting'
-        if not active and group['tier'] == 'fast':
-            active = self.groups[TIERS['medium']['magpieRouteGroup']]['activeMember']
+        # Only weak lanes may borrow upwards. Strong lanes always wait on exhaustion.
+        role = group['difficultyRole']
+        if not active and role in ('fast_triage', 'medium_daily'):
+            upper = self.groups[TIERS['medium_review']['magpieRouteGroup']]
+            active = upper['activeMember']
             if active:
                 status = 'fallback-medium'
         group.update(activeMember=active, status=status)
@@ -154,10 +159,11 @@ class MagpieAutoRouter:
             changed = before['activeMember'] != active
             self.store.append('route_switch' if changed else 'route_health', gid,
                               dict(group=group,oldMember=before['activeMember'],newMember=active,reason=reason))
-            if changed and group['tier'] == 'medium':
-                fast = TIERS['fast']['magpieRouteGroup']
-                if self.groups[fast]['status'] != 'unknown':
-                    self.publish(fast,deepcopy(self.groups[fast]),reason)
+            if changed and role == 'medium_review':
+                for weak in ('fast_triage', 'medium_daily'):
+                    weak_gid = TIERS[weak]['magpieRouteGroup']
+                    if self.groups[weak_gid]['status'] != 'unknown':
+                        self.publish(weak_gid,deepcopy(self.groups[weak_gid]),reason)
 
     def refresh(self, force=False):
         with self.mutex:
@@ -236,6 +242,9 @@ class MagpieAutoRouter:
         health.update(status='cooldown',cooldownUntil=now+self.cooldown,failures=0,slowSamples=0)
 
     def select(self,tier):
+        tier = canonical_tier(tier)
+        if tier == 'orchestration':
+            raise ValueError('Gemini requires T3 Code ACP')
         with self.mutex:
             self.refresh()
             gid = TIERS[tier]['magpieRouteGroup']
@@ -246,6 +255,9 @@ class MagpieAutoRouter:
 
     def observe(self,tier,member,code,ms):
         with self.mutex:
+            tier = canonical_tier(tier)
+            if tier == 'orchestration':
+                raise ValueError('Gemini requires T3 Code ACP')
             gid = TIERS[tier]['magpieRouteGroup']
             group = self.groups[gid]
             before = deepcopy(group)
@@ -261,11 +273,14 @@ class MagpieAutoRouter:
             self.publish(gid,before,reason or 'request')
 
     def served_tier(self,requested,member):
-        if member in self.groups[TIERS[requested]['magpieRouteGroup']]['members']:
-            return requested
-        if requested == 'fast' and member in self.groups[TIERS['medium']['magpieRouteGroup']]['members']:
-            return 'medium'
-        raise RouteWaiting('member outside approved route')
+        role = canonical_tier(requested)
+        if role == 'orchestration':
+            raise ValueError('Gemini requires T3 Code ACP')
+        if member in self.groups[TIERS[role]['magpieRouteGroup']]['members']:
+            return requested if requested in TIERS else role
+        if role in ('fast_triage', 'medium_daily') and member in self.groups[TIERS['medium_review']['magpieRouteGroup']]['members']:
+            return 'medium' if requested == 'fast' else 'medium_review'
+        raise RouteWaiting('member outside approved route; downgrade forbidden')
 
     def invoke(self,tier,send):
         tried = set()

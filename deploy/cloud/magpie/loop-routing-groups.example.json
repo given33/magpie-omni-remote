@@ -1,65 +1,90 @@
 {
   "routingGroups": [
     {
-      "id": "loop-orchestration",
+      "id": "loop-hard-deep",
       "members": [
-        "orchestration-primary/gemini-4-neon",
-        "orchestration-reserve/gemini-4-neon"
+        "hard-deep-1/gpt-6.2-astra:xhigh",
+        "hard-deep-2/gpt-6.2-sol:xhigh",
+        "hard-deep-3/gpt-6-astra:high"
       ],
       "routing": "ordered"
     },
     {
       "id": "loop-hard-backend",
       "members": [
-        "hard-primary/gpt-6.2-astra",
-        "hard-reserve/gpt-6.2-astra"
+        "hard-coding-1/gpt-6.2-sol:xhigh",
+        "hard-coding-2/gpt-6.1-sol:xhigh",
+        "hard-coding-3/gpt-6-astra:high"
       ],
       "routing": "ordered"
     },
     {
       "id": "loop-medium-review",
       "members": [
-        "medium-primary/gpt-6.1-sol",
-        "medium-reserve/gpt-6.1-sol"
+        "medium-review-1/gpt-6.1-sol:high",
+        "medium-review-2/glm-5.4:high",
+        "medium-review-3/gpt-6-astra:medium"
+      ],
+      "routing": "ordered"
+    },
+    {
+      "id": "loop-medium-daily",
+      "members": [
+        "medium-daily-1/glm-5.4:medium",
+        "medium-daily-2/glm-5.3:medium",
+        "medium-daily-3/deepseek-v4.1-flash"
       ],
       "routing": "ordered"
     },
     {
       "id": "loop-fast-triage",
       "members": [
-        "fast-primary/deepseek-4.1-flash",
-        "fast-reserve/deepseek-4.1-flash"
+        "fast-triage-1/deepseek-v4.1-flash",
+        "fast-triage-2/deepseek-v4.1-flash-1017",
+        "fast-triage-3/glm-5.3:low"
       ],
       "routing": "ordered"
     }
   ],
   "fallbackPolicies": [
     {
-      "id": "loop-orchestration",
+      "id": "loop-hard-deep",
       "order": [
-        "orchestration-primary/gemini-4-neon",
-        "orchestration-reserve/gemini-4-neon"
+        "hard-deep-1/gpt-6.2-astra:xhigh",
+        "hard-deep-2/gpt-6.2-sol:xhigh",
+        "hard-deep-3/gpt-6-astra:high"
       ]
     },
     {
       "id": "loop-hard-backend",
       "order": [
-        "hard-primary/gpt-6.2-astra",
-        "hard-reserve/gpt-6.2-astra"
+        "hard-coding-1/gpt-6.2-sol:xhigh",
+        "hard-coding-2/gpt-6.1-sol:xhigh",
+        "hard-coding-3/gpt-6-astra:high"
       ]
     },
     {
       "id": "loop-medium-review",
       "order": [
-        "medium-primary/gpt-6.1-sol",
-        "medium-reserve/gpt-6.1-sol"
+        "medium-review-1/gpt-6.1-sol:high",
+        "medium-review-2/glm-5.4:high",
+        "medium-review-3/gpt-6-astra:medium"
+      ]
+    },
+    {
+      "id": "loop-medium-daily",
+      "order": [
+        "medium-daily-1/glm-5.4:medium",
+        "medium-daily-2/glm-5.3:medium",
+        "medium-daily-3/deepseek-v4.1-flash"
       ]
     },
     {
       "id": "loop-fast-triage",
       "order": [
-        "fast-primary/deepseek-4.1-flash",
-        "fast-reserve/deepseek-4.1-flash"
+        "fast-triage-1/deepseek-v4.1-flash",
+        "fast-triage-2/deepseek-v4.1-flash-1017",
+        "fast-triage-3/glm-5.3:low"
       ]
     }
   ],
@@ -74,23 +99,35 @@
     {
       "agent": "orchestration",
       "models": [
-        "group/loop-orchestration"
+        "t3code-gemini-acp/gemini-4-neon"
       ]
     },
     {
-      "agent": "hard",
+      "agent": "hard_deep",
+      "models": [
+        "group/loop-hard-deep"
+      ]
+    },
+    {
+      "agent": "hard_coding",
       "models": [
         "group/loop-hard-backend"
       ]
     },
     {
-      "agent": "medium",
+      "agent": "medium_review",
       "models": [
         "group/loop-medium-review"
       ]
     },
     {
-      "agent": "fast",
+      "agent": "medium_daily",
+      "models": [
+        "group/loop-medium-daily"
+      ]
+    },
+    {
+      "agent": "fast_triage",
       "models": [
         "group/loop-fast-triage"
       ]
@@ -98,36 +135,64 @@
   ],
   "providers": [
     {
-      "id": "orchestration-primary",
-      "baseURL": "https://orchestration-primary.example.invalid/v1"
+      "id": "hard-deep-1",
+      "baseURL": "https://hard-deep-1.example.invalid/v1"
     },
     {
-      "id": "orchestration-reserve",
-      "baseURL": "https://orchestration-reserve.example.invalid/v1"
+      "id": "hard-deep-2",
+      "baseURL": "https://hard-deep-2.example.invalid/v1"
     },
     {
-      "id": "hard-primary",
-      "baseURL": "https://hard-primary.example.invalid/v1"
+      "id": "hard-deep-3",
+      "baseURL": "https://hard-deep-3.example.invalid/v1"
     },
     {
-      "id": "hard-reserve",
-      "baseURL": "https://hard-reserve.example.invalid/v1"
+      "id": "hard-coding-1",
+      "baseURL": "https://hard-coding-1.example.invalid/v1"
     },
     {
-      "id": "medium-primary",
-      "baseURL": "https://medium-primary.example.invalid/v1"
+      "id": "hard-coding-2",
+      "baseURL": "https://hard-coding-2.example.invalid/v1"
     },
     {
-      "id": "medium-reserve",
-      "baseURL": "https://medium-reserve.example.invalid/v1"
+      "id": "hard-coding-3",
+      "baseURL": "https://hard-coding-3.example.invalid/v1"
     },
     {
-      "id": "fast-primary",
-      "baseURL": "https://fast-primary.example.invalid/v1"
+      "id": "medium-review-1",
+      "baseURL": "https://medium-review-1.example.invalid/v1"
     },
     {
-      "id": "fast-reserve",
-      "baseURL": "https://fast-reserve.example.invalid/v1"
+      "id": "medium-review-2",
+      "baseURL": "https://medium-review-2.example.invalid/v1"
+    },
+    {
+      "id": "medium-review-3",
+      "baseURL": "https://medium-review-3.example.invalid/v1"
+    },
+    {
+      "id": "medium-daily-1",
+      "baseURL": "https://medium-daily-1.example.invalid/v1"
+    },
+    {
+      "id": "medium-daily-2",
+      "baseURL": "https://medium-daily-2.example.invalid/v1"
+    },
+    {
+      "id": "medium-daily-3",
+      "baseURL": "https://medium-daily-3.example.invalid/v1"
+    },
+    {
+      "id": "fast-triage-1",
+      "baseURL": "https://fast-triage-1.example.invalid/v1"
+    },
+    {
+      "id": "fast-triage-2",
+      "baseURL": "https://fast-triage-2.example.invalid/v1"
+    },
+    {
+      "id": "fast-triage-3",
+      "baseURL": "https://fast-triage-3.example.invalid/v1"
     }
   ]
 }

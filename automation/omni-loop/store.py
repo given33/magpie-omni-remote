@@ -10,7 +10,7 @@ import time
 
 from magpie_router import empty_groups
 from review import DEFAULT_TOKEN_BUDGET, token_usage
-from contracts import PROJECTS, TIERS, public_text, atomic, dump, read
+from contracts import v2_payload, member_identity, FALLBACKS, PROJECTS, TIERS, public_text, atomic, dump, read
 
 ROOT = Path(__file__).resolve().parents[2]
 NODES = ('aliyun-primary', 'hk-mirror')
@@ -89,16 +89,18 @@ def apply(s, e, offset):
     elif kind == 'decision':
         row = dict(data, at=e['at'], pr=data.get('pr'), id=e['id'])
         s['decisions'] = (s['decisions'] + [row])[-200:]
-        stats = s['routing'][data['tier']]
-        stats['status'] = data['status']
-        if data['status'] == 'started':
-            stats['calls'] += 1
-            if data['host'] == 'magpie':
-                stats['lastRouteGroup'] = data['magpieRouteGroup']
-        else:
-            stats['completed'] += 1
-            stats['totalMs'] += data['durationMs']
-            stats['averageMs'] = round(stats['totalMs'] / stats['completed'], 2)
+        role = data.get('difficultyRole',data['tier'])
+        for tier in dict.fromkeys((role,data['tier'])):
+            stats = s['routing'][tier]
+            stats['status'] = data['status']
+            if data['status'] == 'started':
+                stats['calls'] += 1
+                if data['host'] == 'magpie':
+                    stats['lastRouteGroup'] = data['magpieRouteGroup']
+            else:
+                stats['completed'] += 1
+                stats['totalMs'] += data['durationMs']
+                stats['averageMs'] = round(stats['totalMs'] / stats['completed'], 2)
         if row['pr'] is not None:
             pr = s['prs'].setdefault(key, pr_defaults())
             pr['orchestrationSteps'] = (pr['orchestrationSteps'] + [row])[-100:]
@@ -160,8 +162,31 @@ class Store:
         if s['schemaVersion'] != 2:
             raise ValueError('unknown snapshot schema')
         s.setdefault('workflows', {})
-        if 'magpieAutoRouting' not in s:
-            s['magpieAutoRouting'] = dict(groups=empty_groups(), switches=[])
+        for tier, route in routing_state().items():
+            if tier not in s['routing']:
+                s['routing'][tier] = route
+                dirty = True
+            else:
+                if any(s['routing'][tier].get(k) != v for k,v in TIERS[tier].items()):
+                    s['routing'][tier].update(TIERS[tier])
+                    dirty = True
+        groups = s.setdefault('magpieAutoRouting', dict(groups={}, switches=[]))['groups']
+        expected = empty_groups()
+        for gid, group in expected.items():
+            saved = groups.get(gid)
+            try:
+                models = tuple(member_identity(m)[0] for m in saved['members']) if saved else ()
+            except ValueError:
+                models = ()
+            if models != tuple(model for model,_ in FALLBACKS[group['difficultyRole']]):
+                groups[gid] = group
+                dirty = True
+            elif any(saved.get(k) != group[k] for k in ('tier','difficultyRole')):
+                saved.update(tier=group['tier'],difficultyRole=group['difficultyRole'])
+                dirty = True
+        for gid in set(groups)-set(expected):
+            del groups[gid]
+            dirty = True
         with self.log.open('r+b') as f:
             if s['eventOffset'] > f.seek(0, 2):
                 raise ValueError('truncated journal')
@@ -196,10 +221,11 @@ class Store:
         auto = state['magpieAutoRouting']
         for tier, row in state['routing'].items():
             gid = row['magpieRouteGroup']
-            row['autoGroup'] = auto['groups'][gid]
+            row['autoGroup'] = auto['groups'].get(gid)
             row['switches'] = [e for e in auto['switches'] if e['groupId']==gid]
 
     def append(self, kind, key, data, at=None):
+        data = v2_payload(data)
         with self._guard, lock(self.mutex):
             s = self._current()
             if kind == 'workflow':

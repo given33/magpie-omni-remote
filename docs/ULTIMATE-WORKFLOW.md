@@ -21,20 +21,26 @@
 
 部署步骤见 `CLOUD-DEPLOYMENT.md`，断线时的逐域处置见 `DEVICE-HANDOFF.md`。
 
-## 四档自动 Loop
+## 六档自动 Loop
 
-| 难度 | 执行宿主与模型 | Magpie 路由组 | 分工 |
+| 角色 | 模型与推理强度，按故障转移顺序 | 路由 | 分工 |
 |---|---|---|---|
-| orchestration | T3 Code / Antigravity · gemini-4-neon high | loop-orchestration | 架构、跨域高风险、双审分歧与总裁决 |
-| hard | Codex · gpt-6.2-astra xhigh | loop-hard-backend | 核心协议、部署、冲突与静默自愈 |
-| medium | Codex · gpt-6.1-sol xhigh | loop-medium-review | 常规 SwiftUI、宿主兼容和合并判断 |
-| fast | DSH · deepseek-4.1-flash default | loop-fast-triage | 文档、PR 初筛、四上游记忆和夜间简报/复盘草稿 |
+| orchestration | gemini-4-neon high | T3 Code Gemini ACP | 架构、DAG 拆解、跨域高风险、双审分歧总裁决 |
+| hard_deep | gpt-6.2-astra xhigh → gpt-6.2-sol xhigh → gpt-6-astra high | loop-hard-deep | 并发竞态、冲突、部署静默自愈、安全根因 |
+| hard_coding | gpt-6.2-sol xhigh → gpt-6.1-sol xhigh → gpt-6-astra high | loop-hard-backend | 核心功能、多文件重构、深度代码审查 |
+| medium_review | gpt-6.1-sol high → glm-5.4 high → gpt-6-astra medium | loop-medium-review | 标准工程、PR 独立复审、兼容性与合并判断 |
+| medium_daily | glm-5.4 medium → glm-5.3 medium → deepseek-v4.1-flash default | loop-medium-daily | 文档、中文文案、常规单测与批量改造 |
+| fast_triage | deepseek-v4.1-flash default → deepseek-v4.1-flash-1017 default → glm-5.3 low | loop-fast-triage | 四上游初筛、难度预判、记忆归档、Bark 摘要与复盘草稿 |
 
-`deploy/cloud/magpie/loop-routing-groups.example.json` 是 `magpie-config-sync.py` 支持的五部分策略模板。将两组节点中的 provider 占位引用分别映射为具备同档模型能力的 primary/reserve，在本机录入凭据。同步前先预览并核对目的 revision，保留用户已有策略。直连使用同档 provider 入口。运行时选择组的字段是 `model=group/<id>`。M5C 使用 `docs/AUTO-LOOP.md` 中的快照与 SSE 契约读取状态。
+`hard` / `medium` / `fast` 及对应既有组名分别是 `hard_coding` / `medium_review` / `fast_triage` 的调用别名。五个 Magpie 组在 `deploy/cloud/magpie/loop-routing-groups.example.json` 中声明，`magpie-config-sync.py` 保留原五部分策略交换结构，所有 provider 地址均为 `.invalid` 占位符。各节点分别录入凭据，按 revision 预览同步。
+
+所有 Gemini 调用强制采用 `host=t3code-gemini-acp`、`provider=t3code-antigravity`。编排不属于 Magpie 路由组；策略仅用 agent preference 标明 ACP 宿主。配置校验、自动路由成员校验和执行边界均拒绝 Gemini 误配到通用 NewAPI、Magpie 或其他中继。运行端通过专用的同机 `OMNI_T3CODE_GEMINI_ACP_URL` 对接 T3 Code Gemini ACP 适配器；该适配器负责调用 T3 Code ACP，返回既有 JSON 审查协议。此入口只接受回环地址，不复用 `OMNI_MAGPIE_URL` 或旧 Antigravity 中继变量，未部署适配器时停止并报告缺少依赖。
+
+强档耗尽后进入 `degraded-waiting`，不会借用弱档。`fast_triage` 与 `medium_daily` 耗尽时可向健康的 `medium_review` 借用；借用事件记录实际服务档与模型。成员恢复需冷却到期并重新健康探测；每个成员的推理强度随实际模型切换。成员引用支持 `provider/model:effort`；后缀可省略，但出现时必须与该档的模型策略完全一致，默认强度无需后缀。
 
 ## M5D 通用任务链
 
-主控提交队列 → T3 Code / Antigravity `gemini-4-neon high` 读取仓库规范并生成 DAG → 确定性分档和路径校验 → 独立 worktree 执行 → 同机门禁 → 编排器独立总验收。`hard` 与 `medium` 分别交给 Codex 的 Astra 与 Sol，`fast` 交给 DSH。失败节点按预算升级，前置未完成的节点等待。验收后的本地 Git 引用供后续交付，已有 PR 的合并和双机回滚继续使用专用审查流程。
+主控提交队列 → T3 Code / Antigravity `gemini-4-neon high` 读取仓库规范并生成 DAG → 确定性分档和路径校验 → 独立 worktree 执行 → 同机门禁 → 编排器独立总验收。DAG 按标题、描述、路径风险、规模、子系统数量和冲突信号计算难度下限，再与计划声明的档位取较强者。架构规划、核心实现、独立复审、文档和初筛分别派发；重试只升级，保留原有强档。失败节点按预算升级，前置未完成的节点等待。验收后的本地 Git 引用供后续交付，已有 PR 的合并和双机回滚继续使用专用审查流程。
 
 网关模式在组内精确指定当前健康成员，优先级由同档 `fallbackPolicies` 确定。移动端「编排任务」展示每一层的任务、依赖、模型与证据，「自动路由」展示主备成员、冷却和切换原因。设备提交、节点分权、隔离验收和相关环境变量见 `docs/AUTO-LOOP.md`。
 

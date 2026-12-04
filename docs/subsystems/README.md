@@ -22,3 +22,5 @@ PR 正文写明修改前后用户或调用方观察到的差别、输入和持�
 DSH、T3、Loop 的冷启动预览只保存记录类别、标识摘要和活动标记。实时名称、正文、权限与续传状态来自已认证的连接。缓存按域和节点隔离，最多 32 个文件，每文件 32 KiB、128 行。Loop 恢复同一内存投影时使用最后提交的 SSE 事件 ID。服务端投影由追加日志恢复，跨进程写入会使已编码的响应失效。运行 `python scripts/bench-omni.py --assert-budget` 测量真实快照、Diff 和 DAG 热路径。
 
 T3 的 `orchestration.subscribeShell` 和 `orchestration.subscribeThread` 遵循锁定宿主 `b329243` 的 `packages/contracts/src/orchestrationV2.ts`。Shell 从 `snapshot.snapshotSequence` 建立游标，Thread 从帧顶层的 `snapshotSequence` 建立游标。客户端只在对应投影应用成功后推进 `sequence`，以 `afterSequence` 和 `requestCompletionMarker` 恢复订阅。缺少游标时重新读取快照。DSH 使用已验证的历史记录交集接回宿主分页。切换配对时分别清除旧节点的内存续传状态。
+
+Auto-Loop 的难度契约采用六个角色，模型顺序和 Gemini ACP 边界见 `../ULTIMATE-WORKFLOW.md`。相邻边界为 Magpie 五组路由、T3 Code Gemini ACP 适配器及移动端 v2 快照；公开 tier 枚举保持四档，并新增 difficultyRole。验证同时覆盖 `automation/tests`、`deploy/tests` 与 `deploy/cloud/verify-omni-stack.py --self-test`。

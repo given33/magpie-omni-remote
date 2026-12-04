@@ -143,7 +143,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(state['reviews']),6)
         self.assertEqual(state['reviews'][-1]['data']['action'],'final')
         self.assertEqual(state['reviews'][-1]['data']['model'],'gpt-6.1-sol')
-        self.assertEqual(state['reviews'][-1]['data']['reasoningEffort'],'xhigh')
+        self.assertEqual(state['reviews'][-1]['data']['reasoningEffort'],'high')
         self.assertFalse(set(ROLES['codexReviewer']['responsibilities']) & set(ROLES['dshReviewer']['responsibilities']))
 
     def test_ci_failure_and_conflict_require_new_review(self):
@@ -411,16 +411,21 @@ class LoopTests(unittest.TestCase):
         cases = [('orchestration',['automation/a.py','deploy/bin'],False,[],'review'),
                  ('orchestration',['Panel.swift'],True,['magpie','dsh'],'repair'),
                  ('orchestration',[],False,[],'architecture'),('orchestration',[],False,[],'disagreement'),
-                 ('hard',['hosts/new/lib/sync/run.c'],False,[],'review'),('hard',['Sources/Connection/a'],False,[],'review'),
-                 ('hard',['Packages/DSHCore/a'],False,[],'review'),('hard',[],False,[],'deploy_failure_self_heal'),
-                 ('medium',['Panel.swift','en.lproj/Localizable.strings'],False,[],'review'),
-                 ('fast',['upstream/memory/t3code.json','docs/MEMORY.md'],False,[],'review')]
+                 ('hard_coding',['hosts/new/lib/sync/run.c'],False,[],'review'),
+                 ('hard_coding',['Sources/Connection/a'],False,[],'review'),
+                 ('hard_coding',['Packages/DSHCore/a'],False,[],'review'),
+                 ('hard_deep',[],False,[],'deploy_failure_self_heal'),
+                 ('medium_review',['Panel.swift','en.lproj/Localizable.strings'],False,[],'review'),
+                 ('medium_daily',['upstream/memory/t3code.json','docs/MEMORY.md'],False,[],'review')]
         for tier,files,conflict,services,action in cases:
             with self.subTest(files=files, action=action):
                 self.assertEqual(classify_task({},files,12,conflict,services,action),tier)
         self.assertEqual({k:(v['model'],v['reasoningEffort']) for k,v in TIERS.items()}, {
-            'orchestration':('gemini-4-neon','high'),'hard':('gpt-6.2-astra','xhigh'),
-            'medium':('gpt-6.1-sol','xhigh'),'fast':('deepseek-4.1-flash','default')})
+            'orchestration':('gemini-4-neon','high'), 'hard_deep':('gpt-6.2-astra','xhigh'),
+            'hard_coding':('gpt-6.2-sol','xhigh'), 'medium_review':('gpt-6.1-sol','high'),
+            'medium_daily':('glm-5.4','medium'), 'fast_triage':('deepseek-v4.1-flash','default'),
+            'hard':('gpt-6.2-sol','xhigh'), 'medium':('gpt-6.1-sol','high'),
+            'fast':('deepseek-v4.1-flash','default')})
 
     def test_disagreement_and_evidence_before_merge(self):
         invoke = self.model.invoke
@@ -436,7 +441,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(pr['difficultyTier'],'orchestration')
         self.assertEqual(pr['evidenceSummary']['reviewedHeadSha'],B)
         body = self.platform.comments[0][1]
-        for text in (B, 'gemini-4-neon','deepseek-4.1-flash','counterexamples','notRun','harmCheck'):
+        for text in (B, 'gemini-4-neon','deepseek-v4.1-flash','counterexamples','notRun','harmCheck'):
             self.assertIn(text,body)
         snap = self.s.get()
         self.assertEqual(snap['routing']['orchestration']['calls'],1)
@@ -448,13 +453,13 @@ class LoopTests(unittest.TestCase):
         mirror.replicate(0,self.s.batch(0))
         self.assertEqual(mirror.get(),snap)
 
-    def test_four_gateway_and_direct_wire_requests(self):
+    def test_six_gateway_direct_and_acp_wire_requests(self):
         from io import BytesIO
         from unittest.mock import Mock
         from contracts import TIERS
         from review import ModelExecutor, invoke_routed
         for tier,route in TIERS.items():
-            for gateway in (True,False):
+            for gateway in ((False,) if tier=='orchestration' else (True,False)):
                 with self.subTest(tier=tier,gateway=gateway):
                     opener=Mock()
                     def respond(req,timeout):
@@ -469,8 +474,8 @@ class LoopTests(unittest.TestCase):
                         data={'output':[dict(type='message',content=[dict(type='output_text',text=text)])]} if responses else {'choices':[{'message':{'content':text}}]}
                         return BytesIO(json.dumps(data).encode())
                     opener.open.side_effect=respond
-                    name = 'MAGPIE' if gateway else route['provider'].upper()
-                    with patch.dict(os.environ,{'OMNI_'+name+'_URL':'https://model.example.invalid/v1'},clear=True), patch('review.build_opener',return_value=opener):
+                    name = 'T3CODE_GEMINI_ACP' if tier=='orchestration' else 'MAGPIE' if gateway else route['provider'].upper()
+                    with patch.dict(os.environ,{'OMNI_'+name+'_URL': 'http://127.0.0.1:4321/acp' if tier=='orchestration' else 'https://model.example.invalid/v1'},clear=True), patch('review.build_opener',return_value=opener):
                         invoke_routed(self.s,ModelExecutor(),self.p,'codexReviewer',tier,'review',{})
                     event=self.s.get()['decisions'][-1]
                     self.assertEqual(event['host'],'magpie' if gateway else route['host'])

@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from contracts import PROJECTS, ROLES, TIERS, atomic, initial, public_text, read, sha, validate_memory
+from contracts import validate_routing, PROJECTS, ROLES, TIERS, atomic, initial, public_text, read, sha, validate_memory
 from deployment import Deployment
 from github_ops import GitHub
 from review import DEFAULT_TOKEN_BUDGET, BudgetPaused, ModelExecutor, invoke_routed
@@ -32,7 +32,8 @@ class Loop:
                   'dshReviewer':dict(ROLES['dshReviewer'], provider='dsh', model='default')}
         roles = {k:config[k] for k in ROLES}
         if 'routing' in config:
-            if config['routing'] != TIERS or roles != ROLES:
+            validate_routing(config['routing'])
+            if roles != ROLES:
                 raise ValueError('unexpected tier or review contract')
         elif roles != legacy:
             raise ValueError('incomplete routing config')
@@ -88,7 +89,7 @@ class Loop:
         if not self.budget(p,'repairs',self.guard['maxRepairs']):
             return
         self.mark(p,status='healing',reason=reason)
-        result = self.review(p,'codexReviewer','repair',dict(evidence,reason=reason),'hard')
+        result = self.review(p,'codexReviewer','repair',dict(evidence,reason=reason),'hard_deep')
         if not result['approved'] or not result['patch']:
             self.mark(p,status='heal-deploy' if followup else 'retry',retryAfter=time.time()+self.guard['cooldownSeconds'])
             return

@@ -41,7 +41,8 @@ def canonical(value):
 
 
 def identifier(value):
-    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,95}', value):
+    if (not isinstance(value, str) or len(value)>96 or not re.fullmatch(
+            r'[A-Za-z0-9][A-Za-z0-9._/-]{0,95}(?::(?:default|low|medium|high|xhigh))?', value)):
         raise ValueError('Expected a policy identifier')
     if re.search(r'(?i)(?:^|/)(?:sk-|gh[pousr]_|github_pat_|eyJ|AKIA)|[a-fA-F0-9]{32}', value):
         raise ValueError('Credential-like identifier')

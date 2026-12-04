@@ -17,15 +17,86 @@ ROLES = {
     'dshReviewer': dict(responsibilities=[
         'changelog_memory', 'cloud_deploy_impact', 'smoke_test_plan', 'daily_bark_digest', 'lessons_retrospective']),
 }
-# Stable wire identities. Model transport is selected at the service boundary.
-TIERS = {
-    'orchestration': ('antigravity', 't3code', 'gemini-4-neon', 'high', 'loop-orchestration'),
-    'hard': ('codex', 'codex', 'gpt-6.2-astra', 'xhigh', 'loop-hard-backend'),
-    'medium': ('codex', 'codex', 'gpt-6.1-sol', 'xhigh', 'loop-medium-review'),
-    'fast': ('dsh', 'dsh', 'deepseek-4.1-flash', 'default', 'loop-fast-triage'),
+# Canonical roles are distinct from the four closed enum values in iOS v2.
+TIER_ORDER = ('fast_triage', 'medium_daily', 'medium_review', 'hard_coding', 'hard_deep', 'orchestration')
+TIER_ALIASES = {'hard': 'hard_coding', 'medium': 'medium_review', 'fast': 'fast_triage',
+                'loop-hard-backend': 'hard_coding', 'loop-medium-review': 'medium_review',
+                'loop-fast-triage': 'fast_triage', 'loop-hard-deep': 'hard_deep',
+                'loop-medium-daily': 'medium_daily'}
+FALLBACKS = {
+    'hard_deep': (('gpt-6.2-astra', 'xhigh'), ('gpt-6.2-sol', 'xhigh'), ('gpt-6-astra', 'high')),
+    'hard_coding': (('gpt-6.2-sol', 'xhigh'), ('gpt-6.1-sol', 'xhigh'), ('gpt-6-astra', 'high')),
+    'medium_review': (('gpt-6.1-sol', 'high'), ('glm-5.4', 'high'), ('gpt-6-astra', 'medium')),
+    'medium_daily': (('glm-5.4', 'medium'), ('glm-5.3', 'medium'), ('deepseek-v4.1-flash', 'default')),
+    'fast_triage': (('deepseek-v4.1-flash', 'default'), ('deepseek-v4.1-flash-1017', 'default'), ('glm-5.3', 'low')),
 }
-TIERS = {tier: dict(provider=v[0], host=v[1], model=v[2], reasoningEffort=v[3],
-                    magpieRouteGroup=v[4], failoverGroup=v[4]) for tier,v in TIERS.items()}
+GROUPS = dict(zip(TIER_ORDER[:-1], ('loop-fast-triage', 'loop-medium-daily', 'loop-medium-review',
+                                  'loop-hard-backend', 'loop-hard-deep')))
+TIERS = {'orchestration': dict(provider='t3code-antigravity', host='t3code-gemini-acp',
+          model='gemini-4-neon', reasoningEffort='high', magpieRouteGroup='t3code-gemini-acp',
+          failoverGroup='t3code-gemini-acp')}
+for _tier, _models in FALLBACKS.items():
+    _provider = 'codex' if _tier in ('hard_deep', 'hard_coding', 'medium_review') else 'dsh'
+    TIERS[_tier] = dict(provider=_provider, host=_provider, model=_models[0][0],
+                       reasoningEffort=_models[0][1], magpieRouteGroup=GROUPS[_tier], failoverGroup=GROUPS[_tier])
+for _alias in ('hard', 'medium', 'fast'):
+    TIERS[_alias] = TIERS[TIER_ALIASES[_alias]]
+
+
+def canonical_tier(tier):
+    value = TIER_ALIASES.get(tier, tier)
+    if value not in TIER_ORDER:
+        raise ValueError('unknown difficulty tier')
+    return value
+
+
+def wire_tier(tier):
+    tier = canonical_tier(tier)
+    return {'hard_deep': 'hard', 'hard_coding': 'hard', 'medium_review': 'medium',
+            'medium_daily': 'medium', 'fast_triage': 'fast'}.get(tier, tier)
+
+
+def v2_payload(value):
+    """Keep every closed Swift enum decodable in snapshots and SSE envelopes."""
+    if isinstance(value, list):
+        return [v2_payload(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    result = {k: v2_payload(v) for k, v in value.items()}
+    for field in ('tier', 'difficultyTier'):
+        if isinstance(result.get(field),str) and (result[field] in TIERS or result[field] in TIER_ALIASES):
+            result.setdefault('difficultyRole', canonical_tier(result[field]))
+            result[field] = wire_tier(result[field])
+    return result
+
+
+def member_identity(member):
+    match = re.fullmatch(r'[A-Za-z0-9_-]{1,64}/([A-Za-z0-9.-]+)(?::(default|low|medium|high|xhigh))?', member)
+    if not match:
+        raise ValueError('invalid route member identity')
+    return match.group(1), match.group(2)
+
+
+def validate_route(tier, route):
+    tier = canonical_tier(tier)
+    gemini = str(route.get('model', '')).lower().startswith('gemini')
+    if gemini or tier == 'orchestration':
+        if tier != 'orchestration' or route != TIERS['orchestration']:
+            raise ValueError('Gemini requires T3 Code Gemini ACP; relay routing is forbidden')
+    elif route != TIERS[tier]:
+        raise ValueError('unexpected tier route contract')
+    return route
+
+
+def validate_routing(routes):
+    if not isinstance(routes, dict):
+        raise ValueError('invalid routing contract')
+    for tier, route in routes.items():
+        validate_route(tier, route)
+    roles = {canonical_tier(tier) for tier in routes}
+    if roles not in (set(TIER_ORDER), {'orchestration', 'hard_coding', 'medium_review', 'fast_triage'}):
+        raise ValueError('incomplete routing contract')
+
 
 PRIVATE = re.compile(r'(?:\w+://|[\w.+-]+@[\w.-]+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w-]+\.(?:lan|local|internal|com|net|org|xyz|io|cn)\b|(?:^|\s)(?:/home/|/Users/|[A-Za-z]:[\\/])|(?:bearer\s+|password|secret|api[_ -]?key|token\s*[:=]|gh[pousr]_|github_pat_|sk-|private key)|[A-Za-z0-9_+/-]{32,})', re.I)
 

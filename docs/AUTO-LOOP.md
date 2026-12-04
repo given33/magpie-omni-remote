@@ -20,8 +20,8 @@
 | `OMNI_FORK_CI_WORKFLOW` | runner，fork 实际启用且支持 `workflow_dispatch` 的全套门禁文件名 |
 | `OMNI_CODEX_URL`、`OMNI_CODEX_KEY` | runner，支持指定模型与 reasoning effort 的 Responses API 完整入口 |
 | `OMNI_DSH_URL`、`OMNI_DSH_KEY` | runner/digest，DSH 的 chat completions 完整入口与服务凭据 |
-| `OMNI_ANTIGRAVITY_URL`、`OMNI_ANTIGRAVITY_KEY` | 暴露 T3 Code/Antigravity 编排能力的 chat completions 完整入口 |
-| `OMNI_MAGPIE_URL`、`OMNI_MAGPIE_KEY` | Magpie chat completions 完整入口，使用 `group/<id>`。各档可通过 `OMNI_<大写档名>_TRANSPORT=direct` 或 `magpie` 显式覆盖 |
+| `OMNI_T3CODE_GEMINI_ACP_URL`、`OMNI_T3CODE_GEMINI_ACP_KEY` | 同机 T3 Code Gemini ACP 适配器入口；只接受回环地址，适配器负责原生 ACP 执行并返回 JSON 审查结果 |
+| `OMNI_MAGPIE_URL`、`OMNI_MAGPIE_KEY` | Magpie chat completions 完整入口，使用 `group/<id>`。五个非 Gemini 档可通过 `OMNI_<大写角色名>_TRANSPORT=direct` 或 `magpie` 显式覆盖；旧 HARD/MEDIUM/FAST 变量仍接受。orchestration 仅接受 `t3code-gemini-acp`，误配 direct/magpie 立即拒绝 |
 | `OMNI_SUITE_LOCK` | 同机有多套状态目录时指向公共 `suite.lock`，缺省为服务状态目录下的文件 |
 | `OMNI_MIRROR_PEER`、`OMNI_DEPLOY_PRIMARY`、`OMNI_DEPLOY_MIRROR` | runner，SSH 的 `user@host`；镜像与发布使用各自的强制命令账户 |
 | `OMNI_SSH_IDENTITY`、`OMNI_KNOWN_HOSTS` | runner，专用私钥文件及经独立渠道核对的主机公钥文件 |
@@ -56,9 +56,9 @@
 
 ## M5C 状态投影契约
 
-`schemaVersion=2`。原有只读集合保留。`routing` 按四档名称索引，每项含 provider、host、model、reasoningEffort、magpieRouteGroup、failoverGroup，及 `calls`（已开始）、`completed`、`averageMs`、`status`、`lastRouteGroup`（最近实际请求的网关组，直连时可以为 null）。服务端记录所请求的路由，网关具体选择哪个备用成员须查网关记录。
+`schemaVersion=2`。原有只读集合保留。`routing` 按六档规范角色和四个旧名称索引，每项含 provider、host、model、reasoningEffort、magpieRouteGroup、failoverGroup，及 `calls`（已开始）、`completed`、`averageMs`、`status`、`lastRouteGroup`（最近实际请求的网关组，直连时可以为 null）。服务端同时记录请求档与实际 servedModel / servedReasoningEffort，网关记录可核对备用成员。
 
-`decisions` 按事件号保留最近 200 条。每次调用有同一 `callId` 的 started 和 approved/rejected/error 事件，字段为 `id`、`at`、`pr`、`project`、`head`、`taskType`、`role`、`tier`、`host`、`executionHost`、模型配置及 `durationMs`。开始时耗时为 null。日报是全局任务，pr/project/head 为 null。`host=magpie` 表示走网关，`executionHost` 是配置中的执行宿主。SSE 的 `decision` 用外层 `id/at` 和内层 `data` 组成同一行。
+`decisions` 按事件号保留最近 200 条。每次调用有同一 `callId` 的 started 和 approved/rejected/error 事件，字段为 `id`、`at`、`pr`、`project`、`head`、`taskType`、`role`、`tier`、`host`、`executionHost`、模型配置及 `durationMs`。开始时耗时为 null。日报是全局任务，pr/project/head 为 null。六档名称放在新增的 `difficultyRole` 中；`tier` 与 `difficultyTier` 始终投影为 v2 Swift 支持的 orchestration/hard/medium/fast，快照及 SSE 使用相同投影。`host=magpie` 表示走网关，`executionHost` 是配置中的执行宿主。SSE 的 `decision` 用外层 `id/at` 和内层 `data` 组成同一行。
 
 每条 PR 有 `difficultyTier`、`harmCheck`（状态、审查 SHA 与发现）、`evidenceSummary`（两条 SHA、路由结论、实跑、反例、未跑及 `commentId`）、`worktreeStatus`（unknown/opening/detached/released/error）、`orchestrationSteps`（最近 100 个路由事件）。新候选尚无证据时字段为 null 或 unknown。`promotionCandidates` 以根因为键，含 `rootCause/firstQualifiedOn/dates/target/rule`。新增集合也可单独 GET。镜像从相同事件重放，累计计数不受列表截断影响。
 
@@ -68,10 +68,16 @@
 
 读取仍使用 `OMNI_STATE_TOKEN`。仅在主控状态服务环境中设置独立的 `OMNI_WORKFLOW_WRITE_TOKEN`，镜像保持只读。未配置写凭据或使用读凭据提交返回 403，已启用写入时缺少或错用凭据返回 401。移动端节点设置分别保存两种设备钥匙串项，更改地址需要重新输入凭据。提交成功后，主控与镜像的列表经相同的事件游标收敛。
 
-`GET /api/v1/loop/workflows` 返回按 ID 索引的集合。v2 快照增加可选的 `workflows` 与 `magpieAutoRouting`。`GET /api/v1/loop/routing` 保留四档统计，并为各档附加 `autoGroup` 与 `switches`。`routing?view=auto` 返回和快照一致的 `{groups,switches}`。`workflow` 事件替换一个任务，`route_health` 更新一个组，`route_switch` 同时记录旧成员、新成员和原因。最近 100 次切换保存在快照中，完整历史按原有 SSH 镜像协议复制。
+`GET /api/v1/loop/workflows` 返回按 ID 索引的集合。v2 快照增加可选的 `workflows` 与 `magpieAutoRouting`。`GET /api/v1/loop/routing` 保留四个旧档统计并增加六档角色统计，为各档附加 `autoGroup` 与 `switches`。`routing?view=auto` 返回和快照一致的 `{groups,switches}`。`workflow` 事件替换一个任务，`route_health` 更新一个组，`route_switch` 同时记录旧成员、新成员和原因。最近 100 次切换保存在快照中，完整历史按原有 SSH 镜像协议复制。
 
 主控在 `config.example.json` 的 `workflowRepositories` 中为每个别名指定可信本地 Git 仓库和可改路径。运行账户需要能在这些仓库创建 worktree 和本地引用。工作流固定提交时的基线，读取该基线的三份规范。每个 DAG 最多 24 项，最多四个独立 worktree 同时执行。依赖任务先叠加已验证的前置改动，再读取任务文件。所有端点只提交数据，仓库路径、允许范围和验证命令由主控配置。中断后根据日志恢复，沿用已完成节点及其 Git revision。
 
 每项改动先检查完整 patch 与实际 staged tree，再在 `OMNI_SUITE_LOCK` 或状态目录 `suite.lock` 下执行检查。内置 `workflow_checks.py` 解析候选文件和检查语法。需要项目测试、设备、运维或发布回执的任务，应在对应仓库配置 `verifier`（可信的绝对命令及参数数组）。适配器在候选目录运行，从标准输入接收验收条件，从 `OMNI_WORKFLOW_BASE` 获得基线，在隔离环境运行所需测试并以退出码报告；子进程只继承基础运行环境。内置静态检查本身不能证明上线或设备行为。修复遵循 `loop_guard.maxRepairs`，命中安全阻断时保留证据。最终编排审查输入包含组合后的 tree、任务实跑证据和约束。通过后产物位于目标仓库 `refs/omni/results/<workflow-id>`，当日 Bark 摘要包含完成数和简报。
 
-模型推理端点使用 `OMNI_MAGPIE_URL`，管理端设置 `OMNI_MAGPIE_ADMIN_URL`（仅源地址，端口通常与推理不同），Web Key 仅通过 `OMNI_MAGPIE_ADMIN_KEY` 注入 runner。管理会话使用内存 Cookie，仅访问同源 HTTPS 或本地回环 HTTP，拒绝跟随跳转。通过可选的 `OMNI_MAGPIE_ROUTE_POLICY` 指定已脱敏的策略交换文件，缺省使用仓库策略模板。在 `/api/groups` 启用与策略匹配的成员；Loop 按 `fallbackPolicies.order` 选择成员，并在推理请求的 `model` 字段指定精确成员。状态、路由、用量和可用的原生 quota 窗口与请求反馈共同决定健康。发生 429、配额耗尽、连续两次传输/服务错误或连续两次延迟超过 15 秒时开始冷却；冷却秒数来自 `loop_guard.cooldownSeconds`。冷却到期后重新查询管理端，只有探测健康才恢复。fast 组耗尽时可以临时使用健康的 medium 成员。强档或其余可用成员耗尽时进入 `degraded-waiting`，下一轮继续探测。PR 保留显式直连配置，通用编排要求 Magpie 网关。
+模型推理端点使用 `OMNI_MAGPIE_URL`，管理端设置 `OMNI_MAGPIE_ADMIN_URL`（仅源地址，端口通常与推理不同），Web Key 仅通过 `OMNI_MAGPIE_ADMIN_KEY` 注入 runner。管理会话使用内存 Cookie，仅访问同源 HTTPS 或本地回环 HTTP，拒绝跟随跳转。通过可选的 `OMNI_MAGPIE_ROUTE_POLICY` 指定已脱敏的策略交换文件，缺省使用仓库策略模板。在 `/api/groups` 启用与策略匹配的成员；Loop 按 `fallbackPolicies.order` 选择成员，并在推理请求的 `model` 字段指定精确成员。状态、路由、用量和可用的原生 quota 窗口与请求反馈共同决定健康。发生 429、配额耗尽、连续两次传输/服务错误或连续两次延迟超过 15 秒时开始冷却；冷却秒数来自 `loop_guard.cooldownSeconds`。冷却到期后重新查询管理端，只有探测健康才恢复。fast_triage 与 medium_daily 组耗尽时可以临时使用健康的 medium_review 成员。强档或其余可用成员耗尽时进入 `degraded-waiting`，下一轮继续探测。非 Gemini 档保留显式直连配置。Gemini orchestration 强制走 T3 Code Gemini ACP，绝不使用 Magpie 或第三方中继。
+
+## Yetone 六档与确定性派发
+
+完整模型顺序及角色分工见 `ULTIMATE-WORKFLOW.md` 的六档表。`router.py` 先判断架构或跨子系统高风险，再判断冲突、并发、部署自愈、安全根因，随后按初筛/摘要、变更规模、文档/单测路径、核心代码路径、日常文案信号与标准工程依次分类。128000 字节或至少 20 个文件的改动至少使用 hard_coding；核心范围中的真实风险不会被低档文案声明覆盖。DAG 为每个子任务独立计算下限，并保留计划声明的较强档位。重试不得降低既有强档。
+
+`contracts.py` 定义六个规范角色、旧调用别名和五组模型顺序。配置中的 Gemini 模型必须使用 T3 Code Gemini ACP 契约，策略不允许出现 Gemini Magpie 组。`magpie_router.py` 验证每组三名成员及精确顺序，组内故障转移使用实际成员对应的 reasoningEffort。旧别名调用、事件重放、镜像以及 schemaVersion=2 的快照继续兼容；Swift 源码无需改变。

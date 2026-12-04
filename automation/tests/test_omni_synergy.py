@@ -98,7 +98,7 @@ class SynergyTests(unittest.TestCase):
         state=self.s.get()['workflows'][wf['id']]
         self.assertEqual((state['status'],[t['status'] for t in state['subTasks']]),('completed',['done','done']))
         calls=[(c.args[1],c.args[2]['tier']) for c in model.invoke.call_args_list]
-        self.assertEqual(calls,[('workflow_plan','orchestration'),('workflow_execute','medium'),('workflow_accept','orchestration')])
+        self.assertEqual(calls,[('workflow_plan','orchestration'),('workflow_execute','medium_review'),('workflow_accept','orchestration')])
         before=self.s.get()['eventId']
         self.assertFalse(orch.bridge.accept_dsh_receipt(tid,receipt))
         self.assertEqual(before,self.s.get()['eventId'])
@@ -107,7 +107,7 @@ class SynergyTests(unittest.TestCase):
     def test_failed_dsh_receipt_uses_repair_budget(self):
         orch,wf,model,tid,receipt=self.handoff()
         orch.bridge.accept_dsh_receipt(tid,dict(receipt,exitCode=2))
-        self.assertEqual(model.invoke.call_args_list[1].args[2]['tier'],'hard')
+        self.assertEqual(model.invoke.call_args_list[1].args[2]['tier'],'hard_coding')
         self.assertEqual(self.s.get()['workflows'][wf['id']]['subTasks'][0]['attempts'],2)
 
     def test_quota_watermark_with_native_quota_windows(self):

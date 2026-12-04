@@ -48,6 +48,17 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.sync(expect=rev).returncode, 0)
         self.assertEqual(json.loads(self.dest.read_bytes()), self.data)
 
+    def test_loop_policy_member_effort_roundtrip(self):
+        self.data=json.loads((CLOUD/'magpie/loop-routing-groups.example.json').read_bytes())
+        self.save()
+        result=self.sync()
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(self.dest.read_bytes()),self.data)
+        self.assertTrue(any(':xhigh' in m for row in self.data['routingGroups'] for m in row['members']))
+        api=runpy.run_path(str(SYNC))
+        for value in ('provider/model:bogus','provider/model:xhigh:high'):
+            with self.assertRaises(ValueError): api['identifier'](value)
+
     def test_recursive_secret_stripping(self):
         clean = copy.deepcopy(self.data)
         marker = 'test-private-placeholder'

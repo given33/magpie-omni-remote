@@ -73,9 +73,10 @@ def check(cloud):
     from magpie_brain import validate_bindings
     validate_bindings(configs["magpie/brain-bindings.example.json"])
     from magpie_router import empty_groups
-    from contracts import TIERS
+    from contracts import TIERS, TIER_ORDER, FALLBACKS, validate_routing, member_identity
     routes = json.loads(text(ROOT/'automation/omni-loop/config.example.json'))['routing']
-    require(routes == TIERS, 'Four model identities')
+    validate_routing(routes)
+    require(set(routes) == set(TIER_ORDER), 'Six model roles')
     template = configs['magpie/loop-routing-groups.example.json']
     project = runpy.run_path(str(cloud/'magpie/magpie-config-sync.py'))['project']
     require(template == project(template), 'Routing group privacy projection')
@@ -86,13 +87,17 @@ def check(cloud):
     require(bool(repo_config['scope']) and (ROOT/'automation/omni-loop/workflow_checks.py').is_file(), 'Trusted workflow verification adapter')
     prefs = {r['agent']:r['models'] for r in template['agentModelPreferences']}
     providers = {r['id'] for r in template['providers']}
-    require(set(groups)==set(orders)=={v['magpieRouteGroup'] for v in TIERS.values()}, 'Routing groups')
-    for tier,route in routes.items():
+    require(set(groups)==set(orders)=={TIERS[t]['magpieRouteGroup'] for t in FALLBACKS}, 'Routing groups')
+    require(prefs['orchestration']==['t3code-gemini-acp/gemini-4-neon'], 'Gemini ACP preference')
+    require(all('gemini' not in m.lower() for row in groups.values() for m in row['members']), 'No Gemini relay')
+    for tier,models in FALLBACKS.items():
+        route = routes[tier]
         gid = route['magpieRouteGroup']
         members = groups[gid]['members']
         require(groups[gid]['routing']=='ordered' and members==orders[route['failoverGroup']]
-                and len(set(members))==len(members)==2 and prefs[tier]==['group/'+gid]
-                and all(m.partition('/')[0] in providers and m.partition('/')[2]==route['model'] for m in members),
+                and len(set(members))==len(members)==3 and prefs[tier]==['group/'+gid]
+                and all(m.partition('/')[0] in providers for m in members)
+                and tuple(member_identity(m)[0] for m in members)==tuple(m[0] for m in models),
                 'Tier failover mapping')
     services = {'magpie-cloud': ('magpie-cloud','magpieWeb'), 'dsh-cloud':('dsh-cloud','dshWeb'),
                 't3-cloud':('t3-cloud','t3Web'), 'dsh-portable-steps':('dsh-cloud',None),

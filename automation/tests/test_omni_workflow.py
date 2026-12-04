@@ -60,9 +60,9 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(error=error),self.assertRaisesRegex(InvalidPlan,error):
                 TaskPlan.validate(rows,'general_task',['*'])
         ordered=TaskPlan.validate(self.order,'general_task',['*'])
-        self.assertEqual([n['difficultyTier'] for n in ordered],['orchestration','fast','medium','hard'])
+        self.assertEqual([n['difficultyTier'] for n in ordered],['orchestration','medium','medium','hard'])
         for n in ordered:
-            self.assertEqual(n['assignedModel'],TIERS[n['difficultyTier']]['model'])
+            self.assertEqual(n['assignedModel'],TIERS[n['difficultyRole']]['model'])
         with self.assertRaises(InvalidPlan): TaskPlan.validate([node('x','fast',files=['../outside'])],'general_task',['*'])
 
     def workspace(self):
@@ -100,7 +100,7 @@ class WorkflowTests(unittest.TestCase):
         worker.tick(); done=self.s.get()['workflows'][wf['id']]
         self.assertEqual(done['status'],'completed',done)
         self.assertEqual([t['attempts'] for t in done['subTasks']],[1,1,2,1])
-        self.assertEqual(done['subTasks'][2]['assignedModel'],'gpt-6.2-astra')
+        self.assertEqual(done['subTasks'][2]['assignedModel'],'gpt-6.2-sol')
         self.assertEqual(git(ws.repo,'show',done['revision']+':docs/docs.md').stdout.strip(),'docs')
         self.assertEqual(git(ws.repo,'status','--porcelain').stdout,'')
         self.assertEqual(calls[-1],('workflow_accept','orchestration'))
@@ -122,7 +122,7 @@ class WorkflowTests(unittest.TestCase):
         WorkflowOrchestrator(self.s,Model(),{'default':ws},{'maxRepairs':1}).tick()
         result=self.s.get()['workflows'][row['id']]
         self.assertEqual(result['status'],'blocked'); task=result['subTasks'][0]
-        self.assertEqual((task['status'],task['assignedModel'],task['attempts']),('done','gpt-6.2-astra',2),task)
+        self.assertEqual((task['status'],task['assignedModel'],task['attempts']),('done','gpt-6.2-sol',2),task)
         self.assertIn('verification exit 1',task['evidence'])
         self.assertIn(('workflow_accept','orchestration'),actions)
         self.assertNotIn('revision',result)
@@ -168,24 +168,25 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual((a['attempts'],b['status']),(1 if harmful else 2,'blocked'))
 
     def test_switch_cooldown_exact_member_and_no_weak_downgrade(self):
-        for tier in ('hard','orchestration'):
-            gid=TIERS[tier]['magpieRouteGroup']; first,second=self.groups[gid]['members']
+        for tier in ('hard_deep','hard','medium_review'):
+            gid=TIERS[tier]['magpieRouteGroup']; members=list(self.groups[gid]['members'])
             seen=[]
             def request(member):
                 seen.append(member)
-                if member==first: raise HTTPError('',429,'limited',{},None)
+                if member != members[-1]: raise HTTPError('',429,'limited',{},None)
                 return member
             with patch.dict(os.environ,{'OMNI_'+tier.upper()+'_TRANSPORT':'magpie'}),patch.object(ModelExecutor,'request',side_effect=lambda a,e,m:request(m)):
-                self.assertEqual(ModelExecutor(self.router).invoke('', 'review',{'tier':tier}),second)
-            self.assertEqual(seen,[first,second]); self.router.observe(tier,second,402,1)
+                self.assertEqual(ModelExecutor(self.router).invoke('', 'review',{'tier':tier}),members[-1])
+            self.assertEqual(seen,members); self.router.observe(tier,members[-1],402,1)
             with self.assertRaises(RouteWaiting): self.router.select(tier)
             self.clock+=6
-            self.assertEqual(self.router.select(tier),first)
+            self.assertEqual(self.router.select(tier),members[0])
         self.assertTrue({'/api/state','/api/groups','/api/routing','/api/usage'}.issubset(self.seen))
 
     def test_fast_temporarily_uses_healthy_medium_and_recovers(self):
         primary = self.router.select('fast')
         self.router.observe('fast',primary,429,1)
+        self.router.observe('fast',self.router.select('fast'),402,1)
         self.router.observe('fast',self.router.select('fast'),402,1)
         fallback = self.router.select('fast')
         self.assertEqual(fallback,self.router.select('medium'))
@@ -244,7 +245,7 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(send(write,dict(body,**bad))[0],400)
                 status,data=send(write); self.assertEqual(status,201); key=json.loads(data)['id']
                 self.assertEqual(json.loads(send(read,method='GET')[1])[key]['status'],'queued')
-                self.assertEqual(len(json.loads(send(read,method='GET',path='routing?view=auto')[1])['groups']),4)
+                self.assertEqual(len(json.loads(send(read,method='GET',path='routing?view=auto')[1])['groups']),5)
                 mirror=Store(self.home/'replica'); mirror_sync(self.s,lambda msg:mirror_receive(mirror,msg))
                 self.assertEqual(mirror.get()['workflows'],self.s.get()['workflows'])
             finally: srv.shutdown(); srv.server_close()
