@@ -7,13 +7,13 @@
   "titlePrefix": "[upstream:magpie-remote]",
   "oldSha": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68",
   "newSha": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68",
-  "release": null,
+  "release": "v0.2.14",
   "commits": [],
   "modules": [
     "SwiftUI",
     "XCTest"
   ],
-  "conflictPreflight": "baseline",
+  "conflictPreflight": "unchanged",
   "requiresCloudDeploy": false,
   "services": [],
   "forkHealth": null
