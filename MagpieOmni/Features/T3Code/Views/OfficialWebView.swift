@@ -154,7 +154,7 @@ import WebKit
     }
     func webView(
       _ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
-      completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+      completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
       guard current else {
         completionHandler(.cancelAuthenticationChallenge, nil)
@@ -189,14 +189,14 @@ import WebKit
       return presenter
     }
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable () -> Void) {
       guard let presenter = dialogPresenter(frame, webView) else { completionHandler(); return }
       let dialog = UIAlertController(title: s.endpoint.authority, message: message, preferredStyle: .alert)
       dialog.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler() })
       presenter.present(dialog, animated: true)
     }
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable (Bool) -> Void) {
       guard let presenter = dialogPresenter(frame, webView) else { completionHandler(false); return }
       let dialog = UIAlertController(title: s.endpoint.authority, message: message, preferredStyle: .alert)
       dialog.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
@@ -205,7 +205,7 @@ import WebKit
     }
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
                  defaultText: String?, initiatedByFrame frame: WKFrameInfo,
-                 completionHandler: @escaping (String?) -> Void) {
+                 completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
       guard let presenter = dialogPresenter(frame, webView) else { completionHandler(nil); return }
       let dialog = UIAlertController(title: s.endpoint.authority, message: prompt, preferredStyle: .alert)
       dialog.addTextField { $0.text = defaultText }
@@ -217,7 +217,7 @@ import WebKit
     }
     func webView(
       _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+      decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
       if (action.targetFrame == nil || action.targetFrame?.isMainFrame == true),
         let url = userLink(action, in: webView), !s.endpoint.matches(url) {
@@ -245,7 +245,7 @@ import WebKit
     }
     func webView(
       _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
-      decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+      decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
     ) {
       guard current, response.isForMainFrame, s.endpoint.matches(response.response.url),
         let http = response.response as? HTTPURLResponse
@@ -336,7 +336,7 @@ import WebKit
     ) { download.delegate = self }
     func download(
       _ download: WKDownload, didReceive challenge: URLAuthenticationChallenge,
-      completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+      completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
       guard current else {
         completionHandler(.cancelAuthenticationChallenge, nil)
@@ -347,11 +347,11 @@ import WebKit
     }
     func download(
       _ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse,
-      newRequest request: URLRequest, decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void
+      newRequest request: URLRequest, decisionHandler: @escaping @MainActor @Sendable (WKDownload.RedirectPolicy) -> Void
     ) { decisionHandler(.cancel) }
     func download(
       _ download: WKDownload, decideDestinationUsing response: URLResponse,
-      suggestedFilename: String, completionHandler: @escaping (URL?) -> Void
+      suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void
     ) {
       guard current, s.endpoint.matches(response.url) else {
         completionHandler(nil)
