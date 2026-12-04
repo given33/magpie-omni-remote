@@ -21,13 +21,15 @@ final class MagpieTLSSessionDelegate: NSObject, URLSessionTaskDelegate, @uncheck
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let target = request.url, target.scheme == origin.scheme,
-              target.host?.lowercased() == origin.host?.lowercased(), target.port == origin.port,
-              target.user == nil, target.password == nil else {
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
+        completionHandler(request.url.map(allowsRedirect(to:)) == true ? request : nil)
+    }
+
+    func allowsRedirect(to target: URL) -> Bool {
+        guard target.scheme == origin.scheme, target.host?.lowercased() == origin.host?.lowercased(),
+              target.port == origin.port, target.user == nil, target.password == nil else { return false }
+        let prefix = MagpieAPIClient.mountPrefix(of: origin.standardized)
+        let path = target.standardized.path(percentEncoded: true)
+        return prefix.isEmpty || path == prefix || path.hasPrefix(prefix + "/")
     }
 
     func urlSession(

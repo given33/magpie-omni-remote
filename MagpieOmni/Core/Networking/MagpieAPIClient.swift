@@ -2,7 +2,7 @@ import Foundation
 
 /// 单个 magpie 连接的 API 客户端。
 ///
-/// 鉴权：用 Web Key 走 `GET /?k=` 换取 Cookie `magpie_web_<port>`；
+/// 鉴权：用 Web Key 在配置的目录请求 `?k=` 换取 Cookie `magpie_web_<port>`；
 /// 遇 401 自动重新登录并重试。
 final class MagpieAPIClient: Sendable {
     let baseURL: URL
@@ -29,7 +29,6 @@ final class MagpieAPIClient: Sendable {
 
     // MARK: - 鉴权
 
-    /// 用 Web Key 登录：`GET /?k=<key>` → 服务器种 Cookie 并重定向到主页。
     static func configured(id: UUID, url: URL, fingerprint: String?) throws -> MagpieAPIClient {
         guard FleetNode.permits(url), fingerprint == nil || url.scheme == "https" else { throw APIError.invalidURL }
         guard let key = KeychainStore.read(for: id.uuidString), !key.isEmpty else { throw APIError.unauthorized }
@@ -39,31 +38,54 @@ final class MagpieAPIClient: Sendable {
         return MagpieAPIClient(baseURL: url, key: key, tlsMaterial: material, fingerprint: fingerprint)
     }
 
-    func signIn(timeout: TimeInterval = 30) async throws {
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        components?.path = "/"
-        components?.queryItems = [URLQueryItem(name: "k", value: key)]
-        guard let url = components?.url else { throw APIError.invalidURL }
+    /// Login and API paths are relative to the configured Magpie mount.
+    static func mountPrefix(of url: URL) -> String {
+        var path = url.path(percentEncoded: true)
+        while path.last == "/" { path.removeLast() }
+        return path
+    }
 
+    private func requestURL(path: String, query: [URLQueryItem] = []) throws -> URL {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false), path.hasPrefix("/") else {
+            throw APIError.invalidURL
+        }
+        // Encode the endpoint once without decoding percent escapes in the mount.
+        components.path = path
+        components.percentEncodedPath = Self.mountPrefix(of: baseURL) + components.percentEncodedPath
+        components.queryItems = query.isEmpty ? nil : query
+        guard let url = components.url else { throw APIError.invalidURL }
+        return url
+    }
+
+    func signInRequest(timeout: TimeInterval = 30) throws -> URLRequest {
+        let url = try requestURL(path: "/", query: [URLQueryItem(name: "k", value: key)])
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         request.httpMethod = "GET"
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
 
-        let (_, response) = try await perform(request)
+        return request
+    }
+
+    func signIn(timeout: TimeInterval = 30) async throws {
+        let (_, response) = try await perform(signInRequest(timeout: timeout))
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidURL }
 
-
         if http.statusCode == 401 { throw APIError.unauthorized }
-        guard (200...399).contains(http.statusCode) else {
+        guard (200...299).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: "")
         }
     }
 
     /// 当前是否已持有登录 Cookie。
     var hasCookie: Bool {
-        let cookies = session.configuration.httpCookieStorage?.cookies(for: baseURL) ?? []
+        hasCookie(in: session.configuration.httpCookieStorage)
+    }
+
+    func hasCookie(in storage: HTTPCookieStorage?) -> Bool {
+        guard let directory = try? requestURL(path: "/") else { return false }
+        let cookies = storage?.cookies(for: directory) ?? []
         return cookies.contains { $0.name.hasPrefix("magpie_web_") }
     }
 
@@ -115,7 +137,6 @@ final class MagpieAPIClient: Sendable {
         let (data, response) = try await perform(request)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidURL }
 
-
         switch http.statusCode {
         case 200...299:
             return data
@@ -128,14 +149,8 @@ final class MagpieAPIClient: Sendable {
         }
     }
 
-    private func makeRequest(_ endpoint: Endpoint, timeout: TimeInterval?) throws -> URLRequest {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            throw APIError.invalidURL
-        }
-        components.path = endpoint.path
-        if !endpoint.query.isEmpty { components.queryItems = endpoint.query }
-        guard let url = components.url else { throw APIError.invalidURL }
-
+    func makeRequest(_ endpoint: Endpoint, timeout: TimeInterval? = nil) throws -> URLRequest {
+        let url = try requestURL(path: endpoint.path, query: endpoint.query)
         var request = URLRequest(url: url)
         request.httpMethod = endpoint.method.rawValue
         request.httpBody = endpoint.body

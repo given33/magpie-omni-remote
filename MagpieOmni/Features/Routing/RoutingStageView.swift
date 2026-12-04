@@ -342,11 +342,12 @@ struct RoutingStageAgent: Identifiable {
 
 enum RoutingStagePalette {
     // 原版 PALETTE：十二个同一明度的安静颜色，Claude 的陶土色排第一。
+    // 固定 Tailwind 色值统一走 magpieBrand：浅色压暗保对比、深色提亮保可读，色相不变。
     private static let palette: [Color] = [
-        Color(hex: "d97757"), Color(hex: "bd8638"), Color(hex: "a59234"),
-        Color(hex: "849e4a"), Color(hex: "5aa66c"), Color(hex: "25a98f"),
-        Color(hex: "00a6b0"), Color(hex: "2e9fc9"), Color(hex: "5e95d7"),
-        Color(hex: "858ad7"), Color(hex: "a47fca"), Color(hex: "bb77b1")
+        Color.magpieBrand("d97757"), Color.magpieBrand("bd8638"), Color.magpieBrand("a59234"),
+        Color.magpieBrand("849e4a"), Color.magpieBrand("5aa66c"), Color.magpieBrand("25a98f"),
+        Color.magpieBrand("00a6b0"), Color.magpieBrand("2e9fc9"), Color.magpieBrand("5e95d7"),
+        Color.magpieBrand("858ad7"), Color.magpieBrand("a47fca"), Color.magpieBrand("bb77b1")
     ]
 
     private static let known: [String: Int] = [
@@ -887,9 +888,9 @@ private struct RoutingStageWires: View {
 
     var body: some View {
         if animated {
-            TimelineView(AnimationTimelineSchedule(minimumInterval: 1.0 / 120.0)) { timeline in
+            MagpieThermalTimeline { date in
                 // 对 dash 总长 (3 + 5 = 8) 取模，避免 timeIntervalSinceReferenceDate 过大导致浮点精度丢失、虚线不动
-                let phase = -CGFloat((timeline.date.timeIntervalSinceReferenceDate * 18).truncatingRemainder(dividingBy: 8.0))
+                let phase = -CGFloat((date.timeIntervalSinceReferenceDate * 18).truncatingRemainder(dividingBy: 8.0))
                 canvas(phase: phase)
             }
         } else {
@@ -1119,8 +1120,8 @@ private struct RoutingStageFliers: View {
     }
 
     var body: some View {
-        TimelineView(AnimationTimelineSchedule(minimumInterval: 1.0 / 120.0)) { timeline in
-            let now = timeline.date.timeIntervalSinceReferenceDate
+        MagpieThermalTimeline { date in
+            let now = date.timeIntervalSinceReferenceDate
             ZStack(alignment: .topLeading) {
                 ForEach(flights) { flight in
                     if let pose = flight.pose(at: now) {

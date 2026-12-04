@@ -1,4 +1,41 @@
+import Combine
 import SwiftUI
+
+// MARK: - 热态自适应动画时间线
+
+/// 动画刷新频率的单一事实源：正常与轻微发热保持 60fps，
+/// 明显发热与过热降到 30fps，避免持续满帧重绘把设备推入降频。
+enum MagpieThermalCadence {
+    static func interval(for state: ProcessInfo.ThermalState) -> Double {
+        switch state {
+        case .nominal, .fair: return 1.0 / 60.0
+        case .serious, .critical: return 1.0 / 30.0
+        @unknown default: return 1.0 / 30.0
+        }
+    }
+}
+
+/// 订阅系统热态通知的动画时间线：热态变化时重建时间线，
+/// 设备降温后立即恢复 60fps，不需要外层视图重建。
+/// 动画本身由调用方决定是否播放（Reduce Motion 时传入静态分支）。
+struct MagpieThermalTimeline<Content: View>: View {
+    @State private var thermal = ProcessInfo.processInfo.thermalState
+    private let content: (Date) -> Content
+
+    init(@ViewBuilder content: @escaping (Date) -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        TimelineView(AnimationTimelineSchedule(minimumInterval: MagpieThermalCadence.interval(for: thermal))) { timeline in
+            content(timeline.date)
+        }
+        .id(thermal.rawValue)
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+            thermal = ProcessInfo.processInfo.thermalState
+        }
+    }
+}
 
 /// 官方 Magpie 喜鹊折纸品牌 Logo。
 /// 1:1 复刻 Web 官方 原生动画（.logo.wag / app.css）：
@@ -25,8 +62,8 @@ struct MagpieLogoView: View {
     @ViewBuilder
     private var birdGraphic: some View {
         if isAnimated {
-            TimelineView(AnimationTimelineSchedule(minimumInterval: 1.0 / 120.0)) { timeline in
-                let now = timeline.date.timeIntervalSinceReferenceDate
+            MagpieThermalTimeline { date in
+                let now = date.timeIntervalSinceReferenceDate
                 let cycle = 0.9
                 let progress = (now.truncatingRemainder(dividingBy: cycle)) / cycle
 
