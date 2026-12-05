@@ -91,7 +91,6 @@ struct UsageView: View {
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { FleetToolbarButton() }
                 // 1. 账号隐私打码开关 (与 Routing 统一)
                 ToolbarItem(placement: .topBarLeading) {
                     Button {

@@ -1,5 +1,6 @@
 """Durable upstream review, merge and rolling release coordinator."""
 import argparse
+from contextlib import redirect_stdout
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -277,6 +278,7 @@ class Loop:
         self.mark(p,status='complete',undo=[],deployedAt=utc().isoformat())
 
     def tick(self):
+        self.tick_errors = []
         if self.auto_router:
             try:
                 self.auto_router.refresh(force=True)
@@ -289,7 +291,8 @@ class Loop:
             for p in self.git.discover(s['upstreams']):
                 tasks[p['key']] = p
         except Exception as exc:
-            print('discovery:',type(exc).__name__,file=sys.stderr,flush=True)
+            self.tick_errors.append(error_category(type(exc).__name__))
+            print('discovery:',error_category(type(exc).__name__),file=sys.stderr,flush=True)
             if not tasks:
                 raise
         for p in tasks.values():
@@ -307,45 +310,140 @@ class Loop:
                 if count>=self.guard['maxRepairs']:
                     fields['status']='circuit-open'
                 self.mark(p,**fields)
+        return len(tasks)
+
+
+def replicate(store):
+    """Replicate independently of runner.lock, config, model clients and ticks."""
+    while True:
+        try:
+            mirror_sync(store)
+        except Exception as exc:
+            print('mirror:',public_text(type(exc).__name__),file=sys.stderr,flush=True)
+        time.sleep(2)
+
+
+def error_category(name):
+    # Never publish exception messages or user-defined class names.
+    if name in ('PermissionError',):
+        return 'permission'
+    if name in ('KeyError','ValueError','TypeError','FileNotFoundError','JSONDecodeError'):
+        return 'configuration'
+    if name in ('TimeoutError','ConnectionError','ConnectionResetError','ConnectionRefusedError','URLError','HTTPError'):
+        return 'network'
+    return 'runtime'
+
+
+def tick_summary(store, before, candidates=0, error=None, categories=()):
+    result = dict(result='no-change',candidates=candidates,ci=0,merged=0,deployed=0,
+                  circuitOpen=False,circuitOpenCount=0,errorCategories=[])
+    errors = set(categories)
+    ci, merged, deployed = set(), set(), set()
+    if error is not None:
+        errors.add(error_category(type(error).__name__))
+    if store is not None and before is not None:
+        after = store.get()
+        rows = list(after['prs'].values())
+        result['circuitOpenCount'] = sum(row.get('status')=='circuit-open' for row in rows)
+        result['circuitOpen'] = result['circuitOpenCount'] > 0
+        offset = before['eventOffset']
+        while offset < after['eventOffset']:
+            batch = store.batch(offset)
+            if not batch:
+                raise ValueError('summary cursor stalled')
+            for event in batch:
+                if event['id'] > after['eventId']:
+                    break
+                kind, data = event['type'], event['data']
+                if kind == 'pr':
+                    if 'ci' in data:
+                        ci.add(event['key'])
+                    if data.get('mergeSha'):
+                        merged.add((event['key'],data['mergeSha']))
+                    if data.get('diagnostic'):
+                        errors.add(error_category(data['diagnostic']))
+                elif kind == 'deploy' and data.get('status')=='healthy':
+                    deployed.add((event['key'],data.get('node'),data.get('service'),data.get('revision')))
+                elif kind == 'decision' and data.get('status')=='error':
+                    errors.add('runtime')
+                if kind in ('pr','deploy','workflow','upstream'):
+                    result['result'] = 'success'
+                if kind == 'workflow' and data.get('status') in ('failed','blocked','circuit-open'):
+                    errors.add('runtime')
+            offset = store.offset_after(min(batch[-1]['id'],after['eventId']))
+    result.update(ci=len(ci),merged=len(merged),deployed=len(deployed))
+    result['errorCategories'] = [public_text(value) for value in sorted(errors)]
+    if errors:
+        result['result'] = 'failed'
+    return result
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--state',type=Path,default=Path('state'))
     cli.add_argument('--config',type=Path,default=Path(__file__).with_name('config.example.json'))
-    cli.add_argument('--once',action='store_true')
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument('--once',action='store_true')
+    mode.add_argument('--mirror-only',action='store_true')
+    cli.add_argument('--summary',action='store_true',help='with --once, emit one public JSON summary and a failure exit status')
     cli.add_argument('--accept-dsh-receipt',choices=['desktop','cloud'],help='trusted DSH receiver identity; read one receipt from stdin')
     args = cli.parse_args()
-    store = Store(args.state)
-    config = json.loads(read(args.config))
-    engine = Loop(store,GitHub(os.environ['OMNI_REPOSITORY'],store.dir.parent/'worktrees'),ModelExecutor(),Deployment(),config)
-    if args.accept_dsh_receipt:
-        raw = sys.stdin.buffer.read(16385)
-        if len(raw)>16384: raise ValueError('receipt too large')
-        receipt = json.loads(raw)
-        engine.workflows.bridge.accept_dsh_receipt(receipt['ticketId'],receipt,execution_node=args.accept_dsh_receipt)
-        return
-    def replicate():
-        while True:
-            try:
-                mirror_sync(store)
-            except Exception as exc:
-                print('mirror:',type(exc).__name__,file=sys.stderr,flush=True)
-            time.sleep(2)
-    with lock(store.dir/'runner.lock'):
-        if not args.once:
-            threading.Thread(target=replicate,daemon=True).start()
-        while True:
-            try:
-                engine.tick()
-            except Exception as exc:
+    if args.summary and not args.once:
+        cli.error('--summary requires --once')
+    if args.accept_dsh_receipt and (args.once or args.mirror_only):
+        cli.error('receipt mode cannot be combined with runner modes')
+    store = before = engine = summary = None
+    candidates = 0
+    error = None
+    try:
+        # Summary stdout is a machine-readable channel even if a dependency prints.
+        with redirect_stdout(sys.stderr if args.summary else sys.stdout):
+            store = Store(args.state)
+            if args.mirror_only:
+                replicate(store)
+                return
+            config = json.loads(read(args.config))
+            engine = Loop(store,GitHub(os.environ['OMNI_REPOSITORY'],store.dir.parent/'worktrees'),ModelExecutor(),Deployment(),config)
+            if args.accept_dsh_receipt:
+                raw = sys.stdin.buffer.read(16385)
+                if len(raw)>16384: raise ValueError('receipt too large')
+                receipt = json.loads(raw)
+                engine.workflows.bridge.accept_dsh_receipt(receipt['ticketId'],receipt,execution_node=args.accept_dsh_receipt)
+                return
+            if not args.once:
+                threading.Thread(target=replicate,args=(store,),daemon=True).start()
+            while True:
+                # Serialize actual ticks, allowing the scheduled entry to take over
+                # while the legacy daemon is still enabled during migration.
+                with lock(store.dir/'runner.lock'):
+                    before = store.cursor()
+                    try:
+                        candidates = engine.tick()
+                    except Exception as exc:
+                        if args.summary:
+                            error = exc
+                        elif args.once:
+                            raise
+                        else:
+                            print('loop:',error_category(type(exc).__name__),file=sys.stderr,flush=True)
+                    if args.summary:
+                        summary = tick_summary(store,before,candidates,error,categories=engine.tick_errors)
                 if args.once:
-                    raise
-                print('loop:',type(exc).__name__,file=sys.stderr,flush=True)
-            if args.once:
-                break
-            time.sleep(config['pollSeconds'])
+                    break
+                time.sleep(config['pollSeconds'])
+    except Exception as exc:
+        if not args.summary:
+            raise
+        error = exc
+    if args.summary:
+        try:
+            if summary is None:
+                summary = tick_summary(store,before,candidates,error,categories=getattr(engine,'tick_errors',()))
+        except Exception as exc:
+            summary = tick_summary(None,None,error=exc)
+        print(json.dumps(summary,separators=(',',':')),flush=True)
+        return int(summary['result']=='failed')
 
 
 if __name__=='__main__':
-    main()
+    sys.exit(main())

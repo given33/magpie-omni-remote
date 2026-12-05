@@ -26,7 +26,9 @@ struct SettingsView: View {
 private struct SettingsConnectionsSectionView: View {
     @Environment(UnifiedFleetStore.self) private var fleet
     @Environment(T3DomainStore.self) private var t3
+    @Environment(DSHDomainStore.self) private var dsh
     @Environment(\.openFleetPanel) private var openFleetPanel
+    @Environment(\.openLoopCenter) private var openLoopCenter
     @State private var sheet: Sheet?
     private enum Sheet: String, Identifiable {
         case pairing, primary, mirror
@@ -36,6 +38,7 @@ private struct SettingsConnectionsSectionView: View {
     var body: some View {
         @Bindable var fleet = fleet
         @Bindable var t3 = t3
+        @Bindable var dsh = dsh
         SettingsSectionContainer(String(localized: "连接与设备接力"), icon: "arrow.left.arrow.right", tint: MagpieTheme.cyan) {
             NavigationLink {
                 ConnectionListView().environment(\.magpieEmbeddedNavigation, true)
@@ -54,6 +57,11 @@ private struct SettingsConnectionsSectionView: View {
                                   subtitle: String(localized: "Magpie、T3 Code 节点与接力状态"), icon: "desktopcomputer")
             }
             SettingsRowDividerView()
+            Button(action: openLoopCenter) {
+                SettingsCenterRow(title: String(localized: "Loop 中心"),
+                                  subtitle: String(localized: "任务、工作流与状态镜像"), icon: "arrow.trianglehead.2.clockwise")
+            }
+            SettingsRowDividerView()
             Button { sheet = .primary } label: {
                 SettingsCenterRow(title: String(localized: "Loop 阿里云主控"),
                                   subtitle: String(localized: "主控节点地址与设备凭据"), icon: "cloud")
@@ -67,7 +75,13 @@ private struct SettingsConnectionsSectionView: View {
             Toggle(String(localized: "Magpie 自动接力"), isOn: $fleet.policy.automatic)
                 .padding(16)
             SettingsRowDividerView()
+            Toggle(String(localized: "局域网优先桌面"), isOn: $fleet.policy.preferLAN)
+                .padding(16)
+            SettingsRowDividerView()
             Toggle(String(localized: "T3 Code 自动接力"), isOn: $t3.automatic)
+                .padding(16)
+            SettingsRowDividerView()
+            Toggle(String(localized: "DSH 自动接力"), isOn: $dsh.automatic)
                 .padding(16)
         }
         .buttonStyle(.plain)

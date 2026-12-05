@@ -25,4 +25,8 @@ T3 的 `orchestration.subscribeShell` 和 `orchestration.subscribeThread` 遵循
 
 Auto-Loop 的难度契约采用六个角色，模型顺序和 Gemini ACP 边界见 `../ULTIMATE-WORKFLOW.md`。相邻边界为 Magpie 五组路由、T3 Code Gemini ACP 适配器及移动端 v2 快照；公开 tier 枚举保持四档，并新增 difficultyRole。验证同时覆盖 `automation/tests`、`deploy/tests` 与 `deploy/cloud/verify-omni-stack.py --self-test`。
 
-当前移动端以 Magpie 原版壳为入口，默认底栏为 Agents / 用量 / 路由 / 会话（T3 Code）/ 更多；DSH 不再是独立前端域。T3 是严格限定路径的官方网页容器例外，Magpie 与 Loop 继续使用原生 SwiftUI；右上 Fleet 与“更多 → 设置中心”共享当前域存储。
+当前移动端以 Magpie 原版壳为入口，默认底栏为 Agents / 用量 / 路由 / 会话（T3 Code）/ 更多；DSH 不再是独立前端域。T3 是严格限定路径的官方网页容器例外，Magpie 与 Loop 继续使用原生 SwiftUI。原生顶栏已移除侧栏、Loop、麦克风与 Fleet，Loop 和设备接力统一从“更多 → 设置中心”进入，共享当前域存储。
+
+T3 容器通过 App 层预热和存储保活，首帧不显示图标占位；0.5.2 GPU 键盘 transform 同步抬升 composer、滚到底部按钮和悬浮子智能体胶囊，支持 Reduce Motion。手机照片/文件使用系统原生选择器，语音复用 DSH 设备端原生 bridge。已配对宿主自动下发 Magpie 连接到 Keychain；自动接力与局域网优先默认开启，并尊重用户已保存的开关。四条线程读取路由支持经过安全检查的编码子智能体 ID，RPC 权限与 Swift 严格对齐。详见 [容器边界](t3-official-container.md)。
+
+Auto-Loop 由云端 T3 自动化任务触发一次性 runner；`omni-loop-mirror` 只承担主控与香港状态镜像，不承担调度。对应测试为 `automation/tests/test_scheduled_runner.py` 与 `deploy/tests/test_scheduled_loop.py`；完整执行、发布和回滚契约见 [Auto-Loop](../AUTO-LOOP.md)。

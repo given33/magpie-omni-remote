@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 struct HandoffPolicy: Codable, Equatable {
-    var automatic = false
+    var automatic = true
     var preferLAN = true
 
     enum State: Equatable {
@@ -20,6 +20,22 @@ struct HandoffPolicy: Codable, Equatable {
             return peers.first { $0.role == .desktop }
         }
         return nil
+    }
+}
+
+/// Force the four relay defaults once; subsequent user choices are retained.
+enum RelayDefaults {
+    static let migrationKey = "omni.relayDefaults.migrated.v1"
+    static func migrate(in defaults: UserDefaults) {
+        guard !defaults.bool(forKey: migrationKey) else { return }
+        var policy = defaults.data(forKey: "omni.fleet.policy")
+            .flatMap { try? JSONDecoder().decode(HandoffPolicy.self, from: $0) } ?? .init()
+        policy.automatic = true
+        policy.preferLAN = true
+        defaults.set(try? JSONEncoder().encode(policy), forKey: "omni.fleet.policy")
+        defaults.set(true, forKey: "t3.automatic")
+        defaults.set(true, forKey: "dsh.automatic")
+        defaults.set(true, forKey: migrationKey)
     }
 }
 
@@ -109,6 +125,7 @@ final class UnifiedFleetStore {
     private var operation = UUID()
 
     init(defaults: UserDefaults = .standard) {
+        RelayDefaults.migrate(in: defaults)
         self.defaults = defaults
         policy = defaults.data(forKey: Self.policyKey).flatMap { try? JSONDecoder().decode(HandoffPolicy.self, from: $0) } ?? .init()
     }

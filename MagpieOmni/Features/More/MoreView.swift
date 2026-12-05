@@ -37,9 +37,6 @@ struct MoreView: View {
             .navigationTitle(String(localized: "更多"))
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { FleetToolbarButton() }
-            }
             .navigationDestination(for: MorePage.self) { page in
                 page.destination
                     .environment(\.magpieEmbeddedNavigation, true)

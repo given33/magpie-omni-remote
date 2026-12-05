@@ -4,12 +4,14 @@ import { WebSocket, WebSocketServer } from "ws";
 import { HttpError } from "./state.mjs";
 import { injectShell } from "./mobile-shell.mjs";
 const read = (method) => method === "GET" || method === "HEAD";
+const allowedReadHttp = new Set(["/api/voice/status", "/api/voice/models", "/api/voice/cloud/keys", "/api/voice/cloud/openrouter/models"]);
 const allowedReadPost = new Set(["/api/pull-requests/diff"]);
 function checkHttp(path, method, actions) {
   // Only grant the mobile origin the native UI's data plane. Never forward host
   // administration, OAuth, credential minting, extension panels or alternate tunnels.
   if (path.startsWith("/api/")) {
     if (
+      !(read(method) && allowedReadHttp.has(path)) &&
       !/^\/api\/(?:auth\/session$|orchestration(?:\/|$)|projects(?:\/|$)|pull-requests\/diff$|attachments(?:\/|$)|assets(?:\/|$)|voice\/(?:transcribe|post-process)$)/.test(
         path,
       )
@@ -34,21 +36,41 @@ export function requestUrl(raw) {
   )
     throw new HttpError(400, "Invalid path");
   const path = raw.split("?")[0];
-  if (/%(?:2f|5c|25|00|2e)|(?:^|\/)\.{1,2}(?:\/|$)|\/\//i.test(path))
-    throw new HttpError(400, "Noncanonical path");
-  let decoded;
-  try {
-    decoded = decodeURIComponent(path);
-  } catch {
-    throw new HttpError(400, "Invalid path");
+  const threadRoute = /^\/api\/orchestration\/threads\/([^/]+)(?:\/(?:transcript|bounded|history))?$/.exec(path);
+  if (threadRoute) {
+    // T3 delegated IDs contain encoded colons before the router encodes the ID.
+    // Grant this exception only to one segment of the four audited GET routes.
+    const segment = threadRoute[1];
+    if (/%(?:2f|5c|00|2e)|%25(?:2f|5c|00|2e|25)/i.test(segment))
+      throw new HttpError(400, "Noncanonical path");
+    let decoded;
+    try { decoded = decodeURIComponent(segment); }
+    catch { throw new HttpError(400, "Invalid path"); }
+    if (!decoded || decoded === "." || decoded === ".." || /[/\\?#\x00-\x1f\x7f]/.test(decoded))
+      throw new HttpError(400, "Noncanonical path");
+    if (decoded.includes("%")) {
+      // Validate the remaining escape layer without changing bytes sent upstream.
+      // Malformed escapes and another percent layer must never reach the router.
+      let safe = true;
+      try { decodeURIComponent(decoded); } catch { safe = false; }
+      for (const escape of decoded.matchAll(/%([\da-f]{2})/gi)) {
+        if (/[/\\.?#%\x00-\x1f\x7f]/.test(String.fromCharCode(parseInt(escape[1], 16)))) safe = false;
+      }
+      if (!safe) throw new HttpError(400, "Noncanonical path");
+    }
+  } else {
+    if (/%(?:2f|5c|25|00|2e)|(?:^|\/)\.{1,2}(?:\/|$)|\/\//i.test(path))
+      throw new HttpError(400, "Noncanonical path");
+    let decoded;
+    try { decoded = decodeURIComponent(path); }
+    catch { throw new HttpError(400, "Invalid path"); }
+    // Keep the existing canonical policy for every other endpoint unchanged.
+    if (
+      path !== decoded &&
+      (!(path.startsWith("/assets/") || path.startsWith("/api/assets/")) ||
+        /[?#\x00-\x1f]/.test(decoded))
+    ) throw new HttpError(400, "Noncanonical path");
   }
-  // Never classify an encoded spelling differently from the upstream router.
-  if (
-    path !== decoded &&
-    (!(path.startsWith("/assets/") || path.startsWith("/api/assets/")) ||
-      /[?#\x00-\x1f]/.test(decoded))
-  )
-    throw new HttpError(400, "Noncanonical path");
   return new URL(raw, "http://localhost");
 }
 export function checkOrigin(req) {
@@ -122,8 +144,58 @@ const readRpc = new Set([
   "projects.searchEntries",
   "subscribeVcsStatus",
   "subscribeVcsBranch",
+  "scheduledTasks.subscribe",
+  "server.getNpmRelease",
+  "server.getProviderRuntimeModeLimits",
+  "server.getStorageCleanupReport",
+  "server.getDatabaseStorage",
+  "server.getUsageSummary",
+  "server.getHostResources",
+  "server.getProcessResourceHistory",
+  "server.getResourceTelemetryHistory",
+  "subscribeResourceTelemetry",
+  "workflows.subscribe",
+  "workflows.counts",
+  "workflows.get",
+  "workflows.about",
+  "workflows.getDefinition",
+  "peerLinks.names",
+  "peerLinks.list",
+  "pullRequests.list",
+  "pullRequests.listStats",
+  "pullRequests.filterOptions",
+  "pullRequests.summary",
+  "pullRequests.routing",
+  "pullRequests.routingIdentity",
+  "pullRequests.stack",
+  "pullRequests.linkedThreads",
+  "pullRequests.detail",
+  "pullRequests.preview",
+  "pullRequests.checks",
+  "pullRequests.activity",
+  "pullRequests.reviewGuide",
+  "pullRequests.threadComments",
+  "pullRequests.diffFileContents",
+  "pullRequests.filesViewed",
+  "pullRequests.changeBreakdown",
+  "pullRequests.subscribeRefreshes",
+  "pullRequests.subscribeLinkedThreadRefreshes",
+  "pullRequests.reviewerCandidates",
+  "pullRequests.labelCandidates",
+  "issues.list",
+  "issues.detail",
+  "issues.comments",
+  "issues.templates",
+  "issues.candidates",
+  "issues.linkedThreads",
+  "issueTrackers.list",
 ]);
 const writeRpc = new Set([
+  "scheduledTasks.upsert",
+  "scheduledTasks.setEnabled",
+  "scheduledTasks.delete",
+  "scheduledTasks.runNow",
+
   "orchestration.dispatchCommand",
   "orchestration.launchThread",
   "orchestration.forceStopThread",

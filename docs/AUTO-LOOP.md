@@ -10,7 +10,7 @@
 
 ## 节点安装与权限
 
-将同一份发行版本安装在两台 Linux 主机的 `/opt/omni`。运行器与状态服务使用无 sudo 的 `omni-loop` 账户，数据目录为 `/var/lib/omni-loop`。安装 `deploy/cloud/loop/` 中去掉 `.example` 后缀的 systemd 单元。主控启用 `omni-loop-runner`、`omni-loop-state` 和 `omni-bark-digest.timer`。镜像只启用 `omni-loop-state`，并安装 SSH 强制接收命令。Python 运行时代码只依赖标准库。Git、GitHub CLI 和 OpenSSH 来自系统。
+将同一份发行版本安装在两台 Linux 主机的 `/opt/omni`。运行器与状态服务使用无 sudo 的 `omni-loop` 账户，数据目录为 `/var/lib/omni-loop`。安装 `deploy/cloud/loop/` 中去掉 `.example` 后缀的 systemd 单元。主控启用 `omni-loop-once` / `omni-loop-mirror`、`omni-loop-state` 和 `omni-bark-digest.timer`。镜像只启用 `omni-loop-state`，并安装 SSH 强制接收命令。Python 运行时代码只依赖标准库。Git、GitHub CLI 和 OpenSSH 来自系统。
 
 分别为各 unit 提供权限为 0600 的 `/etc/omni-loop/<unit>.env`。环境变量名及用途如下。
 
@@ -33,6 +33,36 @@
 为镜像账户的 `authorized_keys` 安装 `restrict,command="/usr/bin/python3 /opt/omni/automation/omni-loop/state_server.py mirror-receive --state /var/lib/omni-loop/state"` 限制。主控每两秒读取镜像确认的连续事件号与字节偏移，按批发送后续事件。镜像用相同的投影函数、文件锁与原子替换更新快照。网络恢复后续传。两端从同一版本的初始账本启动。主控和镜像角色固定，切换手机读取节点不会启动第二个部署器。
 
 发布账户单独绑定 `restrict,command="/usr/bin/python3 /opt/omni/automation/omni-loop/deployment.py --config /etc/omni-loop/receiver.json --root /var/lib/omni-releases"`。启动前按 `receiver.example.json` 配置实际下游仓库、构建、重启和健康命令。命令按 argv 执行，环境只包含构建所需的基础变量。接收端检出审过的下游和上游提交，运行本仓库 `build_release.py`，原子切换 `current` 符号链接，并校验实际运行修订。每个服务先预置 `releases/<40位基线SHA>` 及 `current`。把受限服务的启动入口对准 `current/magpie` 或 `current/app`，并使用该服务账户可管理的 user unit。按主机安装 Go、make、Node、pnpm 等上游构建工具，镜像与主控使用相同版本。实际冒烟应覆盖该服务的业务就绪端点。既有系统级单元的原始启动路径保留，可在 M6 切入 release 目录。
+
+## T3 Code 自动化与受限触发
+
+主控使用官方自动化任务 `Omni Loop · 上游同步与发布`，周期 30 分钟（`everyMs: 1800000`），绑定专用 `Omni Loop` 线程并使用 `threadMode: fresh_session`。选择云端已可用的低成本模型、低推理强度及无需人工审批的 runtime。在专用空工作区只执行固定触发命令，等待完成后返回一行结论与最多五条摘要要点。通过官方认证的 `scheduledTasks.upsert` / `scheduledTasks.runNow` 创建和运行，禁止直接写数据库。官方 CLI `t3 auth session issue` 可签发短期 scoped Bearer，RPC 使用 `/ws?orchestrationProtocol=2` 的 Effect JSON 协议；token 只在进程内使用，结束后撤销。
+
+HK 执行账户持有独立 Ed25519 私钥和专用 known_hosts；例如别名 `omni-loop-trigger` 指向 `omni-trigger@loop.example.invalid`。固定命令为 `ssh -T -o BatchMode=yes omni-loop-trigger omni-loop-tick-v1`。网关公钥使用 `restrict,command="/usr/bin/sudo -n /usr/local/sbin/omni-loop-trigger"`，拒绝转发与 PTY。sudoers 仅准许 root 所有且不可写的 helper 无参数执行，并保留 sshd 设置的 `SSH_ORIGINAL_COMMAND`。helper 拒绝其它命令，串行调用唯一的 `systemctl start omni-loop-once.service`。不安装可选 polkit 样例，不给 agent 通用 sudo、Loop 凭据或原始 journal。
+
+`omni-loop-once` 运行 `loop_runner.py --once --summary`。实际单元须保留既有 `--state` / `--config` 绝对路径，并使用 Python 3.10+。stdout 只有一行 JSON：`result`、`candidates`、`ci`、`merged`、`deployed`、`circuitOpen`、`circuitOpenCount`、`errorCategories`。成功和无变更返回 0，捕获的错误返回 1；错误仅为固定类别，不含异常正文、URL、主机或路径。CI 按本轮候选去重，合并按候选/修订去重，部署按候选/节点/服务/修订去重；路由维护事件不算业务变更。helper 删除旧摘要后启动 oneshot，再限长读取、校验 schema，失败不得重放旧成功结果。摘要保存在受保护的 runtime 目录。
+
+独立 `omni-loop-mirror` 每 2 秒同步，`--mirror-only` 在创建 Loop、GitHub、模型客户端及获取 `runner.lock` 之前分流，不执行 tick。其 `/etc/omni-loop/omni-loop-mirror.env` 仅保留镜像 SSH 所需变量。tick 锁只覆盖单轮，迁移期间两种入口串行，旧 runner 睡眠时可执行单次任务。
+
+安装前带时间戳备份 unit、配置、发布目录/软链与触发账户配置到主机受保护目录。Loop 为标准库 Python 包，暂存代码并校验 hash 后，原子切换 `automation/omni-loop` 发布目录，保留旧版本。`build_release.py` 仍只构建被维护的 Magpie、DSH、T3 上游。部署后重启旧 runner 加载逐 tick 锁；状态服务保持运行。
+
+先以 HK 实际账户验证真实 tick、退出码和其它命令拒绝，再执行 T3 `runNow` 并确认专用线程产出合规结果。只有成功后切换：
+
+```sh
+systemctl disable --now omni-loop-runner
+systemctl enable --now omni-loop-mirror
+systemctl is-active omni-loop-mirror omni-loop-state omni-bark-digest.timer
+```
+
+比较主控与 HK 快照事件号/偏移，并追加无业务影响的运维事件，验证镜像持续推进。回滚先在 T3 自动化页停用任务（或 `scheduledTasks.setEnabled` 设置 `enabled: false`），等待进行中的 oneshot 结束，然后执行：
+
+```sh
+systemctl disable --now omni-loop-mirror && systemctl enable --now omni-loop-runner
+systemctl is-active omni-loop-runner omni-loop-state omni-bark-digest.timer
+```
+
+如需回滚代码，先停 runner/oneshot，根据备份记录恢复原软链或目录与 unit，执行 `systemctl daemon-reload`，再启动旧 runner。保留状态 journal，不回退业务状态。`omni-loop-state` 与 digest timer 保持运行，本机 T3 不在切换范围。
+
 
 ## M5C 读取契约 v1
 

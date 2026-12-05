@@ -7,6 +7,13 @@ struct BrowserSession: Identifiable {
   let id = UUID(), hostID: String, endpoint: T3MobileCore.Endpoint, fingerprint, cookieName, cookieValue: String
   let actions, terminal: Bool, family: FamilyRoute?, cookie: HTTPCookie
   let expiresAt: Date
+  struct Binding: Equatable {
+    let hostID: String, endpoint: T3MobileCore.Endpoint, fingerprint: String, storeID: UUID
+  }
+  var binding: Binding { .init(hostID: hostID, endpoint: endpoint, fingerprint: fingerprint, storeID: storeID) }
+  @MainActor func installCookie() async {
+    await WKWebsiteDataStore(forIdentifier: storeID).httpCookieStore.setCookie(cookie)
+  }
   var origin: URL { endpoint.origin }
   var storeID: UUID { Self.storeID(hostID, fingerprint) }
   static func storeID(_ id: String, _ pin: String) -> UUID {

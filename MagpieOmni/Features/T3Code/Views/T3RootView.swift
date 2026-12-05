@@ -2,9 +2,6 @@ import SwiftUI
 
 struct T3RootView: View {
     @Environment(T3DomainStore.self) private var store
-    @Environment(\.scenePhase) private var scene
-    @Environment(\.openLoopCenter) private var openLoopCenter
-    @State private var dictationSession: BrowserSession?
 
     var body: some View {
         @Bindable var store = store
@@ -12,7 +9,15 @@ struct T3RootView: View {
             Group {
                 if let session = store.session {
                     OfficialWebView(model: store, session: session)
-                        .id(session.id)
+                        .id(store.browserIdentity)
+                        .overlay {
+                            if !store.painted {
+                                ZStack {
+                                    Color(uiColor: OfficialWebView.background(store)).ignoresSafeArea()
+                                    ProgressView().controlSize(.small)
+                                }
+                            }
+                        }
                 } else if store.active == nil {
                     ContentUnavailableView {
                         Label("T3 Code", systemImage: "bubble.left.and.bubble.right")
@@ -33,36 +38,9 @@ struct T3RootView: View {
             }
             .navigationTitle("T3 Code")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { store.browser?.toggleSidebar() } label: {
-                        Image(systemName: "sidebar.left")
-                    }
-                    .accessibilityLabel(store.drawerOpen ? "收起会话侧栏" : "打开会话侧栏")
-                    .accessibilityValue(store.drawerOpen ? "展开" : "收起")
-                    .disabled(!store.ready)
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(action: openLoopCenter) { Image(systemName: "arrow.triangle.2.circlepath") }
-                        .accessibilityLabel("打开 Loop 中心")
-                    Button { dictationSession = store.session } label: { Image(systemName: "mic") }
-                        .accessibilityLabel("设备语音听写")
-                        .disabled(!store.ready || store.session?.actions != true)
-                    FleetToolbarButton()
-                }
-            }
+
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .sheet(isPresented: $store.pairing) { T3PairingView() }
-        .sheet(item: $dictationSession) { session in T3DictationSheet(store: store, sessionID: session.id) }
-        .task(id: BrowserTaskKey(binding: store.bindingKey, foreground: scene == .active)) {
-            guard scene == .active else { return }
-            await store.observeBrowser()
-        }
-    }
-
-    private struct BrowserTaskKey: Equatable {
-        let binding: String
-        let foreground: Bool
     }
 }
