@@ -122,6 +122,9 @@ const readRpc = new Set([
   "projects.searchEntries",
   "subscribeVcsStatus",
   "subscribeVcsBranch",
+  "scheduledTasks.subscribe",
+  "scheduledTasks.listWebhookDeliveries",
+  "scheduledTasks.getWebhookDelivery",
 ]);
 const writeRpc = new Set([
   "orchestration.dispatchCommand",
@@ -136,6 +139,11 @@ const writeRpc = new Set([
   "projects.createNew",
   "projects.createFromThread",
   "projects.mutate",
+  "scheduledTasks.upsert",
+  "scheduledTasks.setEnabled",
+  "scheduledTasks.delete",
+  "scheduledTasks.runNow",
+  "scheduledTasks.rotateWebhookToken",
 ]);
 const terminalRpc = new Set([
   "terminal.open",

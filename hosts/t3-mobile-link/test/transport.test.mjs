@@ -293,6 +293,10 @@ test("desktop panel, pinned listener, HTTP and WSS data plane, permission transi
   const ws3 = openWs(p, pin, { cookie });
   await once(ws3, "open", deadline());
   assert.deepEqual(await rpc(ws3, terminal), terminal);
+  const schedSub = { ...command, tag: "scheduledTasks.subscribe" };
+  assert.deepEqual(await rpc(ws3, schedSub), schedSub);
+  const schedRun = { ...command, tag: "scheduledTasks.runNow" };
+  assert.deepEqual(await rpc(ws3, schedRun), schedRun);
   assert.equal((await get("/api/plugins")).status, 403);
   closed = once(ws3, "close", deadline());
   await panelCall("/api/revoke", { id: paired.json().deviceId });

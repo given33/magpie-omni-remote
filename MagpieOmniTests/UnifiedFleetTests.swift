@@ -26,7 +26,8 @@ final class UnifiedFleetTests: XCTestCase {
         XCTAssertEqual(target(active, misses: 2), peer.id)
         XCTAssertNil(target(node(.desktop, .degraded, family: family), misses: 2))
         XCTAssertNil(target(node(.desktop, .offline, family: nil), misses: 2))
-        XCTAssertNil(HandoffPolicy().candidate(for: active, among: candidates, misses: 2, onLAN: false, manualOverride: false))
+        XCTAssertTrue(HandoffPolicy().automatic)
+        XCTAssertNil(HandoffPolicy(automatic: false).candidate(for: active, among: candidates, misses: 2, onLAN: false, manualOverride: false))
     }
 
     func testLANPreferenceHonorsManualSelectionAndNetworkRoute() {

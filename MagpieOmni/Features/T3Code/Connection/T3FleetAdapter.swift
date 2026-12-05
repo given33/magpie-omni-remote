@@ -20,7 +20,7 @@ extension T3DomainStore {
 struct T3FleetAdapter: OmniServiceAdapter {
     let domain = OmniDomain.t3code
     let store: T3DomainStore
-    var automatic = false
+    var automatic = true
     @MainActor func probe(_ node: FleetNode) async -> ProbeResult {
         guard node.service == domain, let target = store.nodes.first(where: { T3DomainStore.fleetID($0.host.id) == node.id }) else { return .init(health: .degraded) }
         return await store.refresh(target)
