@@ -106,7 +106,7 @@ import WebKit
           let entry = savedRoute.hasPrefix("/relay-inbox/") ? savedRoute : "/"
           v.load(
             URLRequest(
-              url: s.origin.appendingPathComponent(entry), cachePolicy: .reloadIgnoringLocalCacheData)
+              url: s.origin.appendingPathComponent(entry), cachePolicy: .useProtocolCachePolicy)
           )
         } catch { if current { model?.webFailed(s.id) } }
       }
@@ -164,7 +164,9 @@ import WebKit
       completionHandler(disposition, credential)
     }
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-      if scrollView.zoomScale <= 1.01, scrollView.contentOffset != .zero {
+      if scrollView.zoomScale <= 1.01,
+         !scrollView.isTracking, !scrollView.isDragging, !scrollView.isDecelerating,
+         scrollView.contentOffset != .zero {
         scrollView.setContentOffset(.zero, animated: false)
       }
     }
@@ -325,7 +327,7 @@ import WebKit
         "window.__T3_MOBILE_BRIDGE__?.setKeyboard(px, ms)",
         args: [
           "px": overlap,
-          "ms": (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25) * 1000,
+          "ms": 0,
         ])
     }
     func webView(

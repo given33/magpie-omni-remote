@@ -8,6 +8,7 @@ struct FleetPanel: View {
     /// 交给壳层等当前 Sheet 退场后呈现配对界面。
     @Binding var pendingPairing: Bool
     @Environment(T3DomainStore.self) private var t3
+    @Environment(DSHDomainStore.self) private var dsh
     @Environment(AppModel.self) private var app
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -65,6 +66,7 @@ struct FleetPanel: View {
                     Section(String(localized: "Magpie 接力策略")) {
                         Toggle(String(localized: "自动接力"), isOn: $fleet.policy.automatic)
                         Toggle(String(localized: "局域网优先桌面"), isOn: $fleet.policy.preferLAN)
+                        Toggle(String(localized: "DSH 自动接力"), isOn: Binding(get: { dsh.automatic }, set: { dsh.automatic = $0 }))
                         if case .failed = fleet.state { Text(app.errorMessage ?? String(localized: "切换失败")) }
                         if let message { Text(message) }
                     }

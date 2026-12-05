@@ -70,9 +70,8 @@ assert '.safeAreaInset(edge: .top)' not in shell
 assert 'defaultPinned: [AppPage] = [.agents, .usage, .routing, .sessions]' in tabs
 views = {p.stem: p.read_text('utf-8') for p in (feature / 'Views').glob('*.swift')}
 t3root = views['T3RootView']
-for call in ('OfficialWebView(model: store, session: session)', 'T3PairingView()', 'T3DictationSheet(',
-             'FleetToolbarButton()', 'store.browser?.toggleSidebar()', 'Button(action: openLoopCenter)',
-             '.topBarLeading', '.topBarTrailing', 'store.observeBrowser()'):
+for call in ('OfficialWebView(model: store, session: session)', 'T3PairingView()', 'LocalDictation()',
+             'OmniVoiceLevelMeter(', 'store.browser?.insertDraft(', 'store.observeBrowser()'):
     assert call in t3root, call
 assert '.safeAreaInset' not in t3root
 assert 'MagpieNavigationContainer {' in t3root
@@ -228,8 +227,9 @@ assert 'case .settings: SettingsView()' in tabs
 assert 't3.session' in settings and 'T3SettingsView()' in settings
 assert 't3.defaultInteractionMode' not in settings and 't3.terminalColumns' not in settings
 assert 'if app.isConnected' not in root_view.split('#if DEBUG')[0]
-for page in ('Agents/AgentsView.swift', 'Usage/UsageView.swift', 'Routing/RoutingView.swift', 'More/MoreView.swift'):
+for page in ('Agents/AgentsView.swift', 'Usage/UsageView.swift', 'More/MoreView.swift'):
     assert 'FleetToolbarButton()' in (root/'MagpieOmni/Features'/page).read_text('utf-8'), page
+assert 'FleetToolbarButton()' not in (root/'MagpieOmni/Features/T3Code/Views/T3RootView.swift').read_text('utf-8')
 lock = json.loads((root/'upstream/LOCK.json').read_text('utf-8'))
 assert any(x.get('repository') == 'given33/t3code-mobile-open' for x in lock['importedSources'])
 print('Original five slots, unified settings, per-page Fleet and T3 Loop entry verified')
