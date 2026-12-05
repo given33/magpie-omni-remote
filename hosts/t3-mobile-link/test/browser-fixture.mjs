@@ -1,6 +1,8 @@
 // Manual browser fixture: real view/controller and bridge with non-redeemable
 // sample data. No TLS listener, host session, pairing credential or disk state.
 import http from "node:http";
+import { fixtureHtml } from "./browser-page.mjs";
+import { pathToFileURL } from "node:url";
 import { panel } from "../lib/panel.mjs";
 import { shellJs, shellCss, injectShell } from "../lib/mobile-shell.mjs";
 import { once } from "node:events";
@@ -44,7 +46,7 @@ const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "text/html; charset=utf-8");
     res.end(
       injectShell(
-        '<!doctype html><html><head><title>Bridge fixture</title><script>window.events=[];window.webkit={messageHandlers:{t3Mobile:{postMessage:m=>events.push(m)}}}</script></head><body><button data-sidebar="trigger" onclick="this.dataset.clicked=1">Sidebar</button><textarea></textarea></body></html>',
+        fixtureHtml,
       ),
     );
     return;
@@ -72,10 +74,13 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(result.status, Object.fromEntries(result.headers));
   res.end(await result.text());
 });
-server.listen(0, "127.0.0.1");
-await once(server, "listening");
-console.log(`Fixture port ${server.address().port}; press Enter to stop.`);
-process.stdin.once("data", () => {
-  server.close();
-  process.stdin.pause();
-});
+export async function startFixture() {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { url: `http://127.0.0.1:${server.address().port}/fixture`, close: () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }) };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const fixture = await startFixture();
+  console.log(`Fixture port ${server.address().port}; press Enter to stop.`);
+  process.stdin.once("data", async () => { await fixture.close(); process.stdin.pause(); });
+}

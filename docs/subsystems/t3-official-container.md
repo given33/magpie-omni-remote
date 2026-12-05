@@ -1,52 +1,37 @@
 # T3 Code 官方前端容器
 
-## 来源与变更
+## 来源与职责
 
-来源为 `given33/t3code-mobile-open` 的 `main`，本次通过 `gh api` 读取并固定；完整修订见 `upstream/LOCK.json` 的 `importedSources`。保留 MIT 许可于 `upstream/licenses/t3code-mobile-open-MIT.txt`。这里的“官方前端”指宿主提供的 T3 Code 页面，客户端不复制或重写其列表、线程、工作流、子代理或右侧面板。
+来源为 `given33/t3code-mobile-open`，修订与导入记录见 `upstream/LOCK.json`，许可证见 `upstream/licenses/t3code-mobile-open-MIT.txt`。官方页面由 T3 宿主提供；客户端不复制线程、工作流、子智能体与侧栏业务。唯一浏览器边界是 `OfficialWebView.swift` 与 `BrowserSession.swift`，Magpie 和 Loop 界面继续使用 SwiftUI。
 
-| 上游文件 | 本地实现 | 必要适配 |
-|---|---|---|
-| `ios/T3Mobile/App/OfficialWebView.swift` | `MagpieOmni/Features/T3Code/Views/OfficialWebView.swift` | 使用现有 observable `T3DomainStore`、共享 `T3PinPolicy` 和系统背景色；去除独立 App 的截图缓存；补全 `openRoute` 和 `voiceEvent` 原生调用 |
-| `ios/T3Mobile/Connection/BrowserSession.swift` | `MagpieOmni/Features/T3Code/Connection/BrowserSession.swift` | 消除 `Endpoint`、错误类型命名冲突；保留完整 Cookie 校验、宿主加公钥的数据仓隔离以及撤销配对时的数据清理 |
-| `ios/T3Mobile/App/VoiceDictation.swift` | `MagpieOmni/Features/T3Code/Views/VoiceDictation.swift` | 增加 T3 命名前缀；接入当前会话 ID 检查、后台停止与 bridge 语音事件 |
-| `ios/T3Mobile/Connection/PinnedTransport.swift` | `Connection/T3PinnedTransport.swift`、`T3APIClient.swift` | 复用已存在的连接池、原生 RPC 和叶证书 P-256 SPKI 策略；新增官方 `webSession` 请求 |
-| `ios/T3Mobile/App/PairingView.swift`、`QRCapture.swift` | 保留 `Views/T3PairingView.swift` 与共享 `QRCapture` | 沿用扫码、手电筒、粘贴、显示安全码及原生 Keychain 配对流程，避免重复相机实现 |
+`RootView → MainTabView → sessions → T3RootView` 不依赖 Magpie 已连接。未配对时保留原生 `T3PairingView`；已配对时显示官方容器。原生顶栏已移除侧栏、Loop、麦克风和 Fleet 按钮，侧栏由页面自身提供，Loop 和设备接力从“更多 → 设置中心”进入。
 
-上游 `ios/Core` 与本地 `Packages/T3MobileCore` 已逐文件比较：`Pairing.swift`、`FailoverPolicy.swift` 及协议测试/多数 fixtures 一致；本地保留证书有效期检查、Apple 原生 CryptoKit、原生 RPC 模型、线程路由和既有兼容测试。没有引入上游 Linux 的 COpenSSL 系统模块，也没有增加 App 第三方依赖。
+## 会话、安全和手机附件
 
-## 运行与安全边界
+原生 `POST /mobile/v1/web-session` 使用 Keychain bearer 授权，只把宿主的短期 Cookie 注入按宿主 ID 与固定公钥隔离的数据仓。Cookie 必须唯一、host-only、路径 `/`、Secure、HttpOnly、SameSite Strict，Max-Age 为 1–3600 秒且未过期。撤销配对清除对应数据和路由；兄弟宿主互不影响。
 
-`RootView → MainTabView → sessions → T3RootView` 不依赖 Magpie 已连接。未配对时显示单一原生引导，扫码或粘贴由 `T3PairingView` 完成。已配对时，Fleet 提供当前宿主的已固定地址和健康状态，原生 `POST /mobile/v1/web-session` 使用 Keychain 中的 bearer 授权，仅将服务器的短期 Cookie 注入独立数据仓。
+原生请求、网页 TLS challenge 和下载共用 `T3PinPolicy`，校验有效期与叶证书 P-256 SPKI。子资源只放行当前 HTTPS/WSS authority；同域不同端口仍被阻止。页面导航和 bridge 只接受当前已认证会话的同源主框架，拒绝子框架导航。只有用户点击的外部 HTTPS 链接交给系统。下载拒绝重定向，临时预览启用文件保护并在结束后清理。bridge 限制 32 KiB，按 `BridgeEvent` 解码。
 
-Cookie 必须只有一个、宿主限定、路径 `/`、Secure、HttpOnly、SameSite Strict，Max-Age 在 1 至 3600 秒内且未过期。数据仓键包含宿主 ID 和固定公钥；换公钥不继承旧网页数据；撤销配对时清理相关路由和浏览数据，独立配对的兄弟宿主不受影响。原生请求、网页 TLS challenge、下载均使用同一个 `T3PinPolicy`；叶证书算法、公钥、有效期及 P-256 SPKI 由现有 Core 验证。
+HTML `<input type="file" multiple>` 使用系统原生选择器提供拍照、照片图库与文件选择，无自定义 open panel 覆盖。同源 `/api/attachments/upload/...` POST 按设备 actions 权限转发；网络内容规则不匹配本地 `blob:` 与 `data:` 缩略图。它们不能绕过导航、来源和下载检查。相机用途覆盖配对扫码与拍摄附件；图库用途为选择图片或视频上传，两项说明在 `project.yml` 与 `MagpieOmni/Resources/Info.plist` 保持一致。
 
-保留官方子资源内容规则：只允许当前 HTTPS/WSS authority。导航和消息要求当前会话、可信主框、HTTPS、相同主机与端口，并拒绝子框导航；仅用户明确点开的外部 HTTPS 链接交给系统浏览器。下载禁止重定向，临时文件受完整文件保护并在预览结束后清除。`t3Mobile` 消息经过 32 KiB 限制和 `BridgeEvent` 解码，支持 ready、route、theme、ui、ws、authExpired。页面主题仍由官方前端管理。
+`t3-proxy.mjs` 仅对四条线程读取路由 `/api/orchestration/threads/:id` 及其 `/transcript`、`/bounded`、`/history` 后缀保留安全编码的线程 ID，兼容含编码冒号的子智能体标识；编码斜线、反斜线、点段、控制字符、查询/片段分隔符与更多百分号层仍拒绝。其他路径继续执行原有规范检查。Swift `T3Method` 与代理 read/write/terminal 三组严格集合相等，权限分别为 `true`、`actions`、`actions && terminal`，未审计方法默认拒绝。
 
-原生桥接包含 `toggleSidebar`、`openRoute`、`insertDraft`、`setKeyboard`、`reconnect`、`voiceEvent`。语音只在设备上识别，只插入当前会话的草稿，不自动发送。宿主切换或退到后台停止识别。
+## 键盘、容器保活与原生语音
 
-Family 仍由 `T3DomainStore` / `T3FleetAdapter` 负责：双向身份验证、健康检查、checkpoint、目标 claim 及目标环境路由校验。切换成功后将目标路由写入目标宿主加公钥对应的路由槽；新容器在首次页面脚本执行前恢复该路由。没有把 DSH 增加为独立会话 Tab；DSH 功能以其实际接入的 T3 宿主前端为准。DSH Core、宿主协议与安全实现保留，供已有传输和 Live Activity 兼容使用。
+App 层 `OmniShell` 提前调用 `observeBrowser()`，已建立的容器保存在域存储内，切换底栏复用会话和网页。首帧使用容器背景遮罩并等待 painted，不显示图标占位。切换宿主后按新的绑定重建，后台停止语音。
 
-## 页面结构审查清单
+监听键盘 willShow、willChangeFrame、willHide，将系统持续时间传给 `setKeyboard(px, ms)`；外层滚动偏移固定为零，内部消息列表正常滚动。`t3-mobile-link` 0.5.2 对 composer、滚到底部按钮与 `[data-floating-subagents]` 胶囊使用同一 `translate3d`，曲线为 `cubic-bezier(0.38, 0.70, 0.125, 1)`。键盘动画不改变容器高度、不使用 height transition；消息尾部 padding 只在边界更新，关闭后延迟收回。Reduce Motion 关闭过渡。浏览器回归检查逐帧同步和 CDP 动画区间 LayoutCount 增量为 0。
 
-| 底栏 / 页面 | 内容与入口 | 顶栏 |
-|---|---|---|
-| Agents | 原版 Agent 列表、运行与模型管理；未连接 Magpie 时进入连接管理 | 原有操作、右上 Fleet |
-| 用量 | 原版使用量、消耗与配额视图；未连接时进入连接管理 | 原有操作、右上 Fleet |
-| 路由 | 原版实时路由、决策链与备选 | 原有操作、右上 Fleet |
-| 会话 | 未配对：T3 配对引导；已配对：宿主 T3 全页面，侧栏、线程、工作流、子代理及 Diff/文件/终端/PR 由该前端提供 | 左：T3 侧栏；右：Loop、设备听写、Fleet。使用系统工具栏，不增加外层顶部 inset |
-| 更多 | 原版服务器摘要与全部功能网格；统一进入“设置中心” | 右上 Fleet |
-| 更多 → 设置中心 | Magpie 服务器管理、T3 配对、桌面/云端 Fleet、Loop 主控与镜像、两个自动接力开关；Magpie 设置、T3 状态、关于与隐私 | 保留原版系统导航；Magpie 断开仅禁用其服务器偏好 |
-| T3 → Loop | 原生 Loop 中心：工作流、路由层级、PR、审查、部署、Lessons 与 digests，含详情深链 | 系统 Sheet 关闭/完成；不使用网页容器 |
-| Fleet | Magpie 与 T3 独立宿主、Family、全量切桌面/云端、Loop 状态和入口 | 原生 Sheet，支持跨 Sheet 配对 |
+语音使用与 DSH 相同的设备端 `LocalDictation`，页面麦克风通过原生 bridge 启动，不使用网页录音上传。校验主框架、会话、actions 权限、近期真实触摸与触摸位置；权限首次授权后要求新的手势。松手将识别结果插入当前线程草稿，不自动发送；切线程、换宿主或进入后台取消。
 
-所有页面结构来自源码接线审查，不是模拟器截图或真机运行证明。官方前端实际功能受已部署宿主版本和权限控制。
+## Magpie、接力与 Auto-Loop
 
-## 门禁与验证
+T3 已配对宿主通过经认证且固定公钥的 `/mobile/v1/magpie` 自动下发对应 Magpie 连接；设备将凭据写入 Keychain，元数据按宿主身份关联，保留用户手动连接。缺失或无效配置不会覆盖现有连接。手动添加仍在设置中心。Magpie/T3 自动接力和局域网优先默认开启，尊重已保存的关闭状态；设置中心和 Fleet 使用相同存储及域适配器。
 
-`check-privacy.mjs` 和 `check-ios-compat.mjs` 只放行上述两个确切容器路径，且共享 `t3-web-container.mjs` 验证证书策略、数据仓、Cookie、主框与来源检查及 bridge。其他目录或 T3 目录内新增文件仍拒绝网页 UI。`test-gates.mjs` 包含其他目录、同目录未授权文件及删除 pin/origin/frame/resource 检查的反例。
+Auto-Loop 的执行入口改为云端 T3 scheduled tasks，调用一次性 runner；`omni-loop-mirror` 只同步主控 journal 和香港状态投影，不运行调度循环。镜像不代替主控提交入口。角色、独立候选、审查、回滚与记忆隔离契约见 `docs/AUTO-LOOP.md`，与网页容器和接力分别管理。
 
-`check-omni-project.py` 保留 XcodeGen、iOS 17、ATS、零远程依赖、DSH/T3 传输固定与重定向检查、48 个 RPC 权限对照、Loop Keychain/元数据约束及 `LESSONS.md` 不进入跨项目记忆的拒绝用例；前端断言更新为原版五槽与官方容器。
+## 验证
 
-本地执行记录见 `docs/verification/t3-official-embed.md`。Apple 主机仍需编译、XCTest，并在 iOS 17/26、紧凑/常规布局下检查配对、侧栏、键盘、草稿、附件、系统下载预览、Family 接力和 Loop。此任务仅本地验证，不触发发布工作流或 IPA。
+运行 `node scripts/check-privacy.mjs`、`node scripts/check-ios-compat.mjs`、`node scripts/test-gates.mjs`、`python scripts/check-omni-project.py`、`npm --prefix hosts/t3-mobile-link test`；显式调用 `scripts/t3-web-container.mjs` 的 `auditOfficialContainer()` 必须得到 `[]`。浏览器回归为宿主目录 `npm run test:browser`，外部提供 Playwright 和证据目录，不增加生产依赖。
 
-UI-1 的十个壳层文件逐字节保留；规划者确认的唯一必要适配是设置中心的 T3 偏好分区：移除不再生效的原生工作流/终端默认值，显示真实网页会话与能力，并由该唯一设置中心进入宿主/Family/撤销配对详情。
+Apple 主机运行 DSHCore/T3MobileCore SwiftPM、Swift 6 iOS 17 build-for-testing、XCTest 与无签名 IPA archive。真实 iOS 17/26 的拍照、图库、文件选择、交互式键盘和紧凑/常规布局仍需设备验收，桌面浏览器不能替代系统选择器验证。

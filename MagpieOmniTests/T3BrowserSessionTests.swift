@@ -4,8 +4,8 @@ import XCTest
 @testable import MagpieOmni
 
 final class T3BrowserSessionTests: XCTestCase {
-    private func session(flags: String = "Path=/; Max-Age=3600; Secure; HttpOnly; SameSite=Strict") throws -> BrowserSession {
-        let endpoint = try T3MobileCore.Endpoint("browser.invalid:3443")
+    private func session(flags: String = "Path=/; Max-Age=3600; Secure; HttpOnly; SameSite=Strict", authority: String = "browser.invalid:3443") throws -> BrowserSession {
+        let endpoint = try T3MobileCore.Endpoint(authority)
         let host = HostIdentity(id: "desktop", name: "Desk", role: .local)
         let node = PairedHost(host: host, hosts: [endpoint.authority],
                              fingerprint: Fingerprint.encode(Data(repeating: 1, count: 32)),
@@ -52,4 +52,33 @@ final class T3BrowserSessionTests: XCTestCase {
         XCTAssertNotEqual(first, BrowserSession.storeID("cloud", "first-pin"))
         XCTAssertNotEqual(first, BrowserSession.storeID("desktop", "rotated-pin"))
     }
+    @MainActor func testCookieRenewalKeepsBindingAndCoordinatorWhileEndpointChangeDoesNot() throws {
+        let first = try session(), renewed = try session()
+        let suite = "T3BrowserSessionTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let node = PairedHost(host: HostIdentity(id: "desktop", name: "Desk", role: .local),
+                              hosts: [first.endpoint.authority], fingerprint: first.fingerprint,
+                              deviceId: "phone", token: String(repeating: "a", count: 43), family: nil)
+        let model = T3DomainStore(defaults: defaults, loadPairs: { [node] }, loadGrants: { [:] })
+        model.installBrowserSession(first)
+        let identity = model.browserIdentity
+        let coordinator = OfficialWebView.Coordinator(model, first)
+        model.browser = coordinator
+        model.bridge(.ready, in: first.id); model.bridge(.painted, in: first.id)
+        model.installBrowserSession(renewed)
+        XCTAssertNotEqual(first.id, renewed.id)
+        XCTAssertEqual(first.binding, renewed.binding)
+        XCTAssertEqual(model.browserIdentity, identity)
+        XCTAssertTrue(model.ready); XCTAssertTrue(model.painted)
+        XCTAssertTrue(model.browser === coordinator)
+        XCTAssertEqual(coordinator.s.id, renewed.id)
+        let changed = try session(authority: "other.invalid:3443")
+        XCTAssertNotEqual(changed.binding, first.binding)
+        model.installBrowserSession(changed)
+        XCTAssertNotEqual(model.browserIdentity, identity)
+        XCTAssertFalse(model.ready); XCTAssertFalse(model.painted)
+        XCTAssertNil(model.browser)
+    }
+
 }

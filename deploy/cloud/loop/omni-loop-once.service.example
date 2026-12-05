@@ -1,0 +1,26 @@
+[Unit]
+Description=One Omni Loop tick (T3 automation)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+RuntimeDirectory=omni-loop-once
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StandardOutput=file:/run/omni-loop-once/summary.json
+StandardError=journal
+TimeoutStartSec=infinity
+User=omni-loop
+Group=omni-loop
+StateDirectory=omni-loop
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/omni-loop
+Environment=HOME=/var/lib/omni-loop LANG=C.UTF-8
+EnvironmentFile=-/etc/omni-loop/omni-loop-runner.env
+ExecStart=/usr/bin/python3 /opt/omni/automation/omni-loop/loop_runner.py --once --summary
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=

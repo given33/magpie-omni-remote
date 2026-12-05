@@ -53,7 +53,7 @@ for step in ('let leaf = chain.first', 'SecCertificateCopyKey(leaf)', '== kSecAt
     assert step in tls, f'DSH leaf P-256 SPKI verification: {step}'
 assert re.search(r'willPerformHTTPRedirection[^{}]+\{\s*completionHandler\(nil\)\s*\}', tls), 'reject redirects'
 assert set(info['CFBundleURLTypes'][0]['CFBundleURLSchemes']) == {'dshmobile', 't3mobile', 'magpieomni'}
-for key in ('NSLocalNetworkUsageDescription', 'NSCameraUsageDescription', 'NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
+for key in ('NSLocalNetworkUsageDescription', 'NSCameraUsageDescription', 'NSPhotoLibraryUsageDescription', 'NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
     assert info[key].strip()
 
 for name in ('MagpieOmni', 'MagpieOmniTests'):
@@ -70,9 +70,10 @@ assert '.safeAreaInset(edge: .top)' not in shell
 assert 'defaultPinned: [AppPage] = [.agents, .usage, .routing, .sessions]' in tabs
 views = {p.stem: p.read_text('utf-8') for p in (feature / 'Views').glob('*.swift')}
 t3root = views['T3RootView']
-for call in ('OfficialWebView(model: store, session: session)', 'T3PairingView()', 'LocalDictation()',
-             'OmniVoiceLevelMeter(', 'store.browser?.insertDraft(', 'store.observeBrowser()'):
+for call in ('OfficialWebView(model: store, session: session)', 'T3PairingView()'):
     assert call in t3root, call
+assert 'FleetToolbarButton()' not in t3root and 'T3DictationSheet(' not in t3root
+assert 'observeBrowser()' in shell
 assert '.safeAreaInset' not in t3root
 assert 'MagpieNavigationContainer {' in t3root
 assert not any(name in views for name in ('T3SidebarView', 'T3ThreadDetailView', 'T3ComposerView', 'T3DiffSheet'))
@@ -168,8 +169,12 @@ print(f'Loop v2: {len(reachable)} reachable view files, {len(swift_files)} nativ
 shared = (root/'MagpieOmni/Core/Unified/OmniVoiceDictation.swift').read_text('utf-8')
 assert 'requiresOnDeviceRecognition = true' in shared and 'supportsOnDeviceRecognition' in shared
 assert 'OmniVoiceButton(' in (root/'MagpieOmni/Features/DSH/Views/Composer.swift').read_text('utf-8')
-assert 'requiresOnDeviceRecognition = true' in views['VoiceDictation'] and 'supportsOnDeviceRecognition' in views['VoiceDictation']
-assert 'browser.insertDraft(voice.text)' in views['VoiceDictation']
+assert 'private let voice = LocalDictation()' in web
+assert 'freshGestureAfterPermissions: true' in web and 's.actions' in web
+assert 'voiceTouch' in web and 'touch.time < 1.2' in web
+assert 'voiceEvent(result)' in web and 'cancelVoice()' in web
+voice_bridge = (root/'hosts/t3-mobile-link/lib/mobile-voice.mjs').read_text('utf-8')
+assert 'insertDraft' in voice_bridge and 'final' in voice_bridge
 assert 'OmniVoiceInput(' in loop_views['LoopWorkflowsSection']
 island = (root/'TaskIsland/TaskIsland.swift').read_text('utf-8')
 assert '@main struct OmniTaskIslandBundle: WidgetBundle' in island and all(w+'()' in island for w in ('DSHTaskIsland','OmniLoopIsland'))
@@ -227,12 +232,12 @@ assert 'case .settings: SettingsView()' in tabs
 assert 't3.session' in settings and 'T3SettingsView()' in settings
 assert 't3.defaultInteractionMode' not in settings and 't3.terminalColumns' not in settings
 assert 'if app.isConnected' not in root_view.split('#if DEBUG')[0]
-for page in ('Agents/AgentsView.swift', 'Usage/UsageView.swift', 'More/MoreView.swift'):
-    assert 'FleetToolbarButton()' in (root/'MagpieOmni/Features'/page).read_text('utf-8'), page
-assert 'FleetToolbarButton()' not in (root/'MagpieOmni/Features/T3Code/Views/T3RootView.swift').read_text('utf-8')
+for page in ('Agents/AgentsView.swift', 'Usage/UsageView.swift', 'Routing/RoutingView.swift', 'More/MoreView.swift'):
+    assert 'FleetToolbarButton()' not in (root/'MagpieOmni/Features'/page).read_text('utf-8'), page
+assert 'Button(action: openFleetPanel)' in settings and 'Button(action: openLoopCenter)' in settings and 'LoopCenterView()' in shell
 lock = json.loads((root/'upstream/LOCK.json').read_text('utf-8'))
 assert any(x.get('repository') == 'given33/t3code-mobile-open' for x in lock['importedSources'])
-print('Original five slots, unified settings, per-page Fleet and T3 Loop entry verified')
+print('Original five slots, unified settings, Fleet and Loop settings entries verified')
 
 # A trailing anchor takes the trailing edge itself. Subtracting the child width
 # here displaced every user bubble by a second full bubble width.

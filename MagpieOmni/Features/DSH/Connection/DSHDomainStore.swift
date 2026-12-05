@@ -54,9 +54,10 @@ enum ClientError: LocalizedError {
     }
 
     init(defaults: UserDefaults, devices: [PairedDesktop], familyOwners: [String: String]) {
+        RelayDefaults.migrate(in: defaults)
         self.defaults = defaults
         displayMode = defaults.string(forKey: "dsh.displayMode").flatMap(DisplayMode.init(rawValue:)) ?? .standard
-        automatic = defaults.object(forKey: "dsh.automatic") as? Bool ?? true
+        automatic = (defaults.object(forKey: "dsh.automatic") as? Bool) ?? true
         self.devices = devices
         self.familyOwners = familyOwners
     }

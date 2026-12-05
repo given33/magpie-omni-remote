@@ -1,181 +1,161 @@
 :root {
-  --t3m-keyboard-inset: 0px;
-  --t3m-keyboard-duration: 0ms;
-  --t3m-drawer-radius: 24px;
-  --t3m-drawer-inset: 10px;
+  --t3m-kb: 0px;
+  --t3m-kb-lift: 0px;
+  --t3m-kb-pad: 0px;
+  --t3m-kb-dur: 0ms;
+}
+[data-t3m-native-kb] [data-chat-composer-overlay="true"],
+[data-t3m-native-kb] [data-floating-subagents],
+[data-t3m-native-kb] [data-scroll-to-end] {
+  transform: translate3d(0, calc(-1 * var(--t3m-kb-lift, 0px)), 0);
+  transition: transform var(--t3m-kb-dur) cubic-bezier(0.38, 0.70, 0.125, 1);
+  will-change: transform;
+}
+/* LegendList's scroll content keeps its own existing footer/composer inset. */
+[data-t3m-native-kb] .messages-timeline-scroll > .legend-list-content-container {
+  padding-bottom: var(--t3m-kb-pad, 0px);
 }
 @media (max-width: 767px) {
-  :root[data-t3m-native-nav] {
-    --t3m-content-height: calc(100dvh - var(--t3m-keyboard-inset));
-    background: var(--background);
-    overscroll-behavior: none;
-  }
-  /* Instant height update without CSS height transitions to avoid per-frame DOM reflow jank during keyboard animation. */
+  :root[data-t3m-native-nav] { background: var(--background); }
   [data-t3m-native-nav] body,
   [data-t3m-native-nav] #root,
   [data-t3m-native-nav] [data-slot="sidebar-wrapper"],
   [data-t3m-native-nav] [data-slot="sidebar-inset"],
   [data-t3m-native-nav] :is(.h-dvh, .h-svh, .h-screen) {
     box-sizing: border-box;
-    height: var(--t3m-content-height) !important;
+    height: 100dvh !important;
     min-height: 0 !important;
     min-width: 0;
-    transition: none !important;
   }
-  [data-t3m-native-nav] body {
-    margin: 0;
-    overflow: hidden;
-    overscroll-behavior: none;
+  /* One compact two-row card for main, draft and delegated-thread composers. */
+  [data-t3m-native-nav] [data-chat-composer-surface="true"] {
+    border-radius: 16px !important;
+    border: 1px solid var(--border) !important;
+    background: color-mix(in srgb, var(--muted) 42%, var(--card)) !important;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 5%);
+    margin: 0 !important;
+    min-width: 0;
   }
-  /* Keep the native sidebar trigger visible inline to the left of the conversation title. */
-  [data-t3m-native-nav] [data-sidebar="trigger"] {
-    display: inline-flex !important;
+  html.dark[data-t3m-native-nav] [data-chat-composer-surface="true"] {
+    background: var(--surface-raised, var(--card)) !important;
+  }
+  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="false"] [data-chat-composer-body="true"] {
+    padding: 10px 14px 6px !important;
+    width: 100%;
+    min-width: 0;
+  }
+  [data-t3m-native-nav] [data-chat-composer-body="true"] :is([contenteditable="true"], textarea) {
+    min-height: 26px !important;
+    height: auto;
+    padding-block: 0 !important;
+  }
+  [data-t3m-native-nav] [data-chat-composer-body="true"] .ProseMirror p { margin-block: 0; }
+  [data-t3m-native-nav] [data-chat-composer-footer="true"] {
+    display: flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    padding: 2px 10px 8px !important;
+    min-height: 36px;
+  }
+  [data-t3m-native-nav] [data-chat-composer-footer="true"] > div:not([data-chat-composer-actions]) {
+    margin-inline-end: 0 !important;
+    flex-shrink: 0;
+    display: flex;
     align-items: center;
-    justify-content: center;
-    flex: 0 0 auto !important;
-    order: -1;
-    margin-inline-end: 6px;
   }
-  /* Safe-area top padding for the T3 header when SwiftUI top bar is hidden. */
-  [data-t3m-native-nav] [data-slot="sidebar-inset"] > header:first-child {
-    padding-top: max(env(safe-area-inset-top, 0px), 8px);
+  [data-t3m-native-nav] [data-chat-composer-footer="true"] > div:not([data-chat-composer-actions]) button {
+    width: 28px !important; height: 28px !important; min-width: 28px; min-height: 28px; padding: 0;
   }
+  [data-t3m-native-nav] [data-chat-composer-actions="right"] {
+    display: flex !important; align-items: center !important; gap: 6px !important;
+    min-width: 0; flex: 1; justify-content: space-between !important;
+  }
+  [data-t3m-native-nav] :is([data-chat-composer-controls="footer"], [data-chat-composer-resting-controls="true"]) {
+    display: flex; align-items: center !important; justify-content: flex-start !important;
+    gap: 4px !important; min-width: 0; flex: 1;
+  }
+  [data-t3m-native-nav] :is([data-chat-composer-controls="footer"], [data-chat-composer-resting-controls="true"]) button {
+    min-height: 28px !important; height: 28px !important;
+    font-size: 12px !important; line-height: 1.2; white-space: nowrap;
+    margin-inline: 0 !important; padding-inline: 5px !important;
+  }
+  [data-t3m-native-nav] :is([data-chat-composer-controls="footer"], [data-chat-composer-resting-controls="true"]) > :first-child {
+    min-width: 0 !important; max-width: 100%; flex-shrink: 1 !important; overflow: hidden;
+  }
+  [data-t3m-native-nav] :is([data-chat-provider-model-picker-label], [data-composer-control-label]) {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  [data-t3m-native-nav] [data-resting-block] { flex-shrink: 0; margin-inline: 0 !important; }
+  [data-t3m-native-nav] :is([data-resting-block="permissions"], [data-resting-block="mode"]) button { max-width: 32px; overflow: hidden; }
+  [data-t3m-native-nav] :is([data-resting-block="permissions"], [data-resting-block="mode"]) [data-composer-control-label] { display: none; }
+  [data-t3m-native-nav] :is([data-t3m-composer-primary], [data-chat-composer-actions="right"] button[type="submit"], button[data-chat-composer-transition-actions="true"]) {
+    box-sizing: border-box; width: 32px !important; height: 32px !important;
+    min-width: 32px !important; min-height: 32px !important; flex: none;
+    border-radius: 50% !important; padding: 0 !important;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  [data-t3m-native-nav] [data-chat-composer-actions="right"] :is(span, div):has(> #t3m-voice-button) {
+    display: inline-flex; align-items: center; gap: 6px;
+    flex-shrink: 0;
+  }
+  /* Older cloud frontends keep prompt/actions and resting controls in separate
+     wrappers. Flatten those wrappers into the same two grid rows, without moving
+     React-owned nodes or overlaying the controls with absolute positioning. */
+  [data-t3m-native-nav] [data-chat-composer-surface="true"][data-chat-composer-mobile-collapsed="true"] {
+    display: grid !important; grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center; column-gap: 6px; row-gap: 2px; padding: 0 10px 8px !important;
+  }
+  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="true"] > div:has(> [data-chat-composer-transition-prompt]),
+  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="true"] > div:has([data-chat-composer-resting-controls]) :is(div:has(> [data-chat-composer-resting-controls])),
+  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="true"] > div:has([data-chat-composer-resting-controls]) {
+    display: contents !important;
+  }
+  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="true"] [data-chat-composer-transition-prompt="true"] {
+    grid-row: 1; grid-column: 1 / -1; width: 100%; min-width: 0; min-height: 42px;
+    padding: 10px 4px 6px !important; margin: 0; text-align: left; line-height: 26px;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="true"] [data-chat-composer-resting-controls="true"] {
+    grid-row: 2; grid-column: 1; position: static !important;
+    width: auto !important; max-width: 100%; height: 32px;
+  }
+  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="true"] [data-chat-composer-transition-actions="true"] {
+    grid-row: 2; grid-column: 3; align-self: center;
+    display: flex; align-items: center; gap: 6px;
+  }
+  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="true"] #t3m-voice-button { grid-row: 2; grid-column: 2; }
   /* The host reserves a separate safe-area spacer below the composer. */
   [data-t3m-native-nav] [data-chat-composer-stack] [aria-hidden="true"][class*="safe-area-inset-bottom"] {
     height: 4px !important;
   }
-
-  /* Sidebar border matching miqi studio ios rn (DrawerHost.tsx: floating rounded card, 24px radius, top/bottom/left 10px inset). */
-  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"],
-  [data-t3m-native-nav] [data-sidebar="sidebar"][data-mobile="true"] {
-    position: fixed !important;
-    left: var(--t3m-drawer-inset) !important;
-    top: calc(env(safe-area-inset-top, 0px) + var(--t3m-drawer-inset)) !important;
-    bottom: calc(env(safe-area-inset-bottom, 0px) + var(--t3m-drawer-inset)) !important;
+  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"] {
+    margin: calc(env(safe-area-inset-top) + 10px) 0 calc(env(safe-area-inset-bottom) + 10px) calc(env(safe-area-inset-left) + 10px);
+    width: min(82vw, 320px) !important;
     height: auto !important;
-    max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px) !important;
-    width: clamp(220px, calc(100vw - 64px), 304px) !important;
-    border-radius: var(--t3m-drawer-radius) !important;
-    border: 1px solid color-mix(in srgb, currentColor 12%, transparent) !important;
-    overflow: hidden !important;
-    box-shadow: 0 18px 38px rgba(0, 0, 0, 0.28) !important;
+    max-height: none !important;
+    top: 0;
+    bottom: 0;
+    border: 1px solid var(--sidebar-border, var(--border)) !important;
+    border-radius: 14px !important;
+    overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0,0,0,.09);
   }
-  /* Remove excess blank area above the sidebar search box. */
-  [data-t3m-native-nav] [data-sidebar="sidebar"][data-mobile="true"] [data-sidebar="header"],
-  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"] [data-sidebar="header"] {
-    padding-top: 10px !important;
+  html.dark[data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"] {
+    box-shadow: 0 8px 24px rgba(0,0,0,.30);
   }
-  /* Hide persistent empty terminal draft row in mobile sidebar. */
-  [data-t3m-native-nav] [data-t3m-hidden-terminal-row="true"] {
+  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"] > div[class~="pt-safe"] {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    padding-left: 0 !important;
+  }
+  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"] [data-sidebar-topbar],
+  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"] [data-sidebar-draft-kind="terminal"] {
     display: none !important;
   }
-
-  /* Fix composer & subagent composer footer layout (send button, model picker, permission button) across focus/blur & keyboard dismiss. */
-  [data-t3m-native-nav] [data-chat-composer-form="true"] [data-chat-composer-footer="true"],
-  [data-t3m-native-nav] [data-subagent-composer] [data-chat-composer-footer="true"] {
-    display: flex !important;
-    flex-direction: row !important;
-    flex-wrap: nowrap !important;
-    align-items: center !important;
-    justify-content: space-between !important;
-    gap: 6px !important;
-    min-width: 0 !important;
-  }
-  [data-t3m-native-nav] [data-chat-composer-actions="right"] {
-    display: flex !important;
-    flex: 1 1 auto !important;
-    min-width: 0 !important;
-    flex-direction: row !important;
-    flex-wrap: nowrap !important;
-    align-items: center !important;
-    justify-content: flex-end !important;
-    gap: 6px !important;
-  }
-  [data-t3m-native-nav] [data-chat-composer-controls="footer"],
-  [data-t3m-native-nav] [data-chat-composer-footer-controls="true"] {
-    display: flex !important;
-    flex: 1 1 0 !important;
-    min-width: 0 !important;
-    flex-direction: row !important;
-    flex-wrap: nowrap !important;
-    align-items: center !important;
-    justify-content: flex-start !important;
-    gap: 4px !important;
-    overflow-x: auto !important;
-    scrollbar-width: none;
-  }
-  [data-t3m-native-nav] [data-chat-composer-controls="footer"]::-webkit-scrollbar {
-    display: none;
-  }
-  [data-t3m-native-nav] [data-chat-composer-controls="footer"] > * {
-    flex: 0 0 auto !important;
-  }
-  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="true"] > div:first-child {
-    display: flex !important;
-    flex-direction: row !important;
-    flex-wrap: nowrap !important;
-    align-items: center !important;
-    justify-content: space-between !important;
-    gap: 8px !important;
-    min-height: 44px;
-  }
-  [data-t3m-native-nav] [data-chat-composer-transition-actions="true"] {
-    flex: 0 0 auto !important;
-    align-self: center !important;
-  }
-
-  /* DSH-identical in-composer voice dictation button (iOS native on-device SFSpeechRecognizer). */
-  @keyframes t3m-voice-sonar {
-    0% { transform: scale(0.88); opacity: 0.72; }
-    100% { transform: scale(1.42); opacity: 0; }
-  }
-  #t3m-voice-button {
-    position: relative;
-    box-sizing: border-box;
-    display: inline-grid;
-    place-items: center;
-    flex: 0 0 auto;
-    width: 34px;
-    height: 34px;
-    padding: 0;
-    border: 0;
-    border-radius: 9999px;
-    background: transparent;
-    color: inherit;
-    touch-action: manipulation;
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-tap-highlight-color: transparent;
-    transition: transform 140ms ease, background 180ms ease, color 180ms ease;
-  }
-  #t3m-voice-button:active {
-    transform: scale(0.92);
-  }
-  #t3m-voice-button[aria-pressed="true"] {
-    background: radial-gradient(circle, #07c160 0 11px, rgba(7, 193, 96, 0.24) 11.5px 15px, transparent 15.5px);
-    color: #ffffff;
-  }
-  #t3m-voice-button[aria-pressed="true"]::before,
-  #t3m-voice-button[aria-pressed="true"]::after {
-    content: "";
-    position: absolute;
-    inset: 2px;
-    border-radius: 50%;
-    border: 1.5px solid rgba(7, 193, 96, 0.55);
-    pointer-events: none;
-    animation: t3m-voice-sonar 1.4s ease-out infinite;
-  }
-  #t3m-voice-button[aria-pressed="true"]::after {
-    animation-delay: 0.7s;
-  }
-
-  /* Constrain reasoning effort / model popovers so they never cover the Agent header or top bar. */
-  [data-t3m-native-nav] :is([role="menu"], [role="listbox"], [data-base-ui-positioner]) {
-    max-width: calc(100vw - 24px) !important;
-    max-height: min(62dvh, 420px) !important;
-    overflow-y: auto !important;
-    box-sizing: border-box;
-  }
+  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"] [data-slot="sidebar-footer"] { padding-bottom: 10px; }
+  [data-t3m-native-nav] [data-sidebar-control] { flex-shrink: 0; }
+  [data-t3m-native-nav] [data-sidebar-control] [data-sidebar="trigger"] { display: inline-flex; }
+  [data-t3m-native-nav] body { margin: 0; overflow: hidden; }
   [data-t3m-native-nav] :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select, [contenteditable="true"]) {
     font-size: max(16px, 1em) !important;
   }
@@ -184,4 +164,9 @@
     box-sizing: border-box;
   }
   [data-t3m-native-nav] pre { overflow-x: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-t3m-native-kb] [data-chat-composer-overlay="true"],
+  [data-t3m-native-kb] [data-floating-subagents],
+  [data-t3m-native-kb] [data-scroll-to-end] { transition-duration: 0ms; }
 }

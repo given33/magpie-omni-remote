@@ -118,18 +118,28 @@ public struct CheckpointResponse: Codable, Sendable { public let ok: Bool, hando
 public struct UnpairResponse: Codable { public let ok: Bool }
 public enum SocketState: String, Codable, Sendable { case connecting, connected, disconnected }
 public enum BridgeEvent: Codable, Equatable {
-  case ready, authExpired
+  case ready, painted, authExpired
+  case voiceStart(id: String, x: Double, y: Double, width: Double)
+  case voiceStop(id: String), voiceCancel(id: String)
   case route(pathname: String, title: String)
   case theme(dark: Bool, bgBase: String)
   case ui(drawerOpen: Bool)
   case ws(SocketState)
-  case voice(action: String)
-  private enum Keys: String, CodingKey { case type, pathname, title, dark, bgBase, state, drawerOpen, action }
-  private enum Kind: String, Codable { case ready, route, theme, ui, ws, voice, authExpired = "auth-expired" }
+  private enum Keys: String, CodingKey { case type, pathname, title, dark, bgBase, state, drawerOpen, id, x, y, width }
+  private enum Kind: String, Codable { case ready, painted, route, theme, ui, ws, authExpired = "auth-expired"
+    case voiceStart = "voice-start", voiceStop = "voice-stop", voiceCancel = "voice-cancel" }
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
     switch try c.decode(Kind.self, forKey: .type) {
     case .ready: self = .ready
+    case .painted: self = .painted
+    case .voiceStart:
+      self = .voiceStart(id: try c.decode(String.self, forKey: .id),
+                         x: try c.decode(Double.self, forKey: .x),
+                         y: try c.decode(Double.self, forKey: .y),
+                         width: try c.decode(Double.self, forKey: .width))
+    case .voiceStop: self = .voiceStop(id: try c.decode(String.self, forKey: .id))
+    case .voiceCancel: self = .voiceCancel(id: try c.decode(String.self, forKey: .id))
     case .authExpired: self = .authExpired
     case .route:
       self = .route(
@@ -141,7 +151,6 @@ public enum BridgeEvent: Codable, Equatable {
         bgBase: try c.decode(String.self, forKey: .bgBase))
     case .ui: self = .ui(drawerOpen: try c.decode(Bool.self, forKey: .drawerOpen))
     case .ws: self = .ws(try c.decode(SocketState.self, forKey: .state))
-    case .voice: self = .voice(action: try c.decode(String.self, forKey: .action))
     }
   }
   public func encode(to encoder: Encoder) throws {
@@ -149,6 +158,19 @@ public enum BridgeEvent: Codable, Equatable {
     let kind: Kind
     switch self {
     case .ready: kind = .ready
+    case .painted: kind = .painted
+    case let .voiceStart(id, x, y, width):
+      kind = .voiceStart
+      try c.encode(id, forKey: .id)
+      try c.encode(x, forKey: .x)
+      try c.encode(y, forKey: .y)
+      try c.encode(width, forKey: .width)
+    case let .voiceStop(id):
+      kind = .voiceStop
+      try c.encode(id, forKey: .id)
+    case let .voiceCancel(id):
+      kind = .voiceCancel
+      try c.encode(id, forKey: .id)
     case .authExpired: kind = .authExpired
     case let .route(path, title):
       kind = .route
@@ -164,9 +186,6 @@ public enum BridgeEvent: Codable, Equatable {
     case let .ws(state):
       kind = .ws
       try c.encode(state, forKey: .state)
-    case let .voice(action):
-      kind = .voice
-      try c.encode(action, forKey: .action)
     }
     try c.encode(kind, forKey: .type)
   }

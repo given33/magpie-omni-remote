@@ -1,3 +1,4 @@
+import { magpieConfig, magpiePayload } from "./magpie.mjs";
 import { Relay } from "./sync/handoff.mjs";
 import { injectShell } from "./mobile-shell.mjs";
 import https from "node:https";
@@ -82,6 +83,8 @@ async function body(req) {
 export class LinkServer {
   constructor(ctx, initial = {}) {
     this.ctx = ctx;
+    this.magpie = magpieConfig(initial.magpie);
+    this.magpieLimit = new Limit(90, 60000);
     this.dir = ctx.stateDir;
     this.cfg = config({
       ...initial,
@@ -314,6 +317,11 @@ export class LinkServer {
       });
     }
     const d = this.devices.auth(req.headers, path === "/mobile/v1/web-session");
+    if (path === "/mobile/v1/magpie" && m === "GET") {
+      this.magpieLimit.take(d.id);
+      if (!this.cfg.actions) throw new HttpError(403, "Read-only device");
+      return send(res, 200, await magpiePayload(this.magpie, this.host().role));
+    }
     if (path === "/mobile/v1/web-session" && m === "POST") {
       res.setHeader(
         "set-cookie",
