@@ -123,10 +123,69 @@
     el?.click();
     return !!el;
   }
+  function isExpandOrToggleControl(target, row) {
+    if (!target || !row) return false;
+    if (row.hasAttribute?.("aria-expanded")) return true;
+    const toggle = target.closest?.(
+      '[aria-expanded], [data-collapsible-trigger], [data-sidebar-toggle], [data-sidebar-group-toggle], [data-settled-more], [data-sidebar-action]',
+    );
+    if (toggle) return true;
+    const btn = target.closest?.('button, [role="button"]');
+    const label = (btn?.getAttribute?.("aria-label") || btn?.textContent || "").trim().toLowerCase();
+    if (
+      /^(展开|收起|折叠|更多|显示更多|expand|collapse|show more|show less|toggle)/.test(label) ||
+      /(展开|收起|折叠|expand|collapse)/.test(btn?.getAttribute?.("aria-label") || "")
+    ) {
+      return true;
+    }
+    return false;
+  }
+  function pruneTerminalDraftRows() {
+    if (typeof document.querySelectorAll !== "function") return;
+    const drawer = openDrawer() ?? document.querySelector('[data-sidebar="sidebar"][data-mobile="true"]');
+    if (!drawer || typeof drawer.querySelectorAll !== "function") return;
+    const rows = drawer.querySelectorAll("[data-sidebar-row]");
+    for (const row of rows) {
+      const text = (row.textContent || "").trim().toLowerCase();
+      const isTerminalOnly = text === "terminal" || text === "终端" || /^terminal\s*(draft|草稿)?$/i.test(text);
+      if (isTerminalOnly) {
+        const container = row.closest?.("li, [data-sidebar-draft-item]") ?? row;
+        container.setAttribute?.("data-t3m-hidden-terminal-row", "true");
+      }
+    }
+  }
+  function mountVoiceButton() {
+    if (typeof document.createElement !== "function" || typeof document.querySelectorAll !== "function") return;
+    if (!root.hasAttribute?.("data-t3m-native-nav")) return;
+    const containers = document.querySelectorAll('[data-chat-composer-actions="right"]');
+    for (const container of containers) {
+      if (container.querySelector("#t3m-voice-button")) continue;
+      const btn = document.createElement("button");
+      btn.id = "t3m-voice-button";
+      btn.type = "button";
+      btn.setAttribute("aria-label", "语音输入");
+      btn.setAttribute("aria-pressed", "false");
+      btn.innerHTML =
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>';
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        post("voice", { action: "toggle" });
+      });
+      const sendBtn = container.querySelector('[data-chat-composer-transition-actions="true"]') ?? container.lastElementChild;
+      if (sendBtn && sendBtn.parentElement === container) {
+        container.insertBefore(btn, sendBtn);
+      } else {
+        container.appendChild(btn);
+      }
+    }
+  }
   function watchDrawer() {
     let reported;
     function report() {
       const drawerOpen = !!openDrawer();
+      pruneTerminalDraftRows();
+      mountVoiceButton();
       if (drawerOpen === reported) return;
       reported = drawerOpen;
       post("ui", { drawerOpen });
@@ -173,8 +232,14 @@
       const row = e.target.closest?.("[data-sidebar-row]");
       const drawer = row?.closest(drawerSelector);
       if (!drawer || e.target.closest('button, [role="button"], a') !== row) return;
-      // Let the host navigate first. A selected row can also be the current route.
-      requestAnimationFrame(() => { if (openDrawer() === drawer) toggleSidebar(); });
+      // Keep the drawer open when expanding/collapsing project groups or loading older threads.
+      if (isExpandOrToggleControl(e.target, row)) return;
+      const beforePath = location.pathname;
+      requestAnimationFrame(() => {
+        if (openDrawer() === drawer && (location.pathname !== beforePath || row.matches?.('a[href]'))) {
+          toggleSidebar();
+        }
+      });
     }, true);
   }
   window.__T3_MOBILE_BRIDGE__ = Object.freeze({
@@ -203,6 +268,12 @@
       return true;
     },
     voiceEvent(payload) {
+      if (typeof document.querySelectorAll === "function") {
+        const active = payload?.state === "recording";
+        for (const btn of document.querySelectorAll("#t3m-voice-button")) {
+          btn.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+      }
       window.dispatchEvent(
         new CustomEvent("t3mobile:voice", { detail: payload }),
       );

@@ -11,6 +11,12 @@ https://magpie.example.invalid:9443 {
             trust_pool file /etc/omni/tls/device-ca.crt
         }
     }
+    handle_path /omni-magpie/* {
+        reverse_proxy 127.0.0.1:3426
+    }
+    handle_path /local-magpie/* {
+        reverse_proxy 127.0.0.1:3427
+    }
     @web path / /api/* /assets/*
     handle @web {
         reverse_proxy 127.0.0.1:3426

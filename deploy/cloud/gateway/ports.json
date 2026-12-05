@@ -11,6 +11,7 @@
     "taskPush": 18081,
     "magpieInference": 3425,
     "loopStatusPort": 18401,
-    "loopTLS": 18443
+    "loopTLS": 18443,
+    "magpieLocalWeb": 3427
   }
 }
