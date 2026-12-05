@@ -9,6 +9,7 @@ final class AppModel {
         case idle, loading, loaded, error
     }
 
+    var showingServerSwitcher = false
     var activeID: UUID?
     var activeName: String = ""
     var activeURL: URL?
@@ -24,7 +25,16 @@ final class AppModel {
     private let lastActiveIDKey = "magpie_last_active_connection_id"
     private let lastFXRateKey = "magpie_last_valid_fx_rate"
 
-    init(defaults: UserDefaults = .standard) {
+    typealias ConnectionLoader = @MainActor (UUID, URL, String?) async throws -> (MagpieAPIClient, StateDTO)
+    private let loadConnection: ConnectionLoader
+
+    init(defaults: UserDefaults = .standard, loadConnection: ConnectionLoader? = nil) {
+        self.loadConnection = loadConnection ?? { id, url, fingerprint in
+            let candidate = try MagpieAPIClient.configured(id: id, url: url, fingerprint: fingerprint)
+            try await candidate.signIn()
+            let snapshot = try await candidate.send(.get("/api/state"), as: StateDTO.self)
+            return (candidate, snapshot)
+        }
         self.defaults = defaults
         let saved = defaults.double(forKey: lastFXRateKey)
         if saved > 0, saved.isFinite {
@@ -83,21 +93,20 @@ final class AppModel {
         errorMessage = nil
         do {
             guard let url = URL(string: urlString) else { throw APIError.invalidURL }
-            let candidate = try MagpieAPIClient.configured(id: id, url: url, fingerprint: fingerprint)
-            try await candidate.signIn()
-            let snapshot = try await candidate.send(.get("/api/state"), as: StateDTO.self)
+            let (candidate, snapshot) = try await loadConnection(id, url, fingerprint)
             guard activationToken == token else { return false }
             if Task.isCancelled {
                 if client == nil { phase = .idle }
                 return false
             }
+            // Commit the new connection on the main actor without a suspension point.
             manuallySelectedID = manual ? id : nil
-            activeID = id
             activeName = name
             activeURL = url
             client = candidate
             apply(snapshot)
             lastActiveID = id
+            activeID = id
             await hydrateFXFromSettingsIfNeeded(client: candidate)
             guard activationToken == token else { return false }
             MagpieHaptics.success()

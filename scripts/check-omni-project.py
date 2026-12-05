@@ -246,3 +246,18 @@ assert re.search(r'\.place\(at:\s*CGPoint\(x:\s*bounds\.maxX,\s*y:\s*bounds\.min
 for name, source in app_sources.items():
     assert not re.search(r'\b(?:PlaceholderView|MagpieGlassSurface|magpieGlass)\b', source), (name, 'retired design API')
 print('M5G: trailing bubble anchor and retired design APIs verified')
+# R95: navigation roots must respect the single parent stack in More.
+agents_root = (root/'MagpieOmni/Features/Agents/AgentsView.swift').read_text('utf-8')
+assert re.search(r'if embedded\s*\{\s*pageContent\s*\}\s*else\s*\{\s*NavigationStack\(path: \$navPath\)', agents_root), 'Agents embedded navigation guard'
+assert 'ServerSwitcherSheet()' not in agents_root and 'showingServers' not in agents_root
+assert 'app.showingServerSwitcher = true' in agents_root
+for relative in ('Providers/ProvidersView.swift', 'Library/LibraryView.swift', 'Loop/Views/LoopCenterView.swift',
+                 'Routing/RoutingView.swift', 'Groups/GroupsView.swift', 'Gateway/GatewayView.swift',
+                 'Usage/UsageView.swift', 'Masking/MaskingView.swift', 'Plugins/PluginsView.swift',
+                 'Settings/SettingsView.swift', 'About/AboutView.swift', 'T3Code/Views/T3RootView.swift'):
+    assert 'MagpieNavigationContainer {' in (root/'MagpieOmni/Features'/relative).read_text('utf-8'), relative
+assert 'NavigationStack {' not in (root/'MagpieOmni/Features/Providers/ProvidersView.swift').read_text('utf-8')
+assert '.sheet(isPresented: $app.showingServerSwitcher) { ServerSwitcherSheet() }' in shell
+assert '.id(app.activeID)' not in shell and 'magpieZoomDestination' not in more_page
+assert '.onChange(of: app.activeID)' in more_page
+print('R95: embedded page roots and stable server switcher host verified')

@@ -12,6 +12,8 @@ struct RoutingView: View {
     @State private var expandedSessionIDs: Set<String> = []
     @State private var expandedKeyIDs: Set<String> = []
     @State private var showingGroupsSheet = false
+    @State private var showingQuickSetup = false
+    @State private var providers = ProvidersViewModel()
 
     // MARK: - 过滤后路由列表
     private var filteredRoutes: [GatewayRouteDTO] {
@@ -76,6 +78,11 @@ struct RoutingView: View {
             .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: String(localized: "搜索模型、提供方、Agent 或会话…"))
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showingQuickSetup = true } label: {
+                        Label(String(localized: "一键接入模型"), systemImage: "bolt.badge.plus")
+                    }
+                }
                 // 1. 账号脱敏遮蔽开关 (Web 1:1 Hide accounts)
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -129,12 +136,16 @@ struct RoutingView: View {
             .onDisappear {
                 viewModel.stopPolling()
             }
+            .sheet(isPresented: $showingQuickSetup) {
+                AddProviderView().environment(providers)
+            }
             .sheet(item: $selectedRoute) { route in
                 RoutingRouteDetailSheet(route: route, isMasked: maskAccounts, currency: app.currency)
             }
             .sheet(isPresented: $showingGroupsSheet) {
                 NavigationStack {
                     GroupsView()
+                        .environment(\.magpieEmbeddedNavigation, true)
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 Button(String(localized: "完成")) {

@@ -5,7 +5,7 @@ import Foundation
 /// 与系统自动 More 列表不同，这里用品牌化卡片直接呈现每个页面与其状态。
 struct MoreView: View {
     @Environment(AppModel.self) private var app
-    @Namespace private var zoomNamespace
+    @State private var path = NavigationPath()
 
     private var visiblePages: [MorePage] { MorePage.allCases.filter { $0 != .masking && $0 != .about } }
 
@@ -14,7 +14,7 @@ struct MoreView: View {
     private var clientsCount: Int { app.state?.clients?.count ?? 0 }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 18) {
                     serverCard
@@ -40,9 +40,14 @@ struct MoreView: View {
             .navigationDestination(for: MorePage.self) { page in
                 page.destination
                     .environment(\.magpieEmbeddedNavigation, true)
-                    .magpieZoomDestination(id: page, in: zoomNamespace)
             }
             .refreshable { await app.refresh() }
+            .onChange(of: app.activeID) { _, _ in
+                // Reset old-server routes at the stable navigation root.
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { path = NavigationPath() }
+            }
         }
     }
 
@@ -87,6 +92,9 @@ struct MoreView: View {
                 Spacer(minLength: 4)
 
                 Menu {
+                    Button { app.showingServerSwitcher = true } label: {
+                        Label(String(localized: "切换服务器"), systemImage: "server.rack")
+                    }
                     Button {
                         Task { await app.refresh() }
                     } label: {
@@ -145,7 +153,6 @@ struct MoreView: View {
                 NavigationLink(value: page) {
                     bubble(page)
                 }
-                .magpieZoomSource(id: page, in: zoomNamespace)
                 .buttonStyle(MagpiePressableStyle())
             }
         }

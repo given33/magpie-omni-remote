@@ -53,7 +53,10 @@ struct OmniShell: View {
     private struct MonitorKey: Equatable { let nodes: [FleetNode]; let revisions: [UUID?]; let foreground: Bool }
 
     var body: some View {
+        @Bindable var app = app
         RootView()
+        // The sheet host survives MagpiePageGate and activeID replacement.
+        .sheet(isPresented: $app.showingServerSwitcher) { ServerSwitcherSheet() }
         .sheet(item: $panel, onDismiss: { flushPairing() }) { item in
             switch item {
             case .loop(let link):

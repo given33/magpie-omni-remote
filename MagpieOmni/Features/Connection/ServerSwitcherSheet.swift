@@ -81,11 +81,13 @@ struct ServerSwitcherSheet: View {
                     }
                 }
             }
+            .disabled(switchingID != nil)
             .navigationTitle(String(localized: "多服务器管理"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(String(localized: "完成")) { dismiss() }
+                        .disabled(switchingID != nil)
                 }
             }
             .sheet(isPresented: $showingAdd) {
@@ -108,6 +110,7 @@ struct ServerSwitcherSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(switchingID != nil)
     }
 
     private func serverRow(_ connection: Connection, active: Bool) -> some View {
@@ -165,11 +168,14 @@ struct ServerSwitcherSheet: View {
         MagpieHaptics.selection()
         switchingID = connection.id
         errorMessage = nil
+        // Copy SwiftData fields before crossing the async boundary.
+        let id = connection.id
+        let name = connection.name
+        let urlString = connection.urlString
+        let fingerprint = connection.pinnedFingerprint
         Task {
             let switched = await app.activate(
-                id: connection.id,
-                name: connection.name,
-                urlString: connection.urlString, fingerprint: connection.pinnedFingerprint
+                id: id, name: name, urlString: urlString, fingerprint: fingerprint
             )
             switchingID = nil
             if switched {

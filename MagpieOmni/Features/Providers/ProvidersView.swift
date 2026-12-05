@@ -33,7 +33,7 @@ struct ProvidersView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        MagpieNavigationContainer {
             ScrollView {
                 VStack(spacing: 16) {
                     summaryBar
@@ -260,6 +260,9 @@ struct ProvidersView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
+                        Button { showingAddSheet = true } label: {
+                            Label(String(localized: "一键快速接入"), systemImage: "bolt.fill")
+                        }
                         Button {
                             showingOrderSheet = true
                         } label: {

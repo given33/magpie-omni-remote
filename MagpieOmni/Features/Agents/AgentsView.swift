@@ -6,6 +6,7 @@ import SwiftData
 /// 支持 Profiles 预设切换与创建、Wired 接入控制、一键修复配置漂移（Reapply）。
 struct AgentsView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.magpieEmbeddedNavigation) private var embedded
     @Namespace private var zoomNamespace
     @State private var viewModel = AgentsViewModel()
     @State private var isRescanning = false
@@ -15,7 +16,6 @@ struct AgentsView: View {
     @State private var renamingProfile: String?
     @State private var renameProfileText = ""
     @State private var showingAgentOrder = false
-    @State private var showingServers = false
     @State private var navPath = NavigationPath()
     @State private var didPushInitialAgent = false
 
@@ -23,194 +23,197 @@ struct AgentsView: View {
     private var profiles: [ProfileDTO] { app.state?.profiles ?? [] }
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            ScrollView {
-                VStack(spacing: 16) {
-                    if let error = actionError {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                            Text(error)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(MagpieTheme.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .magpieCard()
+        if embedded {
+            pageContent
+        } else {
+            NavigationStack(path: $navPath) { pageContent }
+        }
+    }
+
+    private var pageContent: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                if let error = actionError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text(error)
                     }
+                    .font(.caption)
+                    .foregroundStyle(MagpieTheme.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .magpieCard()
+                }
 
-                    // MARK: - Profiles 快照方案横滑栏（对齐原版）
-                    profilesSection
+                // MARK: - Profiles 快照方案横滑栏（对齐原版）
+                profilesSection
 
-                    // MARK: - Agent 列表卡片
-                    if agents.isEmpty {
-                        emptyState
-                    } else {
-                        MagpieGlassGroup(spacing: 12) {
-                            LazyVStack(spacing: 12) {
-                                ForEach(agents) { agent in
-                                    NavigationLink(value: AgentRoute(id: agent.id)) {
-                                        AgentCard(
-                                            agent: agent,
-                                            onReapply: {
-                                                agentAction(agent.id, action: "reapply")
-                                            },
-                                            onToggleWired: { turnOn in
-                                                agentAction(agent.id, action: turnOn ? "connect" : "disconnect")
-                                            },
-                                            onOpen: {
-                                                openAgent(agent)
-                                            },
-                                            onCopyCommand: {
-                                                copyCommand(agent)
-                                            },
-                                            onRestart: {
-                                                restartAgent(agent)
-                                            },
-                                            onDisconnectOffline: {
-                                                disconnectOffline(agent)
-                                            }
-                                        )
-                                    }
-                                    .magpieZoomSource(id: agent.id, in: zoomNamespace)
-                                    .buttonStyle(.plain)
-                                    .transition(.magpieContent)
+                // MARK: - Agent 列表卡片
+                if agents.isEmpty {
+                    emptyState
+                } else {
+                    MagpieGlassGroup(spacing: 12) {
+                        LazyVStack(spacing: 12) {
+                            ForEach(agents) { agent in
+                                NavigationLink(value: AgentRoute(id: agent.id)) {
+                                    AgentCard(
+                                        agent: agent,
+                                        onReapply: {
+                                            agentAction(agent.id, action: "reapply")
+                                        },
+                                        onToggleWired: { turnOn in
+                                            agentAction(agent.id, action: turnOn ? "connect" : "disconnect")
+                                        },
+                                        onOpen: {
+                                            openAgent(agent)
+                                        },
+                                        onCopyCommand: {
+                                            copyCommand(agent)
+                                        },
+                                        onRestart: {
+                                            restartAgent(agent)
+                                        },
+                                        onDisconnectOffline: {
+                                            disconnectOffline(agent)
+                                        }
+                                    )
                                 }
+                                .magpieZoomSource(id: agent.id, in: zoomNamespace)
+                                .buttonStyle(.plain)
+                                .transition(.magpieContent)
                             }
                         }
-                        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: agents.map(\.id))
                     }
+                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: agents.map(\.id))
+                }
 
-                    if !viewModel.quotas.isEmpty {
-                        quotaPanel
-                    }
-                    if !viewModel.groups.isEmpty {
-                        routingPanel
-                    }
-                    if !viewModel.usageAgents.isEmpty {
-                        usagePanel
-                    }
+                if !viewModel.quotas.isEmpty {
+                    quotaPanel
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .padding(.bottom, 28)
-                .magpieReadableContent()
-            }
-            .magpiePageBackground()
-            .navigationTitle(String(localized: "Agents"))
-            .navigationBarTitleDisplayMode(.large)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-            .navigationDestination(for: AgentRoute.self) { route in
-                AgentDetailView(agentID: route.id)
-                    .magpieZoomDestination(id: route.id, in: zoomNamespace)
-            }
-            .navigationDestination(for: AgentModelsRoute.self) { route in
-                AgentModelsView(agentID: route.agentID)
-            }
-            .navigationDestination(for: PickerRoute.self) { route in
-                ModelPickerView(agentID: route.agentID, fieldKey: route.fieldKey)
-            }
-            .refreshable {
-                await app.refresh()
-                if let client = app.client {
-                    await viewModel.loadPanels(client: client)
+                if !viewModel.groups.isEmpty {
+                    routingPanel
+                }
+                if !viewModel.usageAgents.isEmpty {
+                    usagePanel
                 }
             }
-            .task {
-                #if DEBUG || targetEnvironment(simulator)
-                if !didPushInitialAgent,
-                   let id = ProcessInfo.processInfo.environment["MAGPIE_DEV_AGENT_ID"],
-                   !id.isEmpty {
-                    didPushInitialAgent = true
-                    try? await Task.sleep(for: .milliseconds(450))
-                    var tx = Transaction()
-                    tx.disablesAnimations = true
-                    withTransaction(tx) {
-                        var path = NavigationPath()
-                        path.append(AgentRoute(id: id))
-                        if let pickerField = ProcessInfo.processInfo.environment["MAGPIE_DEV_PICKER_FIELD"],
-                           !pickerField.isEmpty {
-                            path.append(PickerRoute(agentID: id, fieldKey: pickerField))
-                        }
-                        navPath = path
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .padding(.bottom, 28)
+            .magpieReadableContent()
+        }
+        .magpiePageBackground()
+        .navigationTitle(String(localized: "Agents"))
+        .navigationBarTitleDisplayMode(.large)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .navigationDestination(for: AgentRoute.self) { route in
+            AgentDetailView(agentID: route.id)
+                .magpieZoomDestination(id: route.id, in: zoomNamespace)
+        }
+        .navigationDestination(for: AgentModelsRoute.self) { route in
+            AgentModelsView(agentID: route.agentID)
+        }
+        .navigationDestination(for: PickerRoute.self) { route in
+            ModelPickerView(agentID: route.agentID, fieldKey: route.fieldKey)
+        }
+        .refreshable {
+            await app.refresh()
+            if let client = app.client {
+                await viewModel.loadPanels(client: client)
+            }
+        }
+        .task {
+            #if DEBUG || targetEnvironment(simulator)
+            if !embedded, !didPushInitialAgent,
+               let id = ProcessInfo.processInfo.environment["MAGPIE_DEV_AGENT_ID"],
+               !id.isEmpty {
+                didPushInitialAgent = true
+                try? await Task.sleep(for: .milliseconds(450))
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    var path = NavigationPath()
+                    path.append(AgentRoute(id: id))
+                    if let pickerField = ProcessInfo.processInfo.environment["MAGPIE_DEV_PICKER_FIELD"],
+                       !pickerField.isEmpty {
+                        path.append(PickerRoute(agentID: id, fieldKey: pickerField))
                     }
-                }
-                #endif
-                if viewModel.quotas.isEmpty, let client = app.client {
-                    await viewModel.loadPanels(client: client)
+                    navPath = path
                 }
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+            #endif
+            if viewModel.quotas.isEmpty, let client = app.client {
+                await viewModel.loadPanels(client: client)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    app.showingServerSwitcher = true
+                } label: {
+                    MagpieLogoView(size: 22, showText: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "多服务器管理"))
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
                     Button {
-                        showingServers = true
+                        rescanAgents()
                     } label: {
-                        MagpieLogoView(size: 22, showText: false)
+                        Label(String(localized: "重新扫描 Agent"), systemImage: "arrow.triangle.2.circlepath")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(String(localized: "多服务器管理"))
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button {
-                            rescanAgents()
-                        } label: {
-                            Label(String(localized: "重新扫描 Agent"), systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .disabled(isRescanning)
-                        Button {
-                            showingAgentOrder = true
-                        } label: {
-                            Label(String(localized: "调整 Agent 顺序…"), systemImage: "arrow.up.arrow.down")
-                        }
+                    .disabled(isRescanning)
+                    Button {
+                        showingAgentOrder = true
                     } label: {
-                        if isRescanning {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.body.weight(.medium))
-                        }
+                        Label(String(localized: "调整 Agent 顺序…"), systemImage: "arrow.up.arrow.down")
                     }
-                    .accessibilityLabel(String(localized: "Agent 操作"))
-                }
-            }
-            .sheet(isPresented: $showSaveProfileSheet) {
-                saveProfileSheet
-            }
-            .alert(
-                String(localized: "重命名快照"),
-                isPresented: Binding(
-                    get: { renamingProfile != nil },
-                    set: { if !$0 { renamingProfile = nil } }
-                )
-            ) {
-                TextField(String(localized: "新的快照名称"), text: $renameProfileText)
-                Button(String(localized: "取消"), role: .cancel) { renamingProfile = nil }
-                Button(String(localized: "保存")) {
-                    if let from = renamingProfile {
-                        renameProfile(from: from, to: renameProfileText)
+                } label: {
+                    if isRescanning {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.body.weight(.medium))
                     }
-                    renamingProfile = nil
                 }
+                .accessibilityLabel(String(localized: "Agent 操作"))
             }
-            .sheet(isPresented: $showingAgentOrder) {
-                MagpieOrderSheet(
-                    title: String(localized: "Agent 顺序"),
-                    footerText: String(localized: "按住右侧手柄拖动调整顺序，决定 Agents 页与菜单栏面板的展示顺序。"),
-                    items: agents.map { agent in
-                        MagpieOrderItem(
-                            id: agent.id,
-                            title: agent.name,
-                            subtitle: agent.id,
-                            icon: agent.icon,
-                            iconName: agent.name
-                        )
-                    }
-                ) { order in
-                    await arrangeAgents(order)
+        }
+        .sheet(isPresented: $showSaveProfileSheet) {
+            saveProfileSheet
+        }
+        .alert(
+            String(localized: "重命名快照"),
+            isPresented: Binding(
+                get: { renamingProfile != nil },
+                set: { if !$0 { renamingProfile = nil } }
+            )
+        ) {
+            TextField(String(localized: "新的快照名称"), text: $renameProfileText)
+            Button(String(localized: "取消"), role: .cancel) { renamingProfile = nil }
+            Button(String(localized: "保存")) {
+                if let from = renamingProfile {
+                    renameProfile(from: from, to: renameProfileText)
                 }
+                renamingProfile = nil
             }
-            .sheet(isPresented: $showingServers) {
-                ServerSwitcherSheet()
+        }
+        .sheet(isPresented: $showingAgentOrder) {
+            MagpieOrderSheet(
+                title: String(localized: "Agent 顺序"),
+                footerText: String(localized: "按住右侧手柄拖动调整顺序，决定 Agents 页与菜单栏面板的展示顺序。"),
+                items: agents.map { agent in
+                    MagpieOrderItem(
+                        id: agent.id,
+                        title: agent.name,
+                        subtitle: agent.id,
+                        icon: agent.icon,
+                        iconName: agent.name
+                    )
+                }
+            ) { order in
+                await arrangeAgents(order)
             }
         }
     }
