@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 struct HandoffPolicy: Codable, Equatable {
-    var automatic = false
+    var automatic = true
     var preferLAN = true
 
     enum State: Equatable {

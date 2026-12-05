@@ -171,47 +171,7 @@ extension EnvironmentValues {
 
 /// 使用系统工具栏表面，44 点热区不会挤占大标题或内容安全区。
 struct FleetToolbarButton: View {
-    @Environment(\.openFleetPanel) private var openFleetPanel
-    @Environment(\.fleetTopology) private var topology
-
-    private var engines: [FleetNode] {
-        let domains: [OmniDomain] = [.magpie, .t3code]
-        return domains.compactMap { topology.active[$0] }
-    }
-
-    private var icon: String {
-        guard engines.count == 2 else { return "arrow.left.arrow.right.circle" }
-        if engines.allSatisfy({ $0.role == .desktop }) { return "desktopcomputer" }
-        if engines.allSatisfy({ $0.role == .cloud }) { return "cloud" }
-        return "arrow.left.arrow.right.circle"
-    }
-
-    private var health: Color {
-        if engines.contains(where: { $0.health == .offline }) { return MagpieTheme.red }
-        if engines.count == 2, engines.allSatisfy({ $0.health == .online }), LoopStore.shared.online {
-            return MagpieTheme.green
-        }
-        return MagpieTheme.amber
-    }
-
     var body: some View {
-        Button {
-            MagpieHaptics.selection()
-            openFleetPanel()
-        } label: {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .overlay(alignment: .bottomTrailing) {
-                    Circle().fill(health).frame(width: 7, height: 7)
-                        .offset(x: 4, y: 3)
-                }
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel(String(localized: "桌面与云端设备接力"))
-        .accessibilityValue(engines.count == 2 && engines.allSatisfy({ $0.health == .online })
-                            ? String(localized: "双引擎在线") : String(localized: "部分节点未就绪"))
-        .accessibilityHint(String(localized: "管理 Magpie、T3 Code 和 Loop 节点"))
-        .accessibilityIdentifier("fleet-toolbar-button")
+        EmptyView()
     }
 }
