@@ -60,6 +60,7 @@ struct T3Health: Sendable {
     private(set) var session: BrowserSession?
     private(set) var ready = false
     private(set) var drawerOpen = false
+    var voiceActionEvent: (id: UUID, action: String)?
     @ObservationIgnored weak var browser: OfficialWebView.Coordinator?
     @ObservationIgnored private var browserRetryAt: TimeInterval = 0
     @ObservationIgnored private var routeTitle = ""
@@ -95,7 +96,7 @@ struct T3Health: Sendable {
          loadGrants: () throws -> [String: PairedHost] = T3SecretStore.familyGrants,
          measure: @escaping @Sendable (PairedHost) async -> T3Health = T3Health.measure) {
         self.measure = measure
-        self.defaults = defaults; automatic = defaults.bool(forKey: "t3.automatic")
+        self.defaults = defaults; automatic = defaults.object(forKey: "t3.automatic") as? Bool ?? true
         do { pairs = try loadPairs(); grants = try loadGrants() }
         catch { problem = error.localizedDescription }
         anchorID = pairs.first { $0.host.id == defaults.string(forKey: "t3.anchor") }?.host.id ?? pairs.first?.host.id
@@ -337,6 +338,7 @@ struct T3Health: Sendable {
         case let .ws(state):
             if state == .disconnected { browser?.reconnect() }
         case .authExpired: webFailed(id)
+        case let .voice(action): voiceActionEvent = (UUID(), action)
         }
     }
     func observeShell() async {
