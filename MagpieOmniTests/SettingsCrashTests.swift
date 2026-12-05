@@ -67,6 +67,8 @@ final class SettingsCrashTests: XCTestCase {
                 .environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
                 .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync())
                 .background(
                     StackPointerProbe { sp in
                         if innerSP == nil { innerSP = sp }
@@ -84,6 +86,8 @@ final class SettingsCrashTests: XCTestCase {
                     .environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
                 .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync())
                     .environment(\.magpieEmbeddedNavigation, true)
             }
         )
@@ -102,13 +106,19 @@ final class SettingsCrashTests: XCTestCase {
         for sheetView in [
             AnyView(ProxiesSheet(viewModel: vm).environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore())),
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync())),
             AnyView(SettingsAlertChannelsSheet(viewModel: vm).environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore())),
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync())),
             AnyView(SettingsAgentTuningSheet(viewModel: vm).environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore())),
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync())),
             AnyView(BackupExportSheet { _, _, _, _ in nil })
         ] {
             let sheetHost = UIHostingController(rootView: sheetView)
@@ -144,7 +154,9 @@ final class SettingsCrashTests: XCTestCase {
         for route in [AnyView(embedded), AnyView(pinned.destination)] {
             let host = UIHostingController(rootView: route.environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()).modelContainer(container))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()).modelContainer(container))
             window.rootViewController = host
             host.view.frame = window.bounds
             host.view.layoutIfNeeded()
@@ -392,35 +404,55 @@ final class SettingsCrashTests: XCTestCase {
         var renderTargets: [(String, AnyView)] = AppPage.allCases.map { page in
             ("AppPage.\(page.rawValue)", AnyView(page.destination.environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()).modelContainer(container)))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()).modelContainer(container)))
         }
         renderTargets.append(("ProviderDetailView", AnyView(NavigationStack { ProviderDetailView(providerID: "claude").environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()) })))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()) })))
         renderTargets.append(("AddProviderView", AnyView(AddProviderView().environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()).environment(ProvidersViewModel()))))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()).environment(ProvidersViewModel()))))
         renderTargets.append(("AgentModelsView", AnyView(NavigationStack { AgentModelsView(agentID: "claude").environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()) })))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()) })))
         renderTargets.append(("AgentDetailView", AnyView(NavigationStack { AgentDetailView(agentID: "claude").environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()) })))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()) })))
         renderTargets.append(("LibraryEnvSection", AnyView(ScrollView { LibraryEnvSection(viewModel: libVM, searchText: "").environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()) })))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()) })))
         renderTargets.append(("LibraryRulesSection", AnyView(ScrollView { LibraryRulesSection(viewModel: libVM, searchText: "").environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()) })))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()) })))
         renderTargets.append(("LibraryCommandsSection", AnyView(ScrollView { LibraryCommandsSection(viewModel: libVM, searchText: "").environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()) })))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()) })))
         renderTargets.append(("LibrarySubagentsSection", AnyView(ScrollView { LibrarySubagentsSection(viewModel: libVM, searchText: "").environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()) })))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()) })))
         renderTargets.append(("LibraryHooksSection", AnyView(ScrollView { LibraryHooksSection(viewModel: libVM, searchText: "").environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
-                .environment(UnifiedFleetStore()) })))
+                .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync()) })))
         renderTargets.append((
             "LibraryEnvEditorSheet",
             AnyView(

@@ -3,13 +3,35 @@ import QuickLook
 import SwiftUI
 import T3MobileCore
 import WebKit
+import UIKit.UIGestureRecognizerSubclass
 
 @MainActor struct OfficialWebView: UIViewRepresentable {
   @Bindable var model: T3DomainStore
   let session: BrowserSession
-  func makeCoordinator() -> Coordinator { Coordinator(model, session) }
+  @MainActor final class Container {
+    let view: WKWebView
+    let coordinator: Coordinator
+    init(_ view: WKWebView, _ coordinator: Coordinator) {
+      self.view = view; self.coordinator = coordinator
+    }
+  }
+  static func background(_ model: T3DomainStore) -> UIColor {
+    guard let hex = model.themeBackground, hex.count == 7, hex.first == "#",
+      let value = UInt32(hex.dropFirst(), radix: 16) else { return .systemBackground }
+    return UIColor(red: CGFloat((value >> 16) & 255) / 255,
+                   green: CGFloat((value >> 8) & 255) / 255,
+                   blue: CGFloat(value & 255) / 255, alpha: 1)
+  }
+  func makeCoordinator() -> Coordinator {
+    if let c = model.webContainer?.coordinator, c.s.binding == session.binding { return c }
+    return Coordinator(model, session)
+  }
   func makeUIView(context: Context) -> WKWebView {
     let c = context.coordinator
+    if let container = model.webContainer, container.coordinator === c {
+      c.update(session)
+      return container.view
+    }
     let config = WKWebViewConfiguration()
     config.websiteDataStore = WKWebsiteDataStore(forIdentifier: session.storeID)
     config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -22,9 +44,15 @@ import WebKit
       (() => {
         const v = \(json);
         if (location.origin !== v.origin) return;
+        globalThis.__T3_NATIVE_VOICE__ = 1;
         const root = document.documentElement;
         const mark = () => document.documentElement?.setAttribute('data-t3m-native-nav', '');
-        if (root) mark(); else document.addEventListener('DOMContentLoaded', mark, {once:true});
+        if (root) mark(); else {
+          const observer = new MutationObserver(() => {
+            if (document.documentElement) { mark(); observer.disconnect(); }
+          });
+          observer.observe(document, {childList:true});
+        }
         const key = 't3m-restored-this-session', session = '\(session.id.uuidString)';
         if (location.pathname === '/' && v.route !== '/' && sessionStorage.getItem(key) !== session) {
           sessionStorage.setItem(key, session);
@@ -45,15 +73,20 @@ import WebKit
     view.scrollView.keyboardDismissMode = .interactive
     view.allowsBackForwardNavigationGestures = false
     view.allowsLinkPreview = false
-    view.underPageBackgroundColor = UIColor.systemBackground
+    view.underPageBackgroundColor = Self.background(model)
+    view.backgroundColor = Self.background(model)
+    model.webContainer = Container(view, c)
     c.attach(view)
     return view
   }
   func updateUIView(_ view: WKWebView, context: Context) {
-    view.underPageBackgroundColor = UIColor.systemBackground
+    context.coordinator.update(session)
+    view.underPageBackgroundColor = Self.background(model)
+    view.backgroundColor = Self.background(model)
   }
   static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-    coordinator.detach(view)
+    coordinator.cancelVoice()
+    if coordinator.model?.webContainer?.view !== view { coordinator.detach(view) }
   }
 
   @MainActor
@@ -61,17 +94,79 @@ import WebKit
     WKScriptMessageHandler, QLPreviewControllerDataSource, QLPreviewControllerDelegate
   {
     weak var model: T3DomainStore?, view: WKWebView?
-    let s: BrowserSession, policy: T3PinPolicy
+    private(set) var s: BrowserSession
+    let policy: T3PinPolicy
+    private let voice = LocalDictation()
+    private var voiceID: String?
+    private var voiceTouch: (point: CGPoint, time: TimeInterval)?
+    private var lastKeyboardOverlap: CGFloat = 0
+    private var voiceRoute: String?
+    private var paintFallback: Task<Void, Never>?
+    func update(_ next: BrowserSession) {
+      guard next.binding == s.binding else { return }
+      if next.id != s.id { cancelVoice(); s = next }
+    }
+    func recordVoiceTouch(_ point: CGPoint) {
+      voiceTouch = (point, ProcessInfo.processInfo.systemUptime)
+    }
+    @objc func cancelVoice() {
+      voiceID = nil; voiceTouch = nil; voice.cancel()
+    }
+    private func handleVoice(_ event: BridgeEvent) {
+      let type: String, payload: [String: Any]
+      switch event {
+      case let .voiceStart(id, x, y, width):
+        type = "voice-start"; payload = ["id": id, "x": x, "y": y, "width": width]
+      case let .voiceStop(id): type = "voice-stop"; payload = ["id": id]
+      case let .voiceCancel(id): type = "voice-cancel"; payload = ["id": id]
+      default: return
+      }
+      guard let id = payload["id"] as? String, id.hasPrefix("t3m-"), id.count < 64 else { return }
+      if type == "voice-cancel", voiceID == id { cancelVoice(); return }
+      if type == "voice-stop", voiceID == id {
+        if !voice.requesting { voice.stop() }
+        return
+      }
+      guard type == "voice-start", voiceID == nil, model?.painted == true, s.actions,
+        UIApplication.shared.applicationState == .active, let web = view,
+        let touch = voiceTouch, ProcessInfo.processInfo.systemUptime - touch.time < 1.2,
+        let x = payload["x"] as? Double, let y = payload["y"] as? Double,
+        let width = payload["width"] as? Double, width > 0, width.isFinite else { return }
+      let scale = web.bounds.width / CGFloat(width)
+      guard hypot(touch.point.x - CGFloat(x) * scale, touch.point.y - CGFloat(y) * scale) < 44 else { return }
+      voiceTouch = nil; voiceID = id; voice.text = ""
+      voice.event = { [weak self] status, message, level in
+        guard let self, self.voiceID == id else { return }
+        var result: [String: Any] = ["id": id, "status": status]
+        if let message { result[status == "final" ? "text" : "message"] = message }
+        if let level { result["level"] = level }
+        self.voiceEvent(result)
+        if status == "final" || status == "error" || status == "permission-ready" { self.voiceID = nil }
+      }
+      Task { [weak self] in
+        guard let self, self.voiceID == id else { return }
+        await self.voice.start(locale: UserDefaults.standard.string(forKey: "dsh.voice.locale") ?? "",
+                               freshGestureAfterPermissions: true)
+      }
+    }
     private var downloads: [ObjectIdentifier: URL] = [:], previewURL: URL?, boot: Task<Void, Never>?
     init(_ model: T3DomainStore, _ s: BrowserSession) {
       self.model = model
       self.s = s
       policy = T3PinPolicy(endpoint: s.endpoint, fingerprint: s.fingerprint)
     }
-    private var current: Bool { model?.session?.id == s.id }
+    private var current: Bool { model?.session?.binding == s.binding && s.expiresAt > Date() }
     func attach(_ v: WKWebView) {
       view = v
       model?.browser = self
+      let touch = VoiceTouchObserver(target: nil, action: nil)
+      touch.cancelsTouchesInView = false
+      touch.delaysTouchesBegan = false
+      touch.delaysTouchesEnded = false
+      touch.began = { [weak self] point in self?.recordVoiceTouch(point) }
+      v.addGestureRecognizer(touch)
+      NotificationCenter.default.addObserver(self, selector: #selector(cancelVoice),
+        name: UIApplication.didEnterBackgroundNotification, object: nil)
       for name in [
         UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification,
       ] {
@@ -106,13 +201,13 @@ import WebKit
           let entry = savedRoute.hasPrefix("/relay-inbox/") ? savedRoute : "/"
           v.load(
             URLRequest(
-              url: s.origin.appendingPathComponent(entry), cachePolicy: .reloadIgnoringLocalCacheData)
+              url: s.origin.appendingPathComponent(entry), cachePolicy: .useProtocolCachePolicy)
           )
         } catch { if current { model?.webFailed(s.id) } }
       }
     }
     func detach(_ v: WKWebView) {
-      boot?.cancel()
+      boot?.cancel(); paintFallback?.cancel(); cancelVoice()
       NotificationCenter.default.removeObserver(self)
       v.stopLoading()
       v.uiDelegate = nil
@@ -150,6 +245,21 @@ import WebKit
         let data = try? JSONSerialization.data(withJSONObject: m.body), data.count <= 32768,
         let event = try? JSONDecoder().decode(BridgeEvent.self, from: data)
       else { return }
+      switch event {
+      case .ready:
+        dispatchKeyboard(overlap: lastKeyboardOverlap, durationSeconds: 0, force: true)
+        paintFallback?.cancel()
+        paintFallback = Task { [weak self] in
+          do { try await Task.sleep(for: .seconds(5)) } catch { return }
+          guard let self, self.current else { return }
+          self.model?.bridge(.painted, in: self.s.id)
+        }
+      case .painted: paintFallback?.cancel()
+      case let .route(path, _):
+        if voiceRoute != path { cancelVoice(); voiceRoute = path }
+      case .voiceStart, .voiceStop, .voiceCancel: handleVoice(event)
+      default: break
+      }
       model?.bridge(event, in: s.id)
     }
     func webView(
@@ -164,8 +274,9 @@ import WebKit
       completionHandler(disposition, credential)
     }
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-      if scrollView.zoomScale <= 1.01, scrollView.contentOffset != .zero {
-        scrollView.setContentOffset(.zero, animated: false)
+      if scrollView.zoomScale <= 1.01,
+        abs(scrollView.contentOffset.x) > 0.5 || abs(scrollView.contentOffset.y) > 0.5 {
+        scrollView.contentOffset = .zero
       }
     }
     private func userLink(_ action: WKNavigationAction, in view: WKWebView) -> URL? {
@@ -266,6 +377,10 @@ import WebKit
         attachment || Wire.route(path.isEmpty ? "/" : path) == nil || !response.canShowMIMEType
           || http.mimeType != "text/html" ? .download : .allow)
     }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+      cancelVoice(); paintFallback?.cancel()
+      if current { model?.browserNavigating() }
+    }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
       guard trusted(webView) else {
         webView.stopLoading()
@@ -313,20 +428,29 @@ import WebKit
       call("return window.__T3_MOBILE_BRIDGE__?.voiceEvent(event)", args: ["event": event])
     }
     @objc private func keyboard(_ note: Notification) {
-      guard let view, let screen = view.window?.screen, let info = note.userInfo
-      else { return }
-      let rect = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .null
-      let local = view.convert(rect, from: screen.coordinateSpace)
-      let intersection = view.bounds.intersection(local)
-      let overlap =
-        note.name == UIResponder.keyboardWillHideNotification || intersection.isNull
-          || local.maxY < view.bounds.maxY ? 0 : intersection.height
-      call(
-        "window.__T3_MOBILE_BRIDGE__?.setKeyboard(px, ms)",
-        args: [
-          "px": overlap,
-          "ms": (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25) * 1000,
-        ])
+      let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+      if note.name == UIResponder.keyboardWillHideNotification {
+        dispatchKeyboard(overlap: 0, durationSeconds: duration)
+      } else if let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+        dispatchKeyboard(overlap: keyboardOverlap(for: frame), durationSeconds: duration)
+      }
+    }
+    private func keyboardOverlap(for screenEndFrame: CGRect) -> CGFloat {
+      guard let web = view, let window = web.window else { return 0 }
+      let windowFrame = window.convert(screenEndFrame, from: nil)
+      let localEnd = web.convert(windowFrame, from: window)
+      let raw = web.bounds.maxY - localEnd.minY
+      guard raw > 1, web.bounds.height > 0 else { return 0 }
+      return min(raw, web.bounds.height * 0.78)
+    }
+    private func dispatchKeyboard(overlap: CGFloat, durationSeconds: Double, force: Bool = false) {
+      let clamped = max(0, (overlap * 2).rounded() / 2)
+      if !force, abs(clamped - lastKeyboardOverlap) < 0.5 { return }
+      lastKeyboardOverlap = clamped
+      let ms = max(0, min(600, Int((durationSeconds * 1000).rounded())))
+      if model?.ready == true || force {
+        call("window.__T3_MOBILE_BRIDGE__?.setKeyboard(px, ms)", args: ["px": clamped, "ms": ms])
+      }
     }
     func webView(
       _ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload
@@ -413,4 +537,15 @@ import WebKit
   func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
     target?.userContentController(c, didReceive: message)
   }
+}
+
+/// Observe a real touch without delaying WebKit's gestures.
+@MainActor private final class VoiceTouchObserver: UIGestureRecognizer {
+  var began: ((CGPoint) -> Void)?
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    if touches.count == 1, let view, let touch = touches.first { began?(touch.location(in: view)) }
+    state = .failed
+  }
+  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }

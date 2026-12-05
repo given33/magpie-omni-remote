@@ -26,6 +26,7 @@ struct SettingsView: View {
 private struct SettingsConnectionsSectionView: View {
     @Environment(UnifiedFleetStore.self) private var fleet
     @Environment(T3DomainStore.self) private var t3
+    @Environment(DSHDomainStore.self) private var dsh
     @Environment(\.openFleetPanel) private var openFleetPanel
     @State private var sheet: Sheet?
     private enum Sheet: String, Identifiable {
@@ -36,6 +37,7 @@ private struct SettingsConnectionsSectionView: View {
     var body: some View {
         @Bindable var fleet = fleet
         @Bindable var t3 = t3
+        @Bindable var dsh = dsh
         SettingsSectionContainer(String(localized: "连接与设备接力"), icon: "arrow.left.arrow.right", tint: MagpieTheme.cyan) {
             NavigationLink {
                 ConnectionListView().environment(\.magpieEmbeddedNavigation, true)
@@ -67,7 +69,13 @@ private struct SettingsConnectionsSectionView: View {
             Toggle(String(localized: "Magpie 自动接力"), isOn: $fleet.policy.automatic)
                 .padding(16)
             SettingsRowDividerView()
+            Toggle(String(localized: "局域网优先桌面"), isOn: $fleet.policy.preferLAN)
+                .padding(16)
+            SettingsRowDividerView()
             Toggle(String(localized: "T3 Code 自动接力"), isOn: $t3.automatic)
+                .padding(16)
+            SettingsRowDividerView()
+            Toggle(String(localized: "DSH 自动接力"), isOn: $dsh.automatic)
                 .padding(16)
         }
         .buttonStyle(.plain)

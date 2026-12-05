@@ -1,6 +1,7 @@
 import Network
 import SwiftData
 import SwiftUI
+import T3MobileCore
 
 @Observable @MainActor
 private final class NetworkRoute {
@@ -18,12 +19,14 @@ private final class NetworkRoute {
 
 struct OmniShell: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scene
     @Query(sort: \Connection.createdAt) private var connections: [Connection]
     @State private var fleet = UnifiedFleetStore()
     @State private var t3 = T3DomainStore()
     @State private var dsh = DSHDomainStore()
     @State private var route = NetworkRoute()
+    @State private var magpieSync = MagpieHostSync()
     private enum Panel: Identifiable, Hashable {
         case fleet, loopCenter, loop(OmniLoopLink), t3Pairing
         var id: Self { self }
@@ -45,6 +48,8 @@ struct OmniShell: View {
         let ids: [OmniDomain: UUID?] = [.magpie: app.activeID, .t3code: t3.activeID]
         return .init(nodes: fleet.nodes, activeIDs: ids.compactMapValues { $0 })
     }
+    private struct BrowserKey: Equatable { let binding: String; let foreground: Bool }
+    private struct SyncKey: Equatable { let nodes: [PairedHost]; let foreground: Bool }
     private struct MonitorKey: Equatable { let nodes: [FleetNode]; let revisions: [UUID?]; let foreground: Bool }
 
     var body: some View {
@@ -83,7 +88,7 @@ struct OmniShell: View {
                            pendingPairing: $pendingPairing)
             }
         }
-        .environment(dsh).environment(t3).environment(fleet)
+        .environment(dsh).environment(t3).environment(fleet).environment(magpieSync)
         .environment(\.openFleetPanel, { panel = .fleet })
         .environment(\.openLoopCenter, { panel = .loopCenter })
         .environment(\.fleetTopology, topology)
@@ -94,6 +99,14 @@ struct OmniShell: View {
             if scheme == "t3mobile", url.host?.lowercased() == "pair" { requestPairing(link: url.absoluteString) }
         }
         .onChange(of: scene, initial: true) { _, phase in dsh.taskPush.scene(phase == .active); if phase == .active { FastReconnectPolicy.networkReturned() } }
+        .task(id: SyncKey(nodes: t3.nodes, foreground: scene == .active)) {
+            guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+            await magpieSync.synchronize(nodes: t3.nodes, context: context, app: app)
+        }
+        .task(id: BrowserKey(binding: t3.bindingKey, foreground: scene == .active)) {
+            guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+            await t3.observeBrowser()
+        }
         .task(id: MonitorKey(nodes: inventory, revisions: connections.map(\.configurationRevision), foreground: scene == .active)) {
             fleet.replaceNodes(inventory)
             guard scene == .active, !inventory.isEmpty,
@@ -166,52 +179,5 @@ extension EnvironmentValues {
     var fleetTopology: OmniTopologySummary {
         get { self[FleetTopologyKey.self] }
         set { self[FleetTopologyKey.self] = newValue }
-    }
-}
-
-/// 使用系统工具栏表面，44 点热区不会挤占大标题或内容安全区。
-struct FleetToolbarButton: View {
-    @Environment(\.openFleetPanel) private var openFleetPanel
-    @Environment(\.fleetTopology) private var topology
-
-    private var engines: [FleetNode] {
-        let domains: [OmniDomain] = [.magpie, .t3code]
-        return domains.compactMap { topology.active[$0] }
-    }
-
-    private var icon: String {
-        guard engines.count == 2 else { return "arrow.left.arrow.right.circle" }
-        if engines.allSatisfy({ $0.role == .desktop }) { return "desktopcomputer" }
-        if engines.allSatisfy({ $0.role == .cloud }) { return "cloud" }
-        return "arrow.left.arrow.right.circle"
-    }
-
-    private var health: Color {
-        if engines.contains(where: { $0.health == .offline }) { return MagpieTheme.red }
-        if engines.count == 2, engines.allSatisfy({ $0.health == .online }), LoopStore.shared.online {
-            return MagpieTheme.green
-        }
-        return MagpieTheme.amber
-    }
-
-    var body: some View {
-        Button {
-            MagpieHaptics.selection()
-            openFleetPanel()
-        } label: {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .overlay(alignment: .bottomTrailing) {
-                    Circle().fill(health).frame(width: 7, height: 7)
-                        .offset(x: 4, y: 3)
-                }
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel(String(localized: "桌面与云端设备接力"))
-        .accessibilityValue(engines.count == 2 && engines.allSatisfy({ $0.health == .online })
-                            ? String(localized: "双引擎在线") : String(localized: "部分节点未就绪"))
-        .accessibilityHint(String(localized: "管理 Magpie、T3 Code 和 Loop 节点"))
-        .accessibilityIdentifier("fleet-toolbar-button")
     }
 }

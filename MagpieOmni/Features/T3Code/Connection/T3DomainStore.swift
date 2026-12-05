@@ -59,6 +59,10 @@ struct T3Health: Sendable {
 @Observable @MainActor final class T3DomainStore {
     private(set) var session: BrowserSession?
     private(set) var ready = false
+    private(set) var painted = false
+    private(set) var browserIdentity = UUID()
+    private(set) var themeBackground: String?
+    @ObservationIgnored var webContainer: OfficialWebView.Container?
     private(set) var drawerOpen = false
     @ObservationIgnored weak var browser: OfficialWebView.Coordinator?
     @ObservationIgnored private var browserRetryAt: TimeInterval = 0
@@ -95,7 +99,9 @@ struct T3Health: Sendable {
          loadGrants: () throws -> [String: PairedHost] = T3SecretStore.familyGrants,
          measure: @escaping @Sendable (PairedHost) async -> T3Health = T3Health.measure) {
         self.measure = measure
-        self.defaults = defaults; automatic = defaults.bool(forKey: "t3.automatic")
+        RelayDefaults.migrate(in: defaults)
+        themeBackground = defaults.string(forKey: "t3.theme.bgBase")
+        self.defaults = defaults; automatic = (defaults.object(forKey: "t3.automatic") as? Bool) ?? true
         do { pairs = try loadPairs(); grants = try loadGrants() }
         catch { problem = error.localizedDescription }
         anchorID = pairs.first { $0.host.id == defaults.string(forKey: "t3.anchor") }?.host.id ?? pairs.first?.host.id
@@ -176,6 +182,7 @@ struct T3Health: Sendable {
     /// page can offer a retry without duplicating the connection loop.
     func retryConnection() async {
         guard let node = active else { return }
+        resetBrowser()
         _ = await refresh(node)
     }
     func reciprocal(_ peer: PairedHost, _ sync: SyncResponse) -> Bool {
@@ -272,21 +279,33 @@ struct T3Health: Sendable {
             await BrowserSession.clear(removed)
         }
     }
-    private func invalidate(preservingProjection: Bool = false) {
-        session = nil; ready = false; drawerOpen = false; browserRetryAt = 0
+    private func resetBrowser() {
+        browser?.cancelVoice()
+        if let container = webContainer { container.coordinator.detach(container.view) }
+        webContainer = nil; browser = nil
+        session = nil; ready = false; painted = false; drawerOpen = false
+        browserIdentity = UUID()
+    }
+    private func invalidate(preservingProjection: Bool = false, preservingBrowser: Bool = false) {
+        if !preservingBrowser { resetBrowser() }
+        browserRetryAt = 0
         if let connected { Task { await connected.close() } }; connected = nil; generation = UUID()
         guard !preservingProjection else { return }
         resumeKey = nil; shellCursor = .init(); threadCursor = .init(); checkpoint = nil
         projects = []; threads = []; projection = nil; children = []; config = nil; olderBefore = nil
     }
-    /// Driven by the T3 navigation root while the app is foregrounded. Fleet owns health and failover.
+    /// App-scoped observation prewarms the cookie before the sessions tab is first opened.
+    /// Foreground observation can stop without discarding the retained browser or its page.
     func observeBrowser() async {
         while !Task.isCancelled {
             guard let node = active, let endpoint = sample?.probe?.endpoint,
                   sample?.probe?.upstreamOk == true else { return }
+            if let old = session, old.hostID != node.host.id || old.endpoint != endpoint ||
+                old.fingerprint != node.fingerprint || old.expiresAt <= Date() {
+                resetBrowser()
+            }
             let uptime = ProcessInfo.processInfo.systemUptime
-            if session == nil || session!.hostID != node.host.id || session!.endpoint != endpoint ||
-               session!.fingerprint != node.fingerprint || session!.expiresAt.timeIntervalSinceNow < 60 ||
+            if session == nil || session!.expiresAt.timeIntervalSinceNow < 60 ||
                session!.actions != sample?.sync?.actions || session!.terminal != sample?.sync?.terminal {
                 if uptime >= browserRetryAt {
                     let transport = T3PinnedTransport(endpoint, pin: node.fingerprint)
@@ -294,10 +313,13 @@ struct T3Health: Sendable {
                     do {
                         let next = try await transport.webSession(node)
                         guard !Task.isCancelled, active == node, sample?.probe?.endpoint == endpoint else { return }
-                        ready = false; drawerOpen = false; session = next; problem = nil
+                        await next.installCookie()
+                        guard !Task.isCancelled, active == node, sample?.probe?.endpoint == endpoint else { return }
+                        installBrowserSession(next)
                     } catch {
                         guard !Task.isCancelled, active == node else { return }
-                        session = nil; ready = false
+                        if case T3LinkError.status(401) = error { resetBrowser() }
+                        else if session?.expiresAt ?? .distantPast <= Date() { resetBrowser() }
                         browserRetryAt = uptime + 5; problem = error.localizedDescription
                     }
                 }
@@ -305,6 +327,14 @@ struct T3Health: Sendable {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
         }
     }
+    func installBrowserSession(_ next: BrowserSession) {
+        guard let node = active, node.host.id == next.hostID, node.fingerprint == next.fingerprint else { return }
+        if let old = session, old.binding != next.binding { resetBrowser() }
+        browser?.cancelVoice()
+        session = next; problem = nil; browserRetryAt = 0
+        browser?.update(next)
+    }
+    func browserNavigating() { ready = false; painted = false; drawerOpen = false }
     private func routeKey(_ node: PairedHost) -> String {
         "t3.route." + BrowserSession.storeID(node.host.id, node.fingerprint).uuidString
     }
@@ -318,7 +348,7 @@ struct T3Health: Sendable {
     }
     func webFailed(_ id: UUID) {
         guard session?.id == id else { return }
-        session = nil; ready = false; drawerOpen = false
+        resetBrowser()
         browserRetryAt = ProcessInfo.processInfo.systemUptime + 2
         problem = "T3 Code 网页连接已中断，正在重新连接。"
     }
@@ -332,7 +362,12 @@ struct T3Health: Sendable {
             routeTitle = String(title.prefix(96))
             selection = sample?.sync.flatMap { Wire.threadID(safe, environment: $0.environmentId) }
             Task { await armCheckpoint() }
-        case .theme: break // Page styling stays entirely with the official frontend.
+        case let .theme(_, bg):
+            guard bg.range(of: #"\A#[0-9a-fA-F]{6}\z"#, options: .regularExpression) != nil else { return }
+            themeBackground = bg
+            defaults.set(bg, forKey: "t3.theme.bgBase")
+        case .painted: painted = true
+        case .voiceStart, .voiceStop, .voiceCancel: break // Coordinator owns touch-gated dictation.
         case let .ui(open): drawerOpen = open
         case let .ws(state):
             if state == .disconnected { browser?.reconnect() }
@@ -341,8 +376,8 @@ struct T3Health: Sendable {
     }
     func observeShell() async {
         let key = bindingKey
-        guard !key.isEmpty, let node = active, let sync = sample?.sync, let ep = sample?.probe?.endpoint else { invalidate(preservingProjection: active != nil && sample?.revoked != true); return }
-        if resumeKey != key { invalidate(); resumeKey = key }
+        guard !key.isEmpty, let node = active, let sync = sample?.sync, let ep = sample?.probe?.endpoint else { invalidate(preservingProjection: active != nil && sample?.revoked != true, preservingBrowser: active != nil && sample?.revoked != true); return }
+        if resumeKey != key { invalidate(preservingBrowser: true); resumeKey = key }
         let retry = FastReconnectPolicy()
         while !Task.isCancelled && bindingKey == key {
             var client: T3RPCClient?
@@ -382,7 +417,7 @@ struct T3Health: Sendable {
                     problem = error.localizedDescription
                 }
             }
-            if let client { await client.close(); if connected === client { invalidate(preservingProjection: true) } }
+            if let client { await client.close(); if connected === client { invalidate(preservingProjection: true, preservingBrowser: true) } }
             await retry.wait(retry.nextDelay())
         }
     }
