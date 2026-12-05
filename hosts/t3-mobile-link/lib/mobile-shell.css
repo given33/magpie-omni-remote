@@ -1,12 +1,16 @@
 :root {
   --t3m-keyboard-inset: 0px;
   --t3m-keyboard-duration: 0ms;
+  --t3m-drawer-radius: 24px;
+  --t3m-drawer-inset: 10px;
 }
 @media (max-width: 767px) {
   :root[data-t3m-native-nav] {
     --t3m-content-height: calc(100dvh - var(--t3m-keyboard-inset));
     background: var(--background);
+    overscroll-behavior: none;
   }
+  /* Instant height update without CSS height transitions to avoid per-frame DOM reflow jank during keyboard animation. */
   [data-t3m-native-nav] body,
   [data-t3m-native-nav] #root,
   [data-t3m-native-nav] [data-slot="sidebar-wrapper"],
@@ -16,17 +20,162 @@
     height: var(--t3m-content-height) !important;
     min-height: 0 !important;
     min-width: 0;
-    transition: height var(--t3m-keyboard-duration) ease-out;
+    transition: none !important;
+  }
+  [data-t3m-native-nav] body {
+    margin: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  /* Keep the native sidebar trigger visible inline to the left of the conversation title. */
+  [data-t3m-native-nav] [data-sidebar="trigger"] {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto !important;
+    order: -1;
+    margin-inline-end: 6px;
+  }
+  /* Safe-area top padding for the T3 header when SwiftUI top bar is hidden. */
+  [data-t3m-native-nav] [data-slot="sidebar-inset"] > header:first-child {
+    padding-top: max(env(safe-area-inset-top, 0px), 8px);
   }
   /* The host reserves a separate safe-area spacer below the composer. */
   [data-t3m-native-nav] [data-chat-composer-stack] [aria-hidden="true"][class*="safe-area-inset-bottom"] {
     height: 4px !important;
   }
-  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"] {
-    width: min(82vw, 320px) !important;
+
+  /* Sidebar border matching miqi studio ios rn (DrawerHost.tsx: floating rounded card, 24px radius, top/bottom/left 10px inset). */
+  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"],
+  [data-t3m-native-nav] [data-sidebar="sidebar"][data-mobile="true"] {
+    position: fixed !important;
+    left: var(--t3m-drawer-inset) !important;
+    top: calc(env(safe-area-inset-top, 0px) + var(--t3m-drawer-inset)) !important;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + var(--t3m-drawer-inset)) !important;
+    height: auto !important;
+    max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px) !important;
+    width: clamp(220px, calc(100vw - 64px), 304px) !important;
+    border-radius: var(--t3m-drawer-radius) !important;
+    border: 1px solid color-mix(in srgb, currentColor 12%, transparent) !important;
+    overflow: hidden !important;
+    box-shadow: 0 18px 38px rgba(0, 0, 0, 0.28) !important;
   }
-  [data-t3m-native-nav] body { margin: 0; overflow: hidden; }
-  [data-t3m-native-nav] [data-sidebar="trigger"] { display: none !important; }
+  /* Remove excess blank area above the sidebar search box. */
+  [data-t3m-native-nav] [data-sidebar="sidebar"][data-mobile="true"] [data-sidebar="header"],
+  [data-t3m-native-nav] [data-slot="sidebar"][data-mobile="true"] [data-sidebar="header"] {
+    padding-top: 10px !important;
+  }
+  /* Hide persistent empty terminal draft row in mobile sidebar. */
+  [data-t3m-native-nav] [data-t3m-hidden-terminal-row="true"] {
+    display: none !important;
+  }
+
+  /* Fix composer & subagent composer footer layout (send button, model picker, permission button) across focus/blur & keyboard dismiss. */
+  [data-t3m-native-nav] [data-chat-composer-form="true"] [data-chat-composer-footer="true"],
+  [data-t3m-native-nav] [data-subagent-composer] [data-chat-composer-footer="true"] {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 6px !important;
+    min-width: 0 !important;
+  }
+  [data-t3m-native-nav] [data-chat-composer-actions="right"] {
+    display: flex !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+    gap: 6px !important;
+  }
+  [data-t3m-native-nav] [data-chat-composer-controls="footer"],
+  [data-t3m-native-nav] [data-chat-composer-footer-controls="true"] {
+    display: flex !important;
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 4px !important;
+    overflow-x: auto !important;
+    scrollbar-width: none;
+  }
+  [data-t3m-native-nav] [data-chat-composer-controls="footer"]::-webkit-scrollbar {
+    display: none;
+  }
+  [data-t3m-native-nav] [data-chat-composer-controls="footer"] > * {
+    flex: 0 0 auto !important;
+  }
+  [data-t3m-native-nav] [data-chat-composer-mobile-collapsed="true"] > div:first-child {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+    min-height: 44px;
+  }
+  [data-t3m-native-nav] [data-chat-composer-transition-actions="true"] {
+    flex: 0 0 auto !important;
+    align-self: center !important;
+  }
+
+  /* DSH-identical in-composer voice dictation button (iOS native on-device SFSpeechRecognizer). */
+  @keyframes t3m-voice-sonar {
+    0% { transform: scale(0.88); opacity: 0.72; }
+    100% { transform: scale(1.42); opacity: 0; }
+  }
+  #t3m-voice-button {
+    position: relative;
+    box-sizing: border-box;
+    display: inline-grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: 9999px;
+    background: transparent;
+    color: inherit;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 140ms ease, background 180ms ease, color 180ms ease;
+  }
+  #t3m-voice-button:active {
+    transform: scale(0.92);
+  }
+  #t3m-voice-button[aria-pressed="true"] {
+    background: radial-gradient(circle, #07c160 0 11px, rgba(7, 193, 96, 0.24) 11.5px 15px, transparent 15.5px);
+    color: #ffffff;
+  }
+  #t3m-voice-button[aria-pressed="true"]::before,
+  #t3m-voice-button[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(7, 193, 96, 0.55);
+    pointer-events: none;
+    animation: t3m-voice-sonar 1.4s ease-out infinite;
+  }
+  #t3m-voice-button[aria-pressed="true"]::after {
+    animation-delay: 0.7s;
+  }
+
+  /* Constrain reasoning effort / model popovers so they never cover the Agent header or top bar. */
+  [data-t3m-native-nav] :is([role="menu"], [role="listbox"], [data-base-ui-positioner]) {
+    max-width: calc(100vw - 24px) !important;
+    max-height: min(62dvh, 420px) !important;
+    overflow-y: auto !important;
+    box-sizing: border-box;
+  }
   [data-t3m-native-nav] :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select, [contenteditable="true"]) {
     font-size: max(16px, 1em) !important;
   }

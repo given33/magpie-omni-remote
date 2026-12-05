@@ -29,6 +29,9 @@ public enum T3Method: String, Codable, CaseIterable, Sendable {
     case projectsSearchEntries = "projects.searchEntries"
     case subscribeVcsStatus = "subscribeVcsStatus"
     case subscribeVcsBranch = "subscribeVcsBranch"
+    case scheduledTasksSubscribe = "scheduledTasks.subscribe"
+    case scheduledTasksListWebhookDeliveries = "scheduledTasks.listWebhookDeliveries"
+    case scheduledTasksGetWebhookDelivery = "scheduledTasks.getWebhookDelivery"
     case orchestrationDispatchCommand = "orchestration.dispatchCommand"
     case orchestrationLaunchThread = "orchestration.launchThread"
     case orchestrationForceStopThread = "orchestration.forceStopThread"
@@ -41,6 +44,11 @@ public enum T3Method: String, Codable, CaseIterable, Sendable {
     case projectsCreateNew = "projects.createNew"
     case projectsCreateFromThread = "projects.createFromThread"
     case projectsMutate = "projects.mutate"
+    case scheduledTasksUpsert = "scheduledTasks.upsert"
+    case scheduledTasksSetEnabled = "scheduledTasks.setEnabled"
+    case scheduledTasksDelete = "scheduledTasks.delete"
+    case scheduledTasksRunNow = "scheduledTasks.runNow"
+    case scheduledTasksRotateWebhookToken = "scheduledTasks.rotateWebhookToken"
     case terminalOpen = "terminal.open"
     case terminalAttach = "terminal.attach"
     case terminalObserve = "terminal.observe"
@@ -78,7 +86,10 @@ public enum T3Method: String, Codable, CaseIterable, Sendable {
              .projectsListEntries,
              .projectsSearchEntries,
              .subscribeVcsStatus,
-             .subscribeVcsBranch: return true
+             .subscribeVcsBranch,
+             .scheduledTasksSubscribe,
+             .scheduledTasksListWebhookDeliveries,
+             .scheduledTasksGetWebhookDelivery: return true
         case .orchestrationDispatchCommand,
              .orchestrationLaunchThread,
              .orchestrationForceStopThread,
@@ -90,7 +101,12 @@ public enum T3Method: String, Codable, CaseIterable, Sendable {
              .projectsEnsureScratch,
              .projectsCreateNew,
              .projectsCreateFromThread,
-             .projectsMutate: return actions
+             .projectsMutate,
+             .scheduledTasksUpsert,
+             .scheduledTasksSetEnabled,
+             .scheduledTasksDelete,
+             .scheduledTasksRunNow,
+             .scheduledTasksRotateWebhookToken: return actions
         case .terminalOpen,
              .terminalAttach,
              .terminalObserve,

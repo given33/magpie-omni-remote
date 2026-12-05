@@ -123,8 +123,9 @@ public enum BridgeEvent: Codable, Equatable {
   case theme(dark: Bool, bgBase: String)
   case ui(drawerOpen: Bool)
   case ws(SocketState)
-  private enum Keys: String, CodingKey { case type, pathname, title, dark, bgBase, state, drawerOpen }
-  private enum Kind: String, Codable { case ready, route, theme, ui, ws, authExpired = "auth-expired" }
+  case voice(action: String)
+  private enum Keys: String, CodingKey { case type, pathname, title, dark, bgBase, state, drawerOpen, action }
+  private enum Kind: String, Codable { case ready, route, theme, ui, ws, voice, authExpired = "auth-expired" }
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
     switch try c.decode(Kind.self, forKey: .type) {
@@ -140,6 +141,7 @@ public enum BridgeEvent: Codable, Equatable {
         bgBase: try c.decode(String.self, forKey: .bgBase))
     case .ui: self = .ui(drawerOpen: try c.decode(Bool.self, forKey: .drawerOpen))
     case .ws: self = .ws(try c.decode(SocketState.self, forKey: .state))
+    case .voice: self = .voice(action: try c.decode(String.self, forKey: .action))
     }
   }
   public func encode(to encoder: Encoder) throws {
@@ -162,6 +164,9 @@ public enum BridgeEvent: Codable, Equatable {
     case let .ws(state):
       kind = .ws
       try c.encode(state, forKey: .state)
+    case let .voice(action):
+      kind = .voice
+      try c.encode(action, forKey: .action)
     }
     try c.encode(kind, forKey: .type)
   }

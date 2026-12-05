@@ -38,7 +38,7 @@ def check(cloud):
     contract = configs['gateway/ports.json']
     bind, ports = contract['listen'], contract['ports']
     require(bind == '127.0.0.1' and ports['edge'] == 443 and ports['magpieWeb'] == 3426, 'Gateway boundary')
-    require(set(ports) == {'edge','magpieTLS','magpieWeb','magpieInference','dshWeb','dshLink','t3Web','t3Link','taskPush','loopStatusPort','loopTLS'} and
+    require(set(ports) == {'edge','magpieTLS','magpieWeb','magpieLocalWeb','magpieInference','dshWeb','dshLink','t3Web','t3Link','taskPush','loopStatusPort','loopTLS'} and
             all(type(p) == int and 0 < p < 65536 for p in ports.values()) and
             len(set(ports.values())) == len(ports), 'Invalid or conflicting port')
     # Parse the whole small stream configuration. Extra listeners, default fallthrough,
@@ -50,7 +50,9 @@ def check(cloud):
     require(lines(cloud/'gateway/nginx-omni-sni.conf.example') == expected.split(), 'SNI passthrough contract')
     caddy = f'''{{ admin off auto_https off }} https://magpie.example.invalid:{ports['magpieTLS']} {{ bind {bind}
         tls /etc/omni/tls/server.crt /etc/omni/tls/server.key {{ client_auth {{ mode require_and_verify
-        trust_pool file /etc/omni/tls/device-ca.crt }} }} @web path / /api/* /assets/* handle @web {{
+        trust_pool file /etc/omni/tls/device-ca.crt }} }} handle_path /omni-magpie/* {{
+        reverse_proxy {bind}:{ports['magpieWeb']} }} handle_path /local-magpie/* {{
+        reverse_proxy {bind}:{ports['magpieLocalWeb']} }} @web path / /api/* /assets/* handle @web {{
         reverse_proxy {bind}:{ports['magpieWeb']} }} handle {{ respond 404 }} }}'''
     caddy += f""" https://loop.example.invalid:{ports['loopTLS']} {{ bind {bind}
         tls /etc/omni/tls/server.crt /etc/omni/tls/server.key handle /api/v1/loop/* {{
