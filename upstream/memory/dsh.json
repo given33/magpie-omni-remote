@@ -6,15 +6,30 @@
   "label": "upstream/dsh",
   "titlePrefix": "[upstream:dsh]",
   "oldSha": "841f76d3c51966375ebed9b25512ebce4ac02079",
-  "newSha": "841f76d3c51966375ebed9b25512ebce4ac02079",
+  "newSha": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
   "release": null,
-  "commits": [],
+  "commits": [
+    "Merge pull request #9881 from deepseek-harness/feat/pi-ai-1.8.0",
+    "[redacted]",
+    "[redacted]",
+    "release(vendor): cordis 4.2.0-alpha.3, cosmokit 1.10.0-alpha.3, element 0.3.1-alpha.3, fetch-file 1.0.4-alpha.3, group 1.2.0-alpha.3, hmr 1.2.0-alpha.",
+    "[redacted]",
+    "fix(feedback): resolve the live Session inside the message-feedback service",
+    "fix(snapshots): call message feedback by wire id in the SDK feedback producer",
+    "release(dsh): 0.2.3-alpha.4",
+    "test(feedback): cover resolution without a mounted Session controller",
+    "[redacted]",
+    "fix(deepseek-chat-import): create a short-lived Agent per imported conversation; create test Sessions on the mounted provider over real persistence (#",
+    "[redacted]"
+  ],
   "modules": [
     "DSHCore",
     "dsh-mobile-link"
   ],
-  "conflictPreflight": "baseline",
-  "requiresCloudDeploy": false,
-  "services": [],
+  "conflictPreflight": "fast-forward",
+  "requiresCloudDeploy": true,
+  "services": [
+    "dsh"
+  ],
   "forkHealth": null
 }
