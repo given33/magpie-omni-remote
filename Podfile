@@ -1,4 +1,5 @@
 require 'json'
+require 'open3'
 require 'pathname'
 
 host_root = __dir__
@@ -69,11 +70,19 @@ target 'MagpieOmni' do
   use_expo_modules!(:projectRoot => mobile_root, :exclude => excluded_modules,
                     :providerName => 'MagpieAutolinkedModulesProvider.swift')
   config_command = [
-    'node', File.join(mobile_root, 'node_modules/expo/bin/autolinking'),
+    'node', '--no-warnings', '--eval',
+    "process.chdir(process.argv[1]); process.argv.splice(1, 1); require('expo/bin/autolinking')",
+    mobile_root, 'expo-modules-autolinking',
     'react-native-config', '--json', '--platform', 'ios',
     '--project-root', mobile_root, '--source-dir', host_root,
     '--exclude', *excluded_modules
   ]
+  # RN's autolinking helper discards stderr. Surface failures before it runs the
+  # same command, with package discovery anchored to the separate mobile app.
+  stdout, stderr, status = Open3.capture3(*config_command)
+  unless status.success?
+    raise "react-native-config failed (exit #{status.exitstatus}):\n#{stderr}\nstdout (first 4096 chars):\n#{stdout[0, 4096]}"
+  end
   config = use_native_modules!(config_command)
   use_react_native!(
     :path => config[:reactNativePath],
