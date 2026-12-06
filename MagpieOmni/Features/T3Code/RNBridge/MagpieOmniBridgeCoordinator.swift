@@ -110,7 +110,7 @@ import T3MobileCore
 }
 
 #if canImport(ExpoModulesCore)
-@preconcurrency import ExpoModulesCore
+@preconcurrency internal import ExpoModulesCore
 
 private func magpieDecode<T: Decodable>(_ type: T.Type, _ value: [String: Any]) throws -> T {
   do { return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: value)) }
@@ -122,8 +122,8 @@ private func magpieEncode<T: Encodable>(_ value: T) throws -> [String: Any] {
 }
 // Expo emits through a thread-safe AppContext. This final module adds no mutable
 // storage; all session and event-sink state belongs to the MainActor coordinator.
-public final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
-  public func definition() -> ModuleDefinition {
+final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
+  func definition() -> ModuleDefinition {
     Name("MagpieOmniBridge")
     Events("hostStateChanged", "wsOpen", "wsMessage", "wsClose", "wsError", "dictationEvent")
     OnCreate { [weak self] in

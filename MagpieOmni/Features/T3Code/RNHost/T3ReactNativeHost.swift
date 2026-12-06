@@ -1,7 +1,7 @@
 import UIKit
 #if canImport(Expo) && canImport(React)
-@preconcurrency import Expo
-import ExpoModulesCore
+@preconcurrency internal import Expo
+internal import ExpoModulesCore
 @preconcurrency import React
 import ReactAppDependencyProvider
 #endif
@@ -91,7 +91,7 @@ final class T3ReactNativeHost {
 // delegate handlers and entitlements while exposing the expected Objective-C name.
 @objc(ExpoModulesProvider)
 final class ExpoModulesProvider: MagpieAutolinkedModulesProvider {
-    public override func getModuleClasses() -> [ExpoModuleTupleType] {
+    override func getModuleClasses() -> [ExpoModuleTupleType] {
         super.getModuleClasses() + [(module: MagpieOmniBridgeModule.self, name: nil)]
     }
 }
@@ -116,7 +116,7 @@ extension MagpieHostInitialProps {
         )
     }
 
-    fileprivate var dictionary: [String: Any] {
+    var dictionary: [String: Any] {
         precondition(embeddedMode == "magpie-omni")
         guard let http = URL(string: httpBaseUrl), let ws = URL(string: wsUrl) else {
             preconditionFailure("T3 host requires valid HTTP and WebSocket URLs")

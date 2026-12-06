@@ -88,7 +88,7 @@ actor MagpieNativeSessionAdapter {
       let host = parts.host, !host.isEmpty, canonicalPath(parts.percentEncodedPath) else {
       throw MagpieBridgeError.invalidRequest
     }
-    _ = try Endpoint("https://" + (host.contains(":") && !host.hasPrefix("[") ? "[" + host + "]" : host)
+    _ = try T3MobileCore.Endpoint("https://" + (host.contains(":") && !host.hasPrefix("[") ? "[" + host + "]" : host)
       + (parts.port.map { ":" + String($0) } ?? ""))
     parts.path = parts.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     parts.path = parts.path.isEmpty ? "/" : "/" + parts.path + "/"
@@ -136,8 +136,8 @@ actor MagpieNativeSessionAdapter {
       let scopedBase = try Self.normalizedBase(httpBaseUrl)
       let authority = scopedBase.scheme! + "://" + scopedBase.host!
         + (scopedBase.port.map { ":" + String($0) } ?? "")
-      let endpoint = try Endpoint(authority)
-      guard node.hosts.contains(where: { (try? Endpoint($0)) == endpoint }) else { throw MagpieBridgeError.identityRejected }
+      let endpoint = try T3MobileCore.Endpoint(authority)
+      guard node.hosts.contains(where: { (try? T3MobileCore.Endpoint($0)) == endpoint }) else { throw MagpieBridgeError.identityRejected }
       // Keep the same authority/pin identity as T3PinnedTransport; URLSession here
       // additionally owns the generation-scoped upload/download/socket registry.
       let transport = T3PinnedTransport(endpoint, pin: node.fingerprint)

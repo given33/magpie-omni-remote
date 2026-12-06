@@ -37,7 +37,7 @@ const localAndSystemModules = new Set('AVFoundation ActivityKit Charts Combine C
 function auditSwift(path, source) {
   swiftFiles++;
   const text = codeOnly(source);
-  for (const match of text.matchAll(/^\s*(?:@[\w()]+\s+)*import\s+(?:(?:struct|class|enum|func|var|protocol|typealias)\s+)?(\w+)/gm)) {
+  for (const match of text.matchAll(/^\s*(?:@[\w()]+\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?import\s+(?:(?:struct|class|enum|func|var|protocol|typealias)\s+)?(\w+)/gm)) {
     if (!localAndSystemModules.has(match[1]) && !isBrownfieldModule(path, match[1])) findings.push(`${path}: unapproved Swift module ${match[1]}`);
   }
   const scopes = [{ version: 18 }];

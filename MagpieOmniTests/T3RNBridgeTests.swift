@@ -4,7 +4,7 @@ import Security
 import T3MobileCore
 @testable import MagpieOmni
 #if canImport(ExpoModulesCore)
-@preconcurrency import ExpoModulesCore
+@preconcurrency internal import ExpoModulesCore
 #endif
 
 private final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
@@ -75,14 +75,14 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let url = URL(string: "https://host.invalid/t3-local/api/assets/a")!
     let redirect = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil, headerFields: ["location": "https://other.invalid/"])!
     XCTAssertThrowsError(try MagpieNativeSessionAdapter.validateResponse(redirect, expected: url))
-    let delegate = MagpiePinnedSessionDelegate(policy: T3PinPolicy(endpoint: try Endpoint("host.invalid"), fingerprint: "bad-pin"))
+    let delegate = MagpiePinnedSessionDelegate(policy: T3PinPolicy(endpoint: try T3MobileCore.Endpoint("host.invalid"), fingerprint: "bad-pin"))
     let session = URLSession(configuration: config)
     defer { session.invalidateAndCancel() }
     delegate.urlSession(session, task: session.dataTask(with: url), willPerformHTTPRedirection: redirect,
       newRequest: URLRequest(url: URL(string: "https://other.invalid/")!)) { XCTAssertNil($0) }
   }
   func testBadPinAndAuthorityChallengeAreRejected() throws {
-    let policy = T3PinPolicy(endpoint: try Endpoint("host.invalid"), fingerprint: "bad-pin")
+    let policy = T3PinPolicy(endpoint: try T3MobileCore.Endpoint("host.invalid"), fingerprint: "bad-pin")
     // Synthetic self-signed P-256 certificate; no private key is stored.
     let der = Data(base64Encoded: "MIIBODCB3qADAgECAgEBMAoGCCqGSM49BAMCMBcxFTATBgNVBAMMDGhvc3QuaW52YWxpZDAeFw0yMDAxMDEwMDAwMDBaFw00MDAxMDEwMDAwMDBaMBcxFTATBgNVBAMMDGhvc3QuaW52YWxpZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCIktglGP/mdPifGzTvDv2IoOpunfkZ7JbJlHIwgM12FE8ljrvA5/q0/VLJ6vL7Axmb4lakT/Q815yze7kqEFsOjGzAZMBcGA1UdEQQQMA6CDGhvc3QuaW52YWxpZDAKBggqhkjOPQQDAgNJADBGAiEA8esSGI/KVK1ImNrMW+Im9ZKAMf7vNkWPtldWv2XLqbMCIQC4ldKf3Zlcd5pLRq2kxG43a3jkL+EoHQJ2W6YPYslP3A==")!
     let certificate = SecCertificateCreateWithData(nil, der as CFData)!
@@ -91,7 +91,7 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertNotNil(trust)
     _ = SecTrustEvaluateWithError(trust!, nil)
     XCTAssertFalse(policy.accepts(trust!))
-    let matching = T3PinPolicy(endpoint: try Endpoint("host.invalid"), fingerprint: Fingerprint.certificatePin(der)!)
+    let matching = T3PinPolicy(endpoint: try T3MobileCore.Endpoint("host.invalid"), fingerprint: Fingerprint.certificatePin(der)!)
     XCTAssertTrue(matching.accepts(trust!))
     let space = URLProtectionSpace(host: "other.invalid", port: 443, protocol: "https", realm: nil, authenticationMethod: NSURLAuthenticationMethodServerTrust)
     let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil, previousFailureCount: 0,
@@ -165,7 +165,7 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let domain = "T3RNWiringTests." + UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
     defer { defaults.removePersistentDomain(forName: domain) }
-    let endpoint = try Endpoint("host.invalid")
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
     let sync: SyncResponse = try T3Value.object([
       "host": ["id": "host", "name": "Fixture", "role": "local"],
       "actions": .bool(true), "terminal": .bool(false), "ok": .bool(true), "upstreamOk": .bool(true),

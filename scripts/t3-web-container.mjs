@@ -90,7 +90,7 @@ export function auditBrownfield() {
     if (/\b(?:OfficialWebView|BrowserSession|observeBrowser|WKWebView|WKWebsiteDataStore|WebKit)\b/.test(source)) warn(path, 'prohibited outer web container');
     if (/\b(?:RNBridge|RNHost)\//.test(path)) {
       const common = new Set(['Foundation', 'T3MobileCore', 'Security', 'Combine', 'UIKit', 'SwiftUI']);
-      for (const match of source.matchAll(/^\s*(?:@\w+\s+)*import\s+(\w+)/gm)) {
+      for (const match of source.matchAll(/^\s*(?:@\w+\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?import\s+(\w+)/gm)) {
         if (!common.has(match[1]) && !isBrownfieldModule(path, match[1])) warn(path, 'unapproved native module');
       }
       if (/\bClerk\b|@clerk\/|\b(?:ExpoUpdates|ExpoDevLauncher|ExpoWidgets)\b/i.test(source)) warn(path, 'unapproved authentication or native module');

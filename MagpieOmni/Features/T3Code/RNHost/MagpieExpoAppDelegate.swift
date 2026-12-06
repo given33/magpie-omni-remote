@@ -1,6 +1,6 @@
 import UIKit
 #if canImport(Expo)
-@preconcurrency import Expo
+@preconcurrency internal import Expo
 
 /// D: install with @UIApplicationDelegateAdaptor(MagpieExpoAppDelegate.self).
 /// Expo's base forwards subscriber lifecycle, URL and background-session callbacks.
