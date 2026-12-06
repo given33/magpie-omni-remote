@@ -6,20 +6,25 @@
   "label": "upstream/t3code",
   "titlePrefix": "[upstream:t3code]",
   "oldSha": "b32924316a2412c10d57ab7e66cb01b69e50a396",
-  "newSha": "b32924316a2412c10d57ab7e66cb01b69e50a396",
+  "newSha": "097cd59d8437c0a7d751cfe03917efd2a3f6047a",
   "release": "personal-2026.11.30",
-  "commits": [],
+  "commits": [
+    "fix: complete native mobile agent controls and DSH reasoning",
+    "fix(mobile): integrate isolated Magpie sessions and preserve endpoint prefixes"
+  ],
   "modules": [
     "T3MobileCore",
     "t3-mobile-link"
   ],
-  "conflictPreflight": "unchanged",
-  "requiresCloudDeploy": false,
-  "services": [],
+  "conflictPreflight": "fast-forward",
+  "requiresCloudDeploy": true,
+  "services": [
+    "t3"
+  ],
   "forkHealth": {
-    "officialRelease": "v0.1.13",
-    "officialSha": "bc0f04da94f64b5e487c598761a43b4cf06b2ac9",
-    "forkVsRelease": "ahead",
+    "officialRelease": "v0.1.14",
+    "officialSha": "c0eed7328db2609e5a535be704e90638aef1c111",
+    "forkVsRelease": "diverged",
     "candidateSha": null,
     "candidateStatus": "absent",
     "pr": null
