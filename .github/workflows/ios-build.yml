@@ -36,12 +36,16 @@ jobs:
               output.write(f"commit={lock['commit']}\n")
           PY
       - name: Check out the separate pinned RN repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: given33/t3code
-          ref: ${{ steps.t3rn.outputs.commit }}
-          path: .dev/t3code
-          persist-credentials: false
+        env:
+          T3_COMMIT: ${{ steps.t3rn.outputs.commit }}
+        run: |
+          set -euo pipefail
+          rm -rf .dev/t3code
+          git init .dev/t3code
+          git -C .dev/t3code remote add origin https://github.com/given33/t3code.git
+          git -C .dev/t3code fetch --depth 1 --no-tags origin "$T3_COMMIT"
+          git -C .dev/t3code checkout --detach FETCH_HEAD
+          test "$(git -C .dev/t3code rev-parse HEAD)" = "$T3_COMMIT"
       - name: Set up pnpm 12
         uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
         with:
