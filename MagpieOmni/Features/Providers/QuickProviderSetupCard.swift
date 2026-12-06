@@ -22,7 +22,7 @@ struct QuickProviderSetupCard: View {
         VStack(alignment: .leading, spacing: 14) {
             Label(String(localized: "一键快速接入"), systemImage: "bolt.fill")
                 .font(.headline).foregroundStyle(MagpieTheme.accent)
-            Text(String(localized: "填 Base URL + API Key，自动探测全部协议并配置到 Magpie 路由。"))
+            Text(String(localized: "填好 BaseURL 与 Key 即可接入，自动探测协议并刷新模型，由 Magpie 智能路由自动调度。"))
                 .font(.caption).foregroundStyle(MagpieTheme.textSecondary)
             if let result {
                 resultView(result)
@@ -48,11 +48,13 @@ struct QuickProviderSetupCard: View {
             }
         }
         .magpieCard()
-        .task {
-            guard let client = app.client else { return }
+        .task(id: advanced) {
+            // 普通接入只需要 BaseURL + Key；打开高级项才读取可选的手动路由组。
+            guard advanced, let client = app.client else { return }
             do {
                 let response = try await client.send(.get("/api/groups"), as: GroupsResponseDTO.self)
                 groups = response.groups.filter { !$0.isAuto && $0.hidden != true && $0.disabled != true }
+                groupsUnavailable = false
             } catch { groupsUnavailable = true }
         }
     }
@@ -75,16 +77,18 @@ struct QuickProviderSetupCard: View {
                     Image(systemName: visibleKey ? "eye.slash" : "eye")
                 }.accessibilityLabel(visibleKey ? String(localized: "隐藏 API Key") : String(localized: "显示 API Key"))
             }
-            DisclosureGroup(String(localized: "可选：名称与路由组"), isExpanded: $advanced) {
+            DisclosureGroup(String(localized: "高级选项（可选）"), isExpanded: $advanced) {
                 VStack(alignment: .leading, spacing: 10) {
                     TextField(String(localized: "名称（默认使用域名）"), text: $name)
+                    Text(String(localized: "默认无需选择路由组；由 Magpie 智能路由按模型自动调度。"))
+                        .font(.caption).foregroundStyle(MagpieTheme.textSecondary)
                     if !groups.isEmpty {
-                        Picker(String(localized: "同时加入路由组"), selection: $groupID) {
-                            Text(String(localized: "仅加入全局可用池")).tag("")
+                        Picker(String(localized: "额外加入手动路由组（可选）"), selection: $groupID) {
+                            Text(String(localized: "Magpie 智能路由（默认）")).tag("")
                             ForEach(groups) { group in Text(group.name).tag(group.id) }
                         }
                     } else if groupsUnavailable {
-                        Text(String(localized: "路由组暂时无法加载，仍可接入全局可用池。"))
+                        Text(String(localized: "手动路由组暂时无法加载，不影响接入 Magpie 智能路由。"))
                             .font(.caption).foregroundStyle(MagpieTheme.textSecondary)
                     }
                 }.padding(.top, 8)
@@ -101,7 +105,7 @@ struct QuickProviderSetupCard: View {
             Text(String(localized: "支持 \(result.protocols.joined(separator: " / "))，发现 \(result.modelCount) 个模型。"))
                 .font(.subheadline)
             if result.modelsConfigured && result.modelCount > 0 {
-                Text(String(localized: "已加入 Magpie 自动路由可用池。"))
+                Text(String(localized: "模型已刷新，由 Magpie 智能路由自动调度，无需手动绑定路由组。"))
                     .font(.caption).foregroundStyle(MagpieTheme.green)
             }
             if result.groupAdded { Text(String(localized: "已加入所选路由组。")).font(.caption) }

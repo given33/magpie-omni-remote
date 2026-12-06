@@ -1,0 +1,80 @@
+require 'json'
+require 'pathname'
+
+host_root = __dir__
+lock = JSON.parse(File.read(File.join(host_root, 'scripts/t3-rn-lock.json')))
+mobile_root = ENV['T3_RN_MOBILE_DIR']
+if mobile_root.nil? || mobile_root.empty?
+  mobile_root = Pod::Executable.execute_command('node', [File.join(host_root, 'scripts/prepare-t3-rn.mjs'), '--print-mobile-dir']).strip
+end
+mobile_root = File.realpath(mobile_root)
+# Expo's generated modules-provider command runs from the host Podfile directory.
+# Resolve Expo through the separate app workspace without copying node_modules.
+ENV['NODE_PATH'] = [File.join(mobile_root, 'node_modules'), ENV['NODE_PATH']].compact.join(File::PATH_SEPARATOR)
+raise 'Run scripts/prepare-t3-rn.mjs before pod install' unless File.file?(File.join(mobile_root, 'index.magpie.ts'))
+# EXConstants embeds this path in its native manifest-generation phase. Use the
+# same isolated config as JS bundling, never the standalone Expo app config.
+ENV['PROJECT_ROOT'] = File.join(mobile_root, '.generated/magpie-bundle')
+raise 'Prepare the Magpie bundle config before pod install' unless File.file?(File.join(ENV['PROJECT_ROOT'], 'app.json'))
+
+require File.join(mobile_root, 'node_modules/expo/scripts/autolinking')
+require File.join(mobile_root, 'node_modules/react-native/scripts/react_native_pods')
+
+ENV['RCT_NEW_ARCH_ENABLED'] = '1'
+ENV['USE_HERMES'] = '1'
+ENV['EXPO_NO_DOTENV'] = '1'
+platform :ios, '18.0'
+project 'MagpieOmni.xcodeproj'
+prepare_react_native_project!
+
+excluded_modules = lock.fetch('excludedNativeModules')
+react_native_path = File.join(mobile_root, 'node_modules/react-native')
+
+target 'MagpieOmni' do
+  # These excludes apply to both Expo's modules provider and RN's native/codegen graph.
+  # The official local Expo modules are discovered under mobile_root/modules.
+  use_expo_modules!(:projectRoot => mobile_root, :exclude => excluded_modules,
+                    :providerName => 'MagpieAutolinkedModulesProvider.swift')
+  config_command = [
+    'node', File.join(mobile_root, 'node_modules/expo/bin/autolinking'),
+    'react-native-config', '--json', '--platform', 'ios',
+    '--project-root', mobile_root, '--source-dir', host_root,
+    '--exclude', *excluded_modules
+  ]
+  config = use_native_modules!(config_command)
+  use_react_native!(
+    :path => config[:reactNativePath],
+    :app_path => mobile_root,
+    :config_file_dir => mobile_root,
+    :hermes_enabled => true,
+    :fabric_enabled => true,
+    :privacy_file_aggregation_enabled => true
+  )
+
+  target 'MagpieOmniTests' do
+    inherit! :complete
+  end
+
+  # TaskIsland is deliberately outside this target tree: it does not link RN/Expo.
+  post_install do |installer|
+    react_native_post_install(installer, react_native_path, :mac_catalyst_enabled => false)
+    installer.pods_project.targets.each do |pod_target|
+      pod_target.build_configurations.each do |configuration|
+        configuration.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '18.0'
+        # Expo manifests and RN/Nitro codegen read the separate pnpm workspace.
+        configuration.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
+        # GhosttyKit ships arm64 device and simulator slices, no x86_64 slice.
+        configuration.build_settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64'
+      end
+    end
+    installer.aggregate_targets.map(&:user_project).uniq.each do |user_project|
+      user_project.native_targets.select { |target| ['MagpieOmni', 'MagpieOmniTests'].include?(target.name) }.each do |target|
+        target.build_configurations.each do |configuration|
+          configuration.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '18.0'
+          configuration.build_settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64'
+        end
+      end
+      user_project.save
+    end
+  end
+end

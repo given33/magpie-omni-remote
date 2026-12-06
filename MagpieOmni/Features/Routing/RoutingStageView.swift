@@ -42,16 +42,11 @@ struct RoutingStageCard: View {
         return out
     }
 
-    private var chosenAccountID: String? {
-        accounts.first(where: { $0.fallback != true })?.id ?? accounts.first?.id
-    }
+    private var chosenAccountID: String? { route?.actualCandidateID }
 
     private var chosenAccountIndex: Int? {
-        if let chosenID = chosenAccountID,
-           let idx = accounts.firstIndex(where: { $0.id == chosenID }) {
-            return idx
-        }
-        return accounts.firstIndex(where: { $0.fallback != true }) ?? accounts.indices.first
+        guard let chosenAccountID else { return nil }
+        return accounts.firstIndex(where: { $0.id == chosenAccountID })
     }
 
     private var accent: Color {
@@ -113,11 +108,10 @@ struct RoutingStageCard: View {
 
     private var headline: Text {
         let name = route?.group?.displayName
-            ?? accounts.first(where: { $0.fallback != true })?.name
-            ?? route?.provider
+            ?? route?.actualProvider
             ?? route?.agent
             ?? "magpie"
-        return Text(name)
+        return Text(MagpiePrivacyMask.maskCompositeSubline(name, isMasked: masked))
             .font(.system(size: 13, weight: .semibold))
             .foregroundColor(MagpieTheme.textPrimary)
             + Text(headlineTail)
@@ -593,8 +587,8 @@ private struct RoutingStageAccountsColumn: View {
 
     private var shown: [GatewayWeighedDTO] { accounts }
     private var chosenIndex: Int? {
-        if let chosenID, let index = shown.firstIndex(where: { $0.id == chosenID }) { return index }
-        return shown.firstIndex(where: { $0.fallback != true }) ?? shown.indices.first
+        guard let chosenID else { return nil }
+        return shown.firstIndex(where: { $0.id == chosenID })
     }
 
     var body: some View {
@@ -934,7 +928,7 @@ private struct RoutingStageWires: View {
                 .sorted {
                     (Int($0.dropFirst("account-".count)) ?? 0) < (Int($1.dropFirst("account-".count)) ?? 0)
                 }
-            let chosenKey = chosenAccountIndex.map { "account-\($0)" } ?? accountKeys.first
+            let chosenKey = chosenAccountIndex.map { "account-\($0)" }
 
             if accounts.minX < hub.midX {
                 let laneX = accounts.minX - 14
@@ -966,7 +960,9 @@ private struct RoutingStageWires: View {
                 if accountKeys.isEmpty {
                     activeTrunk.addLine(to: CGPoint(x: accounts.minX, y: accounts.midY))
                 }
-                context.stroke(activeTrunk, with: .color(accent.opacity(0.85)), style: activeStyle)
+                context.stroke(activeTrunk,
+                    with: .color(chosenKey == nil ? MagpieTheme.border : accent.opacity(0.85)),
+                    style: chosenKey == nil ? idleStyle : activeStyle)
 
                 for key in accountKeys {
                     guard let row = anchors[key] else { continue }
@@ -1005,7 +1001,9 @@ private struct RoutingStageWires: View {
                     control1: CGPoint(x: start.x + 20, y: start.y),
                     control2: CGPoint(x: end.x - 20, y: end.y)
                 )
-                context.stroke(path, with: .color(accent.opacity(0.85)), style: activeStyle)
+                context.stroke(path,
+                    with: .color(chosenKey == nil ? MagpieTheme.border : accent.opacity(0.85)),
+                    style: chosenKey == nil ? idleStyle : activeStyle)
             }
         }
     }
@@ -1055,14 +1053,9 @@ private struct RoutingStageFliers: View {
             )
         }
 
-        let accountKeys = anchors.keys
-            .filter { $0.hasPrefix("account-") }
-            .sorted {
-                (Int($0.dropFirst("account-".count)) ?? 0) < (Int($1.dropFirst("account-".count)) ?? 0)
-            }
-        let chosenKey = chosenAccountIndex.map { "account-\($0)" } ?? accountKeys.first
-        if let accounts = anchors["accounts"] {
-            let targetRect = (chosenKey.flatMap { anchors[$0] }) ?? accounts
+        if let chosenAccountIndex,
+           let accounts = anchors["accounts"],
+           let targetRect = anchors["account-\(chosenAccountIndex)"] {
             let rowEnd = CGPoint(x: targetRect.minX, y: targetRect.midY)
             let segments: [RoutingCubic]
 

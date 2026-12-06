@@ -15,34 +15,111 @@ permissions:
 jobs:
   build:
     runs-on: macos-26
+    env:
+      T3_RN_SOURCE_DIR: ${{ github.workspace }}/.dev/t3code
+      T3_RN_MOBILE_DIR: ${{ github.workspace }}/.dev/t3code/apps/mobile
+      EXPO_NO_DOTENV: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Read the locked RN revision
+        id: t3rn
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          with open('scripts/t3-rn-lock.json') as source:
+              lock = json.load(source)
+          assert lock['repository'] == 'given33/t3code'
+          assert re.fullmatch(r'[0-9a-f]{40}', lock['commit'])
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f"commit={lock['commit']}\n")
+          PY
+      - name: Check out the separate pinned RN repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: given33/t3code
+          ref: ${{ steps.t3rn.outputs.commit }}
+          path: .dev/t3code
+          persist-credentials: false
+      - name: Set up pnpm 12
+        uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+        with:
+          version: 12.14.0
+          run_install: false
+      - name: Set up Node 26
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+          cache-dependency-path: .dev/t3code/pnpm-lock.yaml
+      - name: Set up Ruby and Bundler
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7
+        with:
+          ruby-version: '3.4.4'
+          bundler: '2.6.9'
+          bundler-cache: true
       - name: Select the newest installed stable Xcode 26
         run: |
           sudo xcode-select --switch "$(python3 scripts/select-apple-ci.py xcode)/Contents/Developer"
           xcodebuild -version
+      - name: Prepare the RN workspace
+        run: node scripts/prepare-t3-rn.mjs
+      - name: Cache CocoaPods downloads and build inputs
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            Pods
+            ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-${{ runner.arch }}-pods-${{ hashFiles('Gemfile', 'Podfile', 'scripts/t3-rn-lock.json', '.dev/t3code/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-pods-
       - run: brew list --versions xcodegen >/dev/null || brew install xcodegen
       - run: xcodegen generate
+      - run: ruby -c Podfile && ruby -c Gemfile
+      - run: bundle exec pod install
       - run: swift test --package-path Packages/DSHCore
       - run: swift test --package-path Packages/T3MobileCore
-      - name: Build for the iOS 17 deployment target
+      - name: Build for the iOS 18 deployment target
         run: |
-          xcodebuild -project MagpieOmni.xcodeproj -scheme MagpieOmni -destination 'generic/platform=iOS Simulator' IPHONEOS_DEPLOYMENT_TARGET=17.0 CODE_SIGNING_ALLOWED=NO build-for-testing
+          xcodebuild -workspace MagpieOmni.xcworkspace -scheme MagpieOmni -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.0 CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Run XCTest on an installed iPhone
         run: |
           set -eo pipefail
           udid=$(xcrun simctl list devices available --json | python3 scripts/select-apple-ci.py simulator)
-          xcodebuild test -project MagpieOmni.xcodeproj -scheme MagpieOmni -destination "platform=iOS Simulator,id=$udid" IPHONEOS_DEPLOYMENT_TARGET=17.0 CODE_SIGNING_ALLOWED=NO
+          xcodebuild test -workspace MagpieOmni.xcworkspace -scheme MagpieOmni -destination "platform=iOS Simulator,id=$udid" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.0 CODE_SIGNING_ALLOWED=NO
       - name: Archive and package the unsigned app
         run: |
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE"
-          xcodebuild archive -project MagpieOmni.xcodeproj -scheme MagpieOmni -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MagpieOmni.xcarchive" IPHONEOS_DEPLOYMENT_TARGET=17.0 CODE_SIGNING_ALLOWED=NO
+          xcodebuild archive -workspace MagpieOmni.xcworkspace -scheme MagpieOmni -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MagpieOmni.xcarchive" IPHONEOS_DEPLOYMENT_TARGET=18.0 CODE_SIGNING_ALLOWED=NO
           cd "$RUNNER_TEMP"
           mkdir Payload
           ditto MagpieOmni.xcarchive/Products/Applications/MagpieOmni.app Payload/MagpieOmni.app
           test -d Payload/MagpieOmni.app/PlugIns/TaskIsland.appex
+          test -s Payload/MagpieOmni.app/main.jsbundle
+          test -s Payload/MagpieOmni.app/Assets.car
+          test -d Payload/MagpieOmni.app/T3NativeControlIcons.bundle
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          app = Path('Payload/MagpieOmni.app')
+          bundle = app / 'main.jsbundle'
+          magic = bundle.read_bytes()[:8].hex()
+          assert magic == 'c61fbc03c103191f', f'Expected Hermes bytecode, got {magic}'
+          inventory = json.loads((app / 'magpie-rn-resources.json').read_text())
+          assert inventory['module'] == 'T3Sessions' and inventory['entry'] == 'index.magpie.ts'
+          assert inventory['hermesMagic'] == magic
+          assert inventory['assets'], 'No packaged resources found'
+          for asset in inventory['assets']:
+              resource = (app / asset).resolve()
+              assert resource.is_relative_to(app.resolve()) and resource.is_file(), asset
+          print(f"Hermes magic: {magic}; bundle: {bundle.stat().st_size} bytes; resources: {len(inventory['assets'])}")
+          for entry in sorted(app.iterdir()):
+              size = sum(p.stat().st_size for p in entry.rglob('*') if p.is_file()) if entry.is_dir() else entry.stat().st_size
+              print(f'{size:12d}  {entry.name}')
+          PY
+          du -sh Payload/MagpieOmni.app Payload/MagpieOmni.app/PlugIns/TaskIsland.appex
           ditto -c -k --keepParent Payload MagpieOmni.ipa
           shasum -a 256 MagpieOmni.ipa > MagpieOmni.ipa.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

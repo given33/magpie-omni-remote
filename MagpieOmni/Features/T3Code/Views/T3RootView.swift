@@ -7,13 +7,12 @@ struct T3RootView: View {
         @Bindable var store = store
         MagpieNavigationContainer {
             Group {
-                if let session = store.session {
-                    OfficialWebView(model: store, session: session)
-                        .id(store.browserIdentity)
+                if let initialProps = store.rnInitialProps {
+                    T3ReactNativeTabView(initialProps: initialProps)
                         .overlay {
                             if !store.painted {
                                 ZStack {
-                                    Color(uiColor: OfficialWebView.background(store)).ignoresSafeArea()
+                                    Color(uiColor: .systemBackground).ignoresSafeArea()
                                     ProgressView().controlSize(.small)
                                 }
                             }

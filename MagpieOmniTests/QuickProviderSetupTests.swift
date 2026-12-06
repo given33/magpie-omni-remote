@@ -82,7 +82,7 @@ final class QuickProviderSetupTests: XCTestCase {
 
     func testSuccessfulSetupUsesOfficialEndpointsAndPersistsModels() async throws {
         var paths: [String] = []
-        let result = try await QuickProviderSetupService.run(base: "https://relay.invalid/", key: credential, name: "", groupID: nil) { endpoint in
+        let result = try await QuickProviderSetupService.run(base: "https://relay.invalid/", key: credential) { endpoint in
             paths.append(endpoint.path)
             switch endpoint.path {
             case "/api/providers": return self.json("{\"providers\":[{\"id\":\"relay-invalid\",\"name\":\"Existing\"}]}")
@@ -107,6 +107,7 @@ final class QuickProviderSetupTests: XCTestCase {
         XCTAssertEqual(paths, ["/api/providers", "/api/provider/detect", "/api/provider/save", "/api/provider/list", "/api/provider/models"])
         XCTAssertEqual(result.modelCount, 2)
         XCTAssertTrue(result.modelsConfigured)
+        XCTAssertFalse(result.groupAdded)
         XCTAssertNil(result.warning)
     }
 
@@ -137,6 +138,46 @@ final class QuickProviderSetupTests: XCTestCase {
         }
         XCTAssertEqual(saves, 1)
         XCTAssertFalse(result.modelsConfigured)
+        XCTAssertNotNil(result.warning)
+        XCTAssertFalse(result.warning!.contains(credential))
+    }
+
+    func testBlankOptionalGroupKeepsSmartRoutingWithoutGroupRequests() async throws {
+        for groupID in ["", "  \n "] {
+            var paths: [String] = []
+            let result = try await QuickProviderSetupService.run(base: "https://relay.invalid", key: credential, groupID: groupID) { endpoint in
+                paths.append(endpoint.path)
+                switch endpoint.path {
+                case "/api/providers": return self.json("{\"providers\":[]}")
+                case "/api/provider/detect": return self.json("{\"results\":[{\"protocol\":\"chat\",\"ok\":true}]}")
+                case "/api/provider/list": return self.json("{\"models\":[{\"id\":\"model-a\"}]}")
+                case "/api/provider/save", "/api/provider/models": return self.json("{}")
+                default: XCTFail("Smart routing must not read or mutate manual groups"); return self.json("{}")
+                }
+            }
+            XCTAssertEqual(paths, ["/api/providers", "/api/provider/detect", "/api/provider/save", "/api/provider/list", "/api/provider/models"])
+            XCTAssertTrue(result.modelsConfigured)
+            XCTAssertFalse(result.groupAdded)
+            XCTAssertNil(result.warning)
+        }
+    }
+
+    func testNoModelsKeepsProviderWithoutAttemptingManualGroupSetup() async throws {
+        var paths: [String] = []
+        let result = try await QuickProviderSetupService.run(base: "https://relay.invalid", key: credential) { endpoint in
+            paths.append(endpoint.path)
+            switch endpoint.path {
+            case "/api/providers": return self.json("{\"providers\":[]}")
+            case "/api/provider/detect": return self.json("{\"results\":[{\"protocol\":\"chat\",\"ok\":true}]}")
+            case "/api/provider/list": return self.json("{\"models\":[]}")
+            case "/api/provider/save", "/api/provider/models": return self.json("{}")
+            default: XCTFail("No manual group requests are needed"); return self.json("{}")
+            }
+        }
+        XCTAssertEqual(paths, ["/api/providers", "/api/provider/detect", "/api/provider/save", "/api/provider/list", "/api/provider/models"])
+        XCTAssertEqual(result.modelCount, 0)
+        XCTAssertTrue(result.modelsConfigured)
+        XCTAssertFalse(result.groupAdded)
         XCTAssertNotNil(result.warning)
         XCTAssertFalse(result.warning!.contains(credential))
     }

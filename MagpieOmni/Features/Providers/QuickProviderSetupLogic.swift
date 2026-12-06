@@ -84,10 +84,13 @@ struct QuickProviderSetupResult: Sendable {
 enum QuickProviderSetupService {
     typealias Send = @MainActor (Endpoint) async throws -> Data
 
-    static func run(base: String, key: String, name: String, groupID: String?, send: Send) async throws -> QuickProviderSetupResult {
+    // 默认只接入提供方并刷新模型，由 Magpie 自带的同模型智能路由调度。
+    // 手动路由组仅在用户明确指定时追加，不是接入前置条件。
+    static func run(base: String, key: String, name: String = "", groupID: String? = nil, send: Send) async throws -> QuickProviderSetupResult {
         let base = try QuickProviderSetupLogic.normalizeBaseURL(base)
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw QuickProviderSetupLogic.Failure.missingKey }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let groupID = groupID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let decoder = JSONDecoder()
         let catalog: ProvidersResponseDTO
         do { catalog = try decoder.decode(ProvidersResponseDTO.self, from: await send(.get("/api/providers"))) }
@@ -119,7 +122,7 @@ enum QuickProviderSetupService {
             configured = true
             if modelCount == 0 { warning = "提供方已保存，未发现聊天模型；可在提供方详情中手动配置模型。" }
         } catch { warning = "提供方已保存，模型刷新失败；请在提供方详情中重新获取模型。" }
-        if let groupID, configured, modelCount > 0 {
+        if let groupID, !groupID.isEmpty, configured, modelCount > 0 {
             do {
                 let groups = try decoder.decode(GroupsResponseDTO.self, from: await send(.get("/api/groups")))
                 guard let group = groups.groups.first(where: { $0.id == groupID && !$0.isAuto && $0.hidden != true && $0.disabled != true }) else { throw QuickProviderSetupLogic.Failure.catalog }
@@ -132,7 +135,7 @@ enum QuickProviderSetupService {
                 _ = try await send(.post("/api/groups/save", body: body))
                 groupAdded = true
             } catch { warning = "提供方与模型已配置，但加入所选路由组失败；请在路由组中重试。" }
-        } else if groupID != nil, modelCount == 0 {
+        } else if let groupID, !groupID.isEmpty, modelCount == 0 {
             warning = "提供方已保存，未发现聊天模型，尚未加入所选路由组。"
         }
         return QuickProviderSetupResult(name: request.name ?? id, protocols: QuickProviderSetupLogic.detectedProtocols(request),

@@ -36,6 +36,7 @@ struct RoutingView: View {
         let q = searchText.lowercased()
         return list.filter {
             ($0.model?.lowercased().contains(q) ?? false)
+                || ($0.actualProvider?.lowercased().contains(q) ?? false)
                 || ($0.provider?.lowercased().contains(q) ?? false)
                 || ($0.agent?.lowercased().contains(q) ?? false)
                 || ($0.group?.displayName.lowercased().contains(q) ?? false)
@@ -410,7 +411,7 @@ struct RoutingView: View {
 
                 // 第三行：提供商与调用时间
                 HStack(spacing: 8) {
-                    Text(MagpiePrivacyMask.maskCompositeSubline(route.provider ?? "—", isMasked: maskAccounts))
+                    Text(MagpiePrivacyMask.maskCompositeSubline(route.actualProvider ?? "—", isMasked: maskAccounts))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(MagpieTheme.textSecondary)
 
@@ -677,7 +678,7 @@ struct RoutingView: View {
                 .foregroundStyle(MagpieTheme.textPrimary)
                 .lineLimit(1)
 
-            Text(MagpiePrivacyMask.maskCompositeSubline(route.provider ?? "", isMasked: maskAccounts))
+            Text(MagpiePrivacyMask.maskCompositeSubline(route.actualProvider ?? "—", isMasked: maskAccounts))
                 .font(.system(size: 10.5))
                 .foregroundStyle(MagpieTheme.textSecondary)
 
@@ -951,7 +952,7 @@ struct RoutingRouteDetailSheet: View {
                         .foregroundStyle(MagpieTheme.textPrimary)
 
                     HStack(spacing: 6) {
-                        Text(MagpiePrivacyMask.maskCompositeSubline(route.provider ?? "—", isMasked: isMasked))
+                        Text(MagpiePrivacyMask.maskCompositeSubline(route.actualProvider ?? "—", isMasked: isMasked))
                         if let group = route.group {
                             Text("·")
                             Text(group.displayName)
@@ -1056,7 +1057,7 @@ struct RoutingRouteDetailSheet: View {
 
             VStack(spacing: 8) {
                 ForEach(Array(order.enumerated()), id: \.element.id) { index, cand in
-                    let isTarget = (cand.provider == route.provider) || (cand.name == route.provider)
+                    let isTarget = cand.id == route.actualCandidateID
 
                     HStack(spacing: 10) {
                         ZStack {
@@ -1080,7 +1081,7 @@ struct RoutingRouteDetailSheet: View {
                                     .foregroundStyle(MagpieTheme.textPrimary)
 
                                 if isTarget {
-                                    Text(String(localized: "最终命中"))
+                                    Text(route.isSuccess ? String(localized: "最终命中") : String(localized: "实际尝试"))
                                         .font(.system(size: 9, weight: .bold))
                                         .foregroundStyle(MagpieTheme.green)
                                         .padding(.horizontal, 5)

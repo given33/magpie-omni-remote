@@ -1,10 +1,10 @@
 import { files, read } from './repository-files.mjs';
-import { isOfficialContainer, auditOfficialContainer, officialWeb } from './t3-web-container.mjs';
+import { auditBrownfield, isBrownfieldModule, rnTabView } from './t3-web-container.mjs';
 
 const minimum = new Map();
 for (const symbol of `Glass glassEffect glassEffectID glassEffectUnion glassEffectTransition GlassEffectContainer glass glassProminent ToolbarSpacer tabBarMinimizeBehavior tabViewBottomAccessory safeAreaBar backgroundExtensionEffect buttonSizing UIGlassEffect UIGlassContainerEffect`.split(' ')) minimum.set(symbol, 26);
 for (const symbol of `Tab TabSection UITab UITabGroup sidebarAdaptable MeshGradient navigationTransition matchedTransitionSource zoom onScrollGeometryChange onScrollPhaseChange onScrollVisibilityChange onScrollTargetVisibilityChange ScrollPosition presentationSizing toolbarVisibility toolbarBackgroundVisibility TextRenderer textRenderer`.split(' ')) minimum.set(symbol, 18);
-const findings = auditOfficialContainer();
+const findings = auditBrownfield();
 let swiftFiles = 0, references = 0;
 // Mask comments and Swift strings, preserving offsets for diagnostics. Nested block comments and raw
 // multiline string literals are common in the upstream DTO tests.
@@ -38,9 +38,9 @@ function auditSwift(path, source) {
   swiftFiles++;
   const text = codeOnly(source);
   for (const match of text.matchAll(/^\s*(?:@[\w()]+\s+)*import\s+(?:(?:struct|class|enum|func|var|protocol|typealias)\s+)?(\w+)/gm)) {
-    if (!localAndSystemModules.has(match[1]) && !(isOfficialContainer(path) && match[1] === "Web" + "Kit")) findings.push(`${path}: unapproved Swift module ${match[1]}`);
+    if (!localAndSystemModules.has(match[1]) && !isBrownfieldModule(path, match[1])) findings.push(`${path}: unapproved Swift module ${match[1]}`);
   }
-  const scopes = [{ version: 17 }];
+  const scopes = [{ version: 18 }];
   let pending = 0, guardVersion = 0, line = 1, last = 0;
   const tokens = /(@available|#available)\s*\(\s*iOS\s+(\d+)(?:\.\d+)*\s*,[^)]*\)|\bguard\b|[{};]|[A-Za-z_]\w*/g;
   for (const m of text.matchAll(tokens)) {
@@ -62,17 +62,17 @@ function auditSwift(path, source) {
       references++;
       if (Math.max(current.version,pending) < minimum.get(word)) findings.push(`${path}:${line} ${word} requires iOS ${minimum.get(word)}`);
     }
-    if (/^(?:Web[K]it|WKWeb[V]iew)$/.test(word) && !isOfficialContainer(path)) findings.push(`${path}:${line} prohibited web framework`);
-    if (path.startsWith('MagpieOmni/') && path !== officialWeb && /^(?:UIViewRepresentable|UIViewControllerRepresentable)$/.test(word)) findings.push(`${path}:${line} non-SwiftUI presentation`);
+    if (/^(?:Web[K]it|WKWeb[V]iew)$/.test(word)) findings.push(`${path}:${line} prohibited web framework`);
+    if (path.startsWith('MagpieOmni/') && path !== rnTabView && /^(?:UIViewRepresentable|UIViewControllerRepresentable)$/.test(word)) findings.push(`${path}:${line} non-SwiftUI presentation`);
   }
 }
 for (const path of files()) {
   if (path.endsWith('.swift')) auditSwift(path,read(path).toString('utf8'));
-  if (/(?:^|\/)(?:Podfile(?:\.lock)?|Cartfile(?:\.resolved)?|Package\.resolved)$|\.(?:xcframework|framework)\//.test(path)) findings.push(`${path}: external package artifact`);
+  if (path !== 'Podfile' && /(?:^|\/)(?:Podfile(?:\.lock)?|Cartfile(?:\.resolved)?|Package\.resolved)$|\.(?:xcframework|framework)\//.test(path)) findings.push(`${path}: external package artifact`);
   if (path.endsWith('Package.swift') && /\.package\s*\((?!\s*(?:name\s*:\s*"[^"\n]+"\s*,\s*)?path\s*:\s*"(?!\/|[A-Z]:|\.\.\/))/.test(read(path).toString())) findings.push(`${path}: only repository-local package dependencies permitted`);
   if (/\.ya?ml$/.test(path) && (path === 'project.yml' || !path.startsWith('.github/'))) {
     const yaml = read(path).toString().replace(/^\s*#.*$/gm,'');
-    if (path === 'project.yml' && !/deploymentTarget:\s*\n\s+iOS:\s*["']17\.0["']/.test(yaml)) findings.push(`${path}: expected iOS 17.0`);
+    if (path === 'project.yml' && !/deploymentTarget:\s*\n\s+iOS:\s*["']18\.0["']/.test(yaml)) findings.push(`${path}: expected iOS 18.0`);
     if (/\b(?:url|github|carthage|framework|binaryTarget)\s*:|\bXCRemoteSwiftPackageReference\b/i.test(yaml)) findings.push(`${path}: external project dependency`);
   }
 }

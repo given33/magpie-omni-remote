@@ -195,6 +195,32 @@ struct GatewayRouteDTO: Decodable, Sendable, Identifiable, Hashable {
         self.usage = try? c.decodeIfPresent([GatewayUsageItemDTO].self, forKey: .usage)
     }
 
+    /// 顶层 provider 可能只是路由组首成员，实际提供方以执行记录为准。
+    var actualProvider: String? {
+        func nonempty(_ value: String?) -> String? {
+            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+            return value
+        }
+
+        // 优先成功的尝试；重试仍在进行或全部失败时显示最后一次实际尝试。
+        let attempt = tries?.last(where: {
+            guard let status = $0.status else { return false }
+            return (200..<300).contains(status) && nonempty($0.error) == nil
+        }) ?? tries?.last
+        if let value = nonempty(attempt?.id) ?? nonempty(attempt?.provider) { return value }
+        if let value = usage?.reversed().compactMap({ nonempty($0.provider) }).first { return value }
+        // 有执行记录但缺少身份时宁可显示未知，也不把计划中的提供方当作实际提供方。
+        guard (tries?.isEmpty ?? true) && (usage?.isEmpty ?? true) else { return nil }
+        return nonempty(provider)
+    }
+
+    /// 同一匹配结果供实时舞台与详情复用；精确 ID 优先于提供方别名。
+    var actualCandidateID: String? {
+        guard let actualProvider, let order else { return nil }
+        return order.first(where: { $0.id == actualProvider })?.id
+            ?? order.first(where: { $0.provider == actualProvider || $0.name == actualProvider })?.id
+    }
+
     /// 实际发往上游厂商的模型 ID（当与 `model` 不同时展示，upstream `Try.Wire`）。
     var effectiveWireModel: String? {
         guard let wire = tries?.last(where: { !($0.wire ?? "").isEmpty })?.wire,
