@@ -18,6 +18,40 @@ ENV['PROJECT_ROOT'] = File.join(mobile_root, '.generated/magpie-bundle')
 raise 'Prepare the Magpie bundle config before pod install' unless File.file?(File.join(ENV['PROJECT_ROOT'], 'app.json'))
 
 require File.join(mobile_root, 'node_modules/expo/scripts/autolinking')
+
+excluded_modules = lock.fetch('excludedNativeModules')
+if defined?(Expo::PrecompiledModules)
+  # Expo 58's secondary resolver assumes a conventional <app>/ios Podfile.
+  # Anchor only its package discovery to the RN app; keep CocoaPods at host_root.
+  Expo::PrecompiledModules.singleton_class.prepend(Module.new do
+    define_method(:invoke_autolinking) do |subcommand, platform:|
+      args = ['node', '--no-warnings', '--eval', "require('expo/bin/autolinking')",
+              'expo-modules-autolinking', subcommand, '--platform', platform, '--json',
+              '--project-root', mobile_root, '--exclude', *excluded_modules]
+      args.concat(['--source-dir', host_root]) if subcommand == 'react-native-config'
+      stdout, stderr, status = Open3.capture3(*args, :chdir => mobile_root)
+      raise "expo-modules-autolinking #{subcommand} failed: #{stderr}" unless status.success?
+
+      JSON.parse(stdout)
+    end
+
+    # Repo detection and standalone SPM output roots must not use the host's parent.
+    define_method(:find_repo_root) do |start_dir = nil|
+      super(start_dir || mobile_root)
+    end
+
+    define_method(:scan_node_modules_configs) do |_project_root|
+      super(mobile_root)
+    end
+
+    define_method(:resolve_external_package_root) do |npm_package, _repo_root|
+      react_native_config.dig('dependencies', npm_package, 'root') ||
+        File.join(mobile_root, 'node_modules', npm_package)
+    end
+
+    private :invoke_autolinking, :find_repo_root, :scan_node_modules_configs, :resolve_external_package_root
+  end)
+end
 require File.join(mobile_root, 'node_modules/react-native/scripts/react_native_pods')
 
 ENV['RCT_NEW_ARCH_ENABLED'] = '1'
@@ -27,7 +61,6 @@ platform :ios, '18.0'
 project 'MagpieOmni.xcodeproj'
 prepare_react_native_project!
 
-excluded_modules = lock.fetch('excludedNativeModules')
 react_native_path = File.join(mobile_root, 'node_modules/react-native')
 
 target 'MagpieOmni' do
