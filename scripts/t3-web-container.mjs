@@ -81,7 +81,7 @@ export function auditBrownfield() {
       if (/^\s*pod\s*[("']/m.test(text)) warn(manifest, 'unapproved direct native module');
     } else {
       const gems = [...text.matchAll(/^\s*gem\s+["']([^"']+)["'],\s*["']([^"']+)["']/gm)].map(m => [m[1], m[2]]);
-      if (JSON.stringify(gems) !== JSON.stringify([['cocoapods', '1.16.2'], ['xcodeproj', '1.27.0']])) warn(manifest, 'unapproved build dependency');
+      if (JSON.stringify(gems) !== JSON.stringify([['cocoapods', '1.16.2'], ['xcodeproj', '1.27.0'], ['nkf', '0.2.0']])) warn(manifest, 'unapproved build dependency');
     }
   }
   for (const path of present) {
