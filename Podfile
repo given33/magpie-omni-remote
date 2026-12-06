@@ -53,6 +53,42 @@ if defined?(Expo::PrecompiledModules)
     private :invoke_autolinking, :find_repo_root, :scan_node_modules_configs, :resolve_external_package_root
   end)
 end
+
+# Expo 58 otherwise discovers packages from the host instead of the RN app,
+# and does not propagate provider-generation failures from pod install.
+Expo::AutolinkingManager.prepend(Module.new do
+  define_method(:generate_modules_provider_command_args) do |target_name, target_path|
+    args = super(target_name, target_path)
+    unless args.include?('--project-root')
+      args.insert(args.index('--packages') || args.length, '--project-root', mobile_root)
+    end
+    args
+  end
+
+  define_method(:generate_modules_provider) do |target_name, target_path|
+    stdout, stderr, status = Open3.capture3(*generate_modules_provider_command_args(target_name, target_path), :chdir => mobile_root)
+    unless status.success? && File.file?(target_path)
+      raise "Expo modules provider generation failed (exit #{status.exitstatus}, output: #{target_path}):\n#{stderr}\nstdout:\n#{stdout}"
+    end
+  end
+end)
+
+# The Xcode phase runs separately from CocoaPods and needs the same app root
+# and module resolution path. Fail closed if Expo changes the script template.
+Expo::ProjectIntegrator.singleton_class.prepend(Module.new do
+  define_method(:generate_support_script) do |autolinking_manager, target_name, modules_provider_path, entitlement_path|
+    script = super(autolinking_manager, target_name, modules_provider_path, entitlement_path)
+    script = script.sub("set -eo pipefail\n") do |header|
+      "#{header}export NODE_PATH=\"#{File.join(mobile_root, 'node_modules')}:${NODE_PATH:-}\"\n"
+    end
+    script = script.sub('--app-root ') { "--project-root \"#{mobile_root}\" --app-root " }
+    unless script.include?('export NODE_PATH=') && script.include?('--project-root ')
+      raise 'Expo modules provider support script is missing NODE_PATH or --project-root'
+    end
+    script
+  end
+end)
+
 require File.join(mobile_root, 'node_modules/react-native/scripts/react_native_pods')
 
 ENV['RCT_NEW_ARCH_ENABLED'] = '1'
@@ -107,6 +143,19 @@ target 'MagpieOmni' do
         configuration.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
         # GhosttyKit ships arm64 device and simulator slices, no x86_64 slice.
         configuration.build_settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64'
+      end
+    end
+    # Only undeclared podspec versions need a fallback from the Swift 6 host.
+    # Keep every explicit Expo/T3 pod version and the app/test targets unchanged.
+    installer.pod_targets.each do |pod_target|
+      next unless pod_target.root_spec.swift_versions.empty?
+
+      native_target = installer.pods_project.targets.find { |target| target.name == pod_target.label } ||
+        installer.pods_project.targets.find { |target| target.name == pod_target.name }
+      next unless native_target
+
+      native_target.build_configurations.each do |configuration|
+        configuration.build_settings['SWIFT_VERSION'] = '5.0'
       end
     end
     installer.aggregate_targets.map(&:user_project).uniq.each do |user_project|
