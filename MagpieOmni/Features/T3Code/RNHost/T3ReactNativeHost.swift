@@ -81,7 +81,10 @@ final class T3ReactNativeHost {
 
     func setModalPresenter(_ presenter: UIViewController?) {
 #if canImport(Expo) && canImport(React)
-        (persistentRootView as? RCTSurfaceHostingProxyRootView)?.reactViewController = presenter
+        if let root = persistentRootView as? RCTSurfaceHostingProxyRootView,
+           root.responds(to: NSSelectorFromString("setReactViewController:")) {
+            root.setValue(presenter, forKey: "reactViewController")
+        }
 #endif
     }
 }
@@ -124,9 +127,13 @@ extension MagpieHostInitialProps {
         precondition(http.scheme == "https")
         precondition(ws.scheme == "wss")
         // Authentication belongs to RNBridge/Keychain, never to surface props.
-        precondition([http, ws].allSatisfy {
-            $0.host != nil && $0.user == nil && $0.password == nil && $0.query == nil && $0.fragment == nil
-        }, "T3 host URLs must not carry credentials, queries or fragments")
+        [http, ws].forEach {
+            precondition($0.host != nil, "T3 host URLs must not carry credentials, queries or fragments")
+            precondition($0.user == nil, "T3 host URLs must not carry credentials, queries or fragments")
+            precondition($0.password == nil, "T3 host URLs must not carry credentials, queries or fragments")
+            precondition($0.query == nil, "T3 host URLs must not carry credentials, queries or fragments")
+            precondition($0.fragment == nil, "T3 host URLs must not carry credentials, queries or fragments")
+        }
         var result: [String: Any] = [
             "embeddedMode": "magpie-omni", "hostId": hostId,
             "environmentId": environmentId, "hostLabel": hostLabel,
