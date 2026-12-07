@@ -130,7 +130,7 @@ target 'MagpieOmni' do
   )
 
   target 'MagpieOmniTests' do
-    inherit! :complete
+    inherit! :search_paths
   end
 
   # TaskIsland is deliberately outside this target tree: it does not link RN/Expo.
