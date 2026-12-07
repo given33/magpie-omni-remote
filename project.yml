@@ -135,6 +135,8 @@ targets:
       base:
         CODE_SIGN_ENTITLEMENTS: MagpieOmniTests/MagpieOmniTests.entitlements
         GENERATE_INFOPLIST_FILE: true
+        # Expo's configure script reads the separate pnpm workspace for the test target too.
+        ENABLE_USER_SCRIPT_SANDBOXING: false
   TaskIsland:
     type: app-extension
     platform: iOS
