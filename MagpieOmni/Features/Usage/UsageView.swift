@@ -19,11 +19,19 @@ struct UsageView: View {
     private enum ActiveSheet: Identifiable {
         case request(UsageLedgerRowDTO)
         case quotaOrder
+        case quotaHistory
+        case mcpUsage
+        case quickPrice(String)
+        case deletedProviders
 
         var id: String {
             switch self {
             case .request(let row): return "req:\(row.id)"
             case .quotaOrder: return "quotaOrder"
+            case .quotaHistory: return "quotaHistory"
+            case .mcpUsage: return "mcpUsage"
+            case .quickPrice(let model): return "quickPrice:\(model)"
+            case .deletedProviders: return "deletedProviders"
             }
         }
     }
@@ -113,7 +121,7 @@ struct UsageView: View {
                     Menu {
                         Button {
                             if let client = app.client {
-                                Task { await viewModel.reloadForTab(client: client) }
+                                Task { await viewModel.reloadForTab(client: client, app: app) }
                             }
                         } label: {
                             Label(String(localized: "刷新"), systemImage: "arrow.clockwise")
@@ -126,6 +134,32 @@ struct UsageView: View {
                                 Label(String(localized: "调整额度卡片顺序…"), systemImage: "arrow.up.arrow.down")
                             }
                         }
+
+                        Button {
+                            activeSheet = .quotaHistory
+                        } label: {
+                            Label(String(localized: "配额走势与每日签到…"), systemImage: "chart.xyaxis.line")
+                        }
+
+                        Button {
+                            activeSheet = .mcpUsage
+                        } label: {
+                            Label(String(localized: "MCP 工具调用统计…"), systemImage: "wrench.and.screwdriver")
+                        }
+
+                        Button {
+                            activeSheet = .quickPrice("")
+                        } label: {
+                            Label(String(localized: "未定价模型快速定价…"), systemImage: "dollarsign.circle")
+                        }
+
+                        Button {
+                            activeSheet = .deletedProviders
+                        } label: {
+                            Label(String(localized: "已删除提供方用量归并…"), systemImage: "arrow.triangle.merge")
+                        }
+
+                        Divider()
 
                         Button {
                             exportLedger()
@@ -244,7 +278,7 @@ struct UsageView: View {
             .task(id: loadKey) {
                 guard let client = app.client else { return }
                 viewModel.serverTimeZone = app.state?.settings?.timeZone ?? ""
-                await viewModel.reloadForTab(client: client)
+                await viewModel.reloadForTab(client: client, app: app)
                 if viewModel.tab == .requests {
                     viewModel.startTraffic(client: client)
                 } else {
@@ -256,7 +290,7 @@ struct UsageView: View {
             }
             .refreshable {
                 if let client = app.client {
-                    await viewModel.reloadForTab(client: client)
+                    await viewModel.reloadForTab(client: client, app: app)
                 }
             }
             .overlay {
@@ -267,7 +301,15 @@ struct UsageView: View {
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .request(let row):
-                    UsageRequestDetailSheet(row: row, isMasked: maskAccounts, currency: app.currency)
+                    UsageRequestDetailSheet(row: row, viewModel: viewModel, isMasked: maskAccounts, currency: app.currency)
+                case .quotaHistory:
+                    UsageQuotaHistorySheet(viewModel: viewModel)
+                case .mcpUsage:
+                    UsageMCPActivitySheet(viewModel: viewModel)
+                case .quickPrice(let model):
+                    UsageUnpricedQuickPriceSheet(viewModel: viewModel, initialModel: model)
+                case .deletedProviders:
+                    UsageDeletedProvidersSheet(viewModel: viewModel)
                 case .quotaOrder:
                     MagpieOrderSheet(
                         title: String(localized: "订阅额度顺序"),
@@ -411,7 +453,7 @@ struct UsageView: View {
 
                         Button {
                             if let client = app.client {
-                                Task { await viewModel.reloadForTab(client: client) }
+                                Task { await viewModel.reloadForTab(client: client, app: app) }
                             }
                         } label: {
                             Image(systemName: "arrow.clockwise")
@@ -2254,6 +2296,7 @@ private struct TokenDistributionChart: View {
 // MARK: - 请求详情面板 (UsageRequestDetailSheet)
 private struct UsageRequestDetailSheet: View {
     let row: UsageLedgerRowDTO
+    var viewModel: UsageViewModel? = nil
     var isMasked: Bool = false
     var currency: MagpieCurrency = .usd
     @Environment(\.dismiss) private var dismiss
@@ -2320,6 +2363,10 @@ private struct UsageRequestDetailSheet: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .magpieCard()
+
+                    if let viewModel, (row.session?.isEmpty == false) {
+                        UsageRequestContentSection(row: row, viewModel: viewModel)
+                    }
                 }
                 .padding(16)
             }

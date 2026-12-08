@@ -9,6 +9,10 @@ final class SessionsManageViewModel {
     var selectedAgent: String?
     var relocationPreview: ClaudeRelocationResultDTO?
     var relocationCompleted: ClaudeRelocationResultDTO?
+    var searchHits: [SessionManageSearchHitDTO] = []
+    var searchUnread = false
+    var isSearching = false
+    var codexMigrateResult: CodexProviderMigrateResultDTO?
     var isLoading = false
     var isSaving = false
     var errorMessage: String?
@@ -96,6 +100,58 @@ final class SessionsManageViewModel {
             } else {
                 relocationCompleted = res
                 relocationPreview = nil
+                MagpieHaptics.success()
+            }
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    /// 按当前选中的 Agent 在服务端搜索会话内容（`GET /api/sessions/search`）。
+    func searchSessions(client: MagpieAPIClient, agent: String, query: String) async {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !agent.isEmpty, q.count >= 2 else {
+            searchHits = []
+            searchUnread = false
+            return
+        }
+        isSearching = true
+        defer { isSearching = false }
+        do {
+            let res: SessionManageSearchResponseDTO = try await client.send(
+                .get("/api/sessions/search", query: [
+                    URLQueryItem(name: "agent", value: agent),
+                    URLQueryItem(name: "q", value: q)
+                ]),
+                as: SessionManageSearchResponseDTO.self,
+                timeout: 30
+            )
+            searchHits = res.hits
+            searchUnread = res.unread == true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    /// 迁移 Codex 会话记录的提供方归属（`POST /api/sessions/codex-provider`）。
+    func migrateCodexProvider(client: MagpieAPIClient, ids: [String], to targetProvider: String) async -> CodexProviderMigrateResultDTO? {
+        guard !ids.isEmpty else { return nil }
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Move: Encodable { let id: String; let to: String }
+            struct Body: Encodable { let moves: [Move] }
+            let moves = ids.map { Move(id: $0, to: targetProvider) }
+            let res: CodexProviderMigrateResultDTO = try await client.send(
+                .post("/api/sessions/codex-provider", body: Body(moves: moves)),
+                as: CodexProviderMigrateResultDTO.self,
+                timeout: 60
+            )
+            codexMigrateResult = res
+            if !res.moved.isEmpty {
                 MagpieHaptics.success()
             }
             return res

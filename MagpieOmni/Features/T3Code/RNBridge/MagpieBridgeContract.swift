@@ -39,6 +39,7 @@ struct MagpieBridgeFetchResponse: Codable, Sendable {
   let status: Int
   let headers: [String: String]
   let bodyBase64: String
+  var bodyText: String? = nil
 }
 struct MagpieBridgeDownloadRequest: Codable, Sendable {
   let requestId: String
@@ -115,4 +116,65 @@ enum MagpieBridgeError: String, Error, LocalizedError, Sendable {
   case unavailable, invalidRequest, staleGeneration, identityRejected, permissionDenied
   case transportFailed, redirectRejected, pinRejected, cancelled, invalidFile
   var errorDescription: String? { "Magpie bridge: " + rawValue }
+}
+
+struct MagpieWebSurfaceRequest: Codable, Sendable {
+  let hostId: String
+  let generation: Int
+  let routePath: String
+}
+struct MagpieWebSurfaceResponse: Codable, Sendable {
+  let url: String
+}
+
+// Typed events cross actors before creating the Expo dictionary on MainActor.
+protocol MagpieBridgeEventPayload: Encodable, Sendable {
+  var hostId: String { get }
+  var generation: Int { get }
+  var dictionary: [String: Any] { get }
+}
+extension MagpieHostInitialProps: MagpieBridgeEventPayload {}
+extension MagpieBridgeSocketEvent: MagpieBridgeEventPayload {
+  var dictionary: [String: Any] {
+    var result: [String: Any] = ["socketId": socketId, "hostId": hostId, "generation": generation]
+    if let data { result["data"] = data }
+    if let isBinary { result["isBinary"] = isBinary }
+    if let code { result["code"] = code }
+    return result
+  }
+}
+extension MagpieBridgeSocketClose: MagpieBridgeEventPayload {
+  var dictionary: [String: Any] {
+    var result: [String: Any] = ["socketId": socketId, "hostId": hostId, "generation": generation, "code": code]
+    if let reason { result["reason"] = reason }
+    return result
+  }
+}
+extension MagpieBridgeDictationEvent: MagpieBridgeEventPayload {
+  var dictionary: [String: Any] {
+    var result: [String: Any] = ["requestId": requestId, "hostId": hostId, "generation": generation, "type": type]
+    if let text { result["text"] = text }
+    if let level { result["level"] = level }
+    if let code { result["code"] = code }
+    return result
+  }
+}
+extension MagpieBridgeFetchResponse {
+  var dictionary: [String: Any] {
+    var result: [String: Any] = ["requestId": requestId, "hostId": hostId, "generation": generation,
+      "status": status, "headers": headers, "bodyBase64": bodyBase64]
+    if let bodyText { result["bodyText"] = bodyText }
+    return result
+  }
+}
+extension MagpieBridgeDownloadResponse {
+  var dictionary: [String: Any] {
+    var result: [String: Any] = ["requestId": requestId, "hostId": hostId, "generation": generation,
+      "fileUri": fileUri, "byteLength": byteLength]
+    if let mimeType { result["mimeType"] = mimeType }
+    return result
+  }
+}
+extension MagpieWebSurfaceResponse {
+  var dictionary: [String: Any] { ["url": url] }
 }

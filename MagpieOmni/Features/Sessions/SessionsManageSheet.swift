@@ -13,6 +13,9 @@ struct SessionsManageSheet: View {
     @State private var relocateFrom = ""
     @State private var relocateTo = ""
     @State private var relocateWSL = ""
+    @State private var sessionSearchText = ""
+    @State private var showingCodexMigrate = false
+    @State private var codexTargetProvider = "magpie"
 
     var body: some View {
         NavigationStack {
@@ -73,6 +76,17 @@ struct SessionsManageSheet: View {
                 Button(String(localized: "取消"), role: .cancel) {}
             } message: {
                 Text(String(localized: "所有 Agent 的会话都会被移入回收站。"))
+            }
+            .alert(String(localized: "迁移 Codex 会话提供方"), isPresented: $showingCodexMigrate) {
+                TextField(String(localized: "目标 provider ID（如 magpie / openai）"), text: $codexTargetProvider)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                Button(String(localized: "开始迁移")) {
+                    migrateSelectedCodexSessions()
+                }
+                Button(String(localized: "取消"), role: .cancel) {}
+            } message: {
+                Text(String(localized: "Codex 历史列表仅展示当前提供方归属的会话。将选中的 \(selectedIDs.count) 个会话迁移到指定提供方（自动保留备份）。"))
             }
         }
     }
@@ -297,6 +311,9 @@ struct SessionsManageSheet: View {
                 ForEach(viewModel.agents) { agent in
                     Button {
                         selectedIDs = []
+                        sessionSearchText = ""
+                        viewModel.searchHits = []
+                        viewModel.codexMigrateResult = nil
                         guard let client = app.client else { return }
                         Task { await viewModel.load(client: client, agent: agent.agent) }
                     } label: {
@@ -344,6 +361,86 @@ struct SessionsManageSheet: View {
                 }
             }
 
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(MagpieTheme.textMuted)
+                TextField(String(localized: "按当前 Agent 搜索会话全文（至少 2 个字）…"), text: $sessionSearchText)
+                    .font(.caption)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { runSessionSearch() }
+                if viewModel.isSearching {
+                    ProgressView().controlSize(.mini)
+                } else if !sessionSearchText.isEmpty {
+                    Button {
+                        sessionSearchText = ""
+                        viewModel.searchHits = []
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(MagpieTheme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(MagpieTheme.cardSecondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            if !viewModel.searchHits.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(String(localized: "全文命中 \(viewModel.searchHits.count) 个会话"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(MagpieTheme.accent)
+                    ForEach(viewModel.searchHits.prefix(15)) { hit in
+                        Button {
+                            if selectedIDs.contains(hit.id) {
+                                selectedIDs.remove(hit.id)
+                            } else {
+                                selectedIDs.insert(hit.id)
+                            }
+                        } label: {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: selectedIDs.contains(hit.id) ? "checkmark.circle.fill" : "circle")
+                                    .font(.caption)
+                                    .foregroundStyle(selectedIDs.contains(hit.id) ? MagpieTheme.accent : MagpieTheme.border)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(hit.id)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(MagpieTheme.textMuted)
+                                    Text("\(hit.before ?? "")\(hit.match ?? "")\(hit.after ?? "")")
+                                        .font(.caption2)
+                                        .foregroundStyle(MagpieTheme.textSecondary)
+                                        .lineLimit(2)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(8)
+                            .background(MagpieTheme.cardSecondary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if let migrate = viewModel.codexMigrateResult {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !migrate.moved.isEmpty {
+                        Text(String(localized: "已迁移 \(migrate.moved.count) 个 Codex 会话。"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(MagpieTheme.green)
+                    }
+                    if !migrate.refused.isEmpty {
+                        Text(String(localized: "\(migrate.refused.count) 个会话未能迁移：\(migrate.refused.first?.error ?? "")"))
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.amber)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .magpieCard(padding: 10)
+            }
+
             if viewModel.isLoading && viewModel.sessions.isEmpty {
                 ProgressView(String(localized: "读取会话…"))
                     .frame(maxWidth: .infinity)
@@ -365,6 +462,14 @@ struct SessionsManageSheet: View {
                             .font(.caption.weight(.medium))
                             .foregroundStyle(MagpieTheme.textSecondary)
                         Spacer()
+                        if viewModel.selectedAgent == "codex" {
+                            Button(String(localized: "迁移提供方…")) {
+                                showingCodexMigrate = true
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                         Button(String(localized: "删除")) {
                             confirmingDelete = true
                         }
@@ -484,6 +589,25 @@ struct SessionsManageSheet: View {
         Task {
             await viewModel.delete(client: client, agent: agent, ids: ids)
             await viewModel.load(client: client, agent: agent)
+        }
+    }
+
+    private func runSessionSearch() {
+        guard let client = app.client, let agent = viewModel.selectedAgent else { return }
+        Task {
+            await viewModel.searchSessions(client: client, agent: agent, query: sessionSearchText)
+        }
+    }
+
+    private func migrateSelectedCodexSessions() {
+        guard let client = app.client else { return }
+        let ids = Array(selectedIDs)
+        let target = codexTargetProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ids.isEmpty, !target.isEmpty else { return }
+        Task {
+            _ = await viewModel.migrateCodexProvider(client: client, ids: ids, to: target)
+            selectedIDs = []
+            await viewModel.load(client: client, agent: "codex")
         }
     }
 }

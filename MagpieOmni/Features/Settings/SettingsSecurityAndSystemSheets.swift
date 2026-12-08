@@ -104,6 +104,34 @@ struct SettingsSecuritySheet: View {
                         if let certErr = hs.certError, !certErr.isEmpty {
                             Text(certErr).font(.caption2).foregroundStyle(MagpieTheme.red)
                         }
+                        if let saved = hs.saved, !saved.isEmpty {
+                            Text(String(localized: "已保存 CA 证书：\(saved)"))
+                                .font(.caption2)
+                                .foregroundStyle(MagpieTheme.green)
+                        }
+                        Button {
+                            guard let client = app.client else { return }
+                            Task {
+                                if let updated = await viewModel.exportHTTPSCA(client: client) {
+                                    httpsState = updated
+                                }
+                            }
+                        } label: {
+                            Label(String(localized: "导出根证书 (magpie-ca.crt) 到服务器"), systemImage: "doc.badge.arrow.up")
+                        }
+                        .disabled(viewModel.isSaving)
+
+                        Button {
+                            guard let client = app.client else { return }
+                            Task {
+                                if let updated = await viewModel.trustHTTPS(client: client, on: true) {
+                                    httpsState = updated
+                                }
+                            }
+                        } label: {
+                            Label(String(localized: "在宿主机系统信任此根证书"), systemImage: "checkmark.shield")
+                        }
+                        .disabled(viewModel.isSaving)
                     }
                 } header: {
                     Text("HTTPS")
@@ -395,6 +423,26 @@ struct SettingsPrivacyModelSheet: View {
                         }
                     }
 
+                    if let devices = st.devices, !devices.isEmpty {
+                        Section {
+                            Picker(String(localized: "计算设备 (GPU / CPU)"), selection: Binding(
+                                get: { st.runOn ?? "" },
+                                set: { dev in run(action: "device", device: dev) }
+                            )) {
+                                Text(String(localized: "自动选择")).tag("")
+                                Text("CPU").tag("cpu")
+                                ForEach(devices) { dev in
+                                    Text(dev.displayName).tag(dev.id)
+                                }
+                            }
+                            .disabled(viewModel.isSaving)
+                        } header: {
+                            Text(String(localized: "隐私过滤运行设备"))
+                        } footer: {
+                            Text(String(localized: "如本地模型占用显示 GPU 导致卡顿，可切换至 CPU 或指定独立显卡。"))
+                        }
+                    }
+
                     Section {
                         HStack {
                             TextField(
@@ -452,10 +500,16 @@ struct SettingsPrivacyModelSheet: View {
         }
     }
 
-    private func run(action: String, model: String = "", score: Double = 0) {
+    private func run(action: String, model: String = "", score: Double = 0, device: String = "") {
         guard let client = app.client else { return }
         Task {
-            if let updated = await viewModel.postPrivacyModel(client: client, action: action, model: model, score: score) {
+            if let updated = await viewModel.postPrivacyModel(
+                client: client,
+                action: action,
+                model: model,
+                score: score,
+                device: device
+            ) {
                 state = updated
             }
         }

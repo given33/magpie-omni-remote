@@ -1,9 +1,78 @@
+import CryptoKit
 import Foundation
 import T3MobileCore
 import XCTest
 @testable import MagpieOmni
 
 final class T3DomainTests: XCTestCase {
+    @MainActor func testConcurrentRefreshSharesTheProbeAndReusesItsFreshSuccess() async throws {
+        actor Measurement {
+            var calls = 0
+            private var resume: CheckedContinuation<Void, Never>?
+            func sample(endpoint: T3MobileCore.Endpoint, started: XCTestExpectation) async -> T3Health {
+                calls += 1
+                if calls == 1 {
+                    await withCheckedContinuation { continuation in
+                        resume = continuation
+                        started.fulfill()
+                    }
+                }
+                return T3Health(probe: Probe(endpoint: endpoint, latencyMs: 8, upstreamOk: true), sync: nil, lost: false)
+            }
+            func finish() { resume?.resume(); resume = nil }
+        }
+        let counter = Measurement(), endpoint = try T3MobileCore.Endpoint("desk.invalid")
+        let started = expectation(description: "first measurement suspended")
+        let joined = expectation(description: "second caller entered refresh")
+        let node = PairedHost(host: HostIdentity(id: "desk", name: "Fixture", role: .local), hosts: ["desk.invalid"],
+                              fingerprint: Fingerprint.encode(Data(repeating: 9, count: 32)),
+                              deviceId: "device", token: UUID().uuidString, family: nil)
+        let suite = "T3DomainTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = T3DomainStore(defaults: defaults, loadPairs: { [node] }, loadGrants: { [:] }) { _ in
+            await counter.sample(endpoint: endpoint, started: started)
+        }
+        let first = Task { await store.refresh(node, force: true) }
+        await fulfillment(of: [started], timeout: 2)
+        let second = Task { @MainActor in
+            joined.fulfill()
+            return await store.refresh(node, force: true)
+        }
+        await fulfillment(of: [joined], timeout: 2)
+        await counter.finish()
+        let results = await [first.value, second.value]
+        XCTAssertTrue(results.allSatisfy { $0.health == .online })
+        _ = await store.refresh(node)
+        let calls = await counter.calls
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testFastRoutePersistsOnlyDigestsAndPrioritizesColdStartWinner() async throws {
+        let domain = "FastRouteTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let id = "fixture-node", first = "https://first.invalid", winner = "https://winner.invalid"
+        let routes = T3Health.Routes(suiteName: domain)
+        await routes.record(winner, for: id)
+        let digest: (String) -> String = {
+            SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let stored = try XCTUnwrap(defaults.persistentDomain(forName: domain))
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored["t3.fastRoute." + digest(id)] as? String, digest(winner))
+        XCTAssertFalse(String(describing: stored).contains(id))
+        XCTAssertFalse(String(describing: stored).contains(winner))
+        XCTAssertFalse(String(describing: stored).contains("https://"))
+        let cold = T3Health.Routes(suiteName: domain)
+        let addresses = await cold.prioritized([first, winner], for: id)
+        XCTAssertEqual(addresses, [winner, first])
+        let removed = await cold.prioritized([first], for: id)
+        XCTAssertEqual(removed, [first])
+        let isolated = await cold.prioritized([first, winner], for: "another-node")
+        XCTAssertEqual(isolated, [first, winner])
+    }
+
     func testPairLinksPinAndIdentity() throws {
         let pin = "XNJS-wzokyQ2-vjM0QQJgbie5K1rn-niorfnGqyyfNM"
         let url = "t3mobile://pair?v=1&id=desk&name=Desk&role=local&hosts=host.invalid&pin=" + pin + "&code=" + String(repeating: "a", count: 24)
@@ -38,7 +107,10 @@ final class T3DomainTests: XCTestCase {
         XCTAssertFalse(T3Method.attachmentsCreateUploadUrl.permitted(actions: false, terminal: false))
         XCTAssertTrue(T3Method.orchestrationDispatchCommand.permitted(actions: true, terminal: false))
         XCTAssertFalse(T3Method.terminalOpen.permitted(actions: true, terminal: false))
-        XCTAssertNil(T3Method(rawValue: "projects.readFile"))
+        XCTAssertEqual(T3Method(rawValue: "projects.readFile"), .projectsReadFile)
+        XCTAssertTrue(T3Method.projectsReadFile.permitted(actions: false, terminal: false))
+        XCTAssertNil(T3Method(rawValue: "server.updateSettings"))
+        XCTAssertNil(T3Method(rawValue: "secrets.answerRequest"))
         XCTAssertEqual(Wire.handoffRoute("/env/thread-a", environment: "env"), "/env/thread-a")
         for path in ["//host.invalid/path", "/elsewhere/thread-a", "/env/%2Fsecret", "/relay-inbox/x/y", "/env/a?x"] {
             XCTAssertNil(Wire.handoffRoute(path, environment: "env"))

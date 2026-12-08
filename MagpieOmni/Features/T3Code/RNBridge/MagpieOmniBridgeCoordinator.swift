@@ -4,6 +4,7 @@ import T3MobileCore
 @MainActor final class MagpieOmniBridgeCoordinator {
   static let shared = MagpieOmniBridgeCoordinator()
   var eventSink: (@MainActor (String, Data) -> Void)?
+  var dictionaryEventSink: (@MainActor (String, [String: Any]) -> Void)?
   var onRouteChanged: (@MainActor (MagpieRouteChange) -> Void)?
   var onFirstPaint: (@MainActor (MagpieSessionHandle) -> Void)?
   var onHostAction: (@MainActor (MagpieHostAction.Kind) -> Void)?
@@ -11,10 +12,10 @@ import T3MobileCore
   private let sessionFactory: MagpieNativeSessionAdapter.SessionFactory
   private let dictation: MagpieDictationBridgeAdapter
   private var activeState: MagpieHostInitialProps?
+  private(set) var paintedSession: MagpieSessionHandle?
   private var activationRevision = 0
-  private lazy var network = MagpieNativeSessionAdapter(credentials: credentialProvider, sessionFactory: sessionFactory) { [weak self] name, data in
-    await self?.receive(name, data: data)
-  }
+  private lazy var network = MagpieNativeSessionAdapter(credentials: credentialProvider, sessionFactory: sessionFactory,
+    directEmit: { [weak self] name, payload in await self?.receive(name, payload: payload) })
   init(credentials: @escaping MagpieNativeSessionAdapter.CredentialProvider = { try MagpieNativeSessionAdapter.storedCredential($0) },
       sessionFactory: @escaping MagpieNativeSessionAdapter.SessionFactory = { URLSession(configuration: $0, delegate: $1, delegateQueue: nil) },
       dictation: MagpieDictationBridgeAdapter? = nil) {
@@ -22,16 +23,19 @@ import T3MobileCore
     self.sessionFactory = sessionFactory
     self.dictation = dictation ?? MagpieDictationBridgeAdapter()
     self.dictation.emit = { [weak self] event in
-      guard let self, self.matches(event.hostId, event.generation), let data = try? JSONEncoder().encode(event) else { return }
-      self.eventSink?("dictationEvent", data)
+      self?.receive("dictationEvent", payload: event)
     }
   }
-  private func receive(_ name: String, data: Data) {
+  func receive(_ name: String, payload: any MagpieBridgeEventPayload) {
     // Only activateHost may publish a verified host; an earlier actor activation
     // can finish emitting after another MainActor activation has already started.
-    guard name != "hostStateChanged", let handle = try? JSONDecoder().decode(MagpieSessionHandle.self, from: data),
-      matches(handle.hostId, handle.generation) else { return }
-    eventSink?(name, data)
+    guard name != "hostStateChanged", matches(payload.hostId, payload.generation) else { return }
+    dictionaryEventSink?(name, payload.dictionary)
+    if let eventSink, let data = try? JSONEncoder().encode(payload) { eventSink(name, data) }
+  }
+  private func emitHostState(_ state: MagpieHostInitialProps?) {
+    dictionaryEventSink?("hostStateChanged", state?.dictionary ?? [:])
+    if let eventSink { eventSink("hostStateChanged", (try? JSONEncoder().encode(state)) ?? Data("null".utf8)) }
   }
   private func matches(_ hostId: String, _ generation: Int) -> Bool {
     activeState?.hostId == hostId && activeState?.generation == generation
@@ -40,18 +44,18 @@ import T3MobileCore
       initialThreadId: String? = nil, bottomTabInset: Double = 0, colorScheme: String? = nil) async throws -> MagpieHostInitialProps {
     activationRevision += 1
     let revision = activationRevision
-    activeState = nil; dictation.cancelAll()
-    eventSink?("hostStateChanged", Data("null".utf8))
+    activeState = nil; dictation.cancelAll(); paintedSession = nil
+    emitHostState(nil)
     let state = try await network.activateHost(hostId: hostId, httpBaseUrl: httpBaseUrl, environmentId: environmentId,
       initialThreadId: initialThreadId, bottomTabInset: bottomTabInset, colorScheme: colorScheme)
     guard activationRevision == revision else { throw MagpieBridgeError.staleGeneration }
     activeState = state
-    eventSink?("hostStateChanged", try JSONEncoder().encode(state))
+    emitHostState(state)
     return state
   }
   func deactivate() async {
-    activationRevision += 1; activeState = nil; dictation.cancelAll()
-    eventSink?("hostStateChanged", Data("null".utf8))
+    activationRevision += 1; activeState = nil; dictation.cancelAll(); paintedSession = nil
+    emitHostState(nil)
     await network.deactivate()
   }
   func getHostState() -> MagpieHostInitialProps? { activeState }
@@ -80,6 +84,12 @@ import T3MobileCore
     } catch let error as MagpieBridgeError { throw error }
     catch { throw MagpieBridgeError.transportFailed }
   }
+  func prepareWebSurface(_ request: MagpieWebSurfaceRequest) async throws -> MagpieWebSurfaceResponse {
+    guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+    let response = try await network.prepareWebSurface(request)
+    guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+    return response
+  }
   func wsOpen(_ request: MagpieBridgeWSRequest) async throws {
     do { try await network.wsOpen(request) }
     catch let error as MagpieBridgeError { throw error }
@@ -101,6 +111,7 @@ import T3MobileCore
   }
   func notifyFirstPaint(_ request: MagpieSessionHandle) throws {
     guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+    paintedSession = request
     onFirstPaint?(request)
   }
   func requestHostAction(_ request: MagpieHostAction) throws {
@@ -116,10 +127,6 @@ private func magpieDecode<T: Decodable>(_ type: T.Type, _ value: [String: Any]) 
   do { return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: value)) }
   catch { throw MagpieBridgeError.invalidRequest }
 }
-private func magpieEncode<T: Encodable>(_ value: T) throws -> [String: Any] {
-  do { return try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:] }
-  catch { throw MagpieBridgeError.transportFailed }
-}
 // Expo emits through a thread-safe AppContext. This final module adds no mutable
 // storage; all session and event-sink state belongs to the MainActor coordinator.
 final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
@@ -128,37 +135,39 @@ final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
     Events("hostStateChanged", "wsOpen", "wsMessage", "wsClose", "wsError", "dictationEvent")
     OnCreate { [weak self] in
       Task { @MainActor [weak self] in
-        MagpieOmniBridgeCoordinator.shared.eventSink = { [weak self] name, data in
-          if name == "hostStateChanged", data == Data("null".utf8) {
+        MagpieOmniBridgeCoordinator.shared.dictionaryEventSink = { [weak self] name, body in
+          if name == "hostStateChanged", body.isEmpty {
             self?.appContext?.eventEmitter?.sendEvent(withName: name, body: NSNull())
-          } else if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            self?.sendEvent(name, body)
-          }
+          } else { self?.sendEvent(name, body) }
         }
       }
     }
     OnDestroy {
       Task { @MainActor in
-        MagpieOmniBridgeCoordinator.shared.eventSink = nil
+        MagpieOmniBridgeCoordinator.shared.dictionaryEventSink = nil
         await MagpieOmniBridgeCoordinator.shared.deactivate()
       }
     }
     AsyncFunction("getHostState") { () async throws -> [String: Any]? in
       guard let state = await MagpieOmniBridgeCoordinator.shared.getHostState() else { return nil }
-      return try magpieEncode(state)
+      return state.dictionary
     }
     AsyncFunction("fetch") { (value: [String: Any]) async throws -> [String: Any] in
       let input = try magpieDecode(MagpieBridgeFetchRequest.self, value)
-      return try magpieEncode(await MagpieOmniBridgeCoordinator.shared.fetch(input))
+      return try await MagpieOmniBridgeCoordinator.shared.fetch(input).dictionary
     }
     AsyncFunction("cancelFetch") { (id: String) async in await MagpieOmniBridgeCoordinator.shared.cancelFetch(id) }
     AsyncFunction("downloadToTempFile") { (value: [String: Any]) async throws -> [String: Any] in
       let input = try magpieDecode(MagpieBridgeDownloadRequest.self, value)
-      return try magpieEncode(await MagpieOmniBridgeCoordinator.shared.downloadToTempFile(input))
+      return try await MagpieOmniBridgeCoordinator.shared.downloadToTempFile(input).dictionary
     }
     AsyncFunction("uploadFromFile") { (value: [String: Any]) async throws -> [String: Any] in
       let input = try magpieDecode(MagpieBridgeUploadRequest.self, value)
-      return try magpieEncode(await MagpieOmniBridgeCoordinator.shared.uploadFromFile(input))
+      return try await MagpieOmniBridgeCoordinator.shared.uploadFromFile(input).dictionary
+    }
+    AsyncFunction("prepareWebSurface") { (value: [String: Any]) async throws -> [String: Any] in
+      let input = try magpieDecode(MagpieWebSurfaceRequest.self, value)
+      return try await MagpieOmniBridgeCoordinator.shared.prepareWebSurface(input).dictionary
     }
     AsyncFunction("wsOpen") { (value: [String: Any]) async throws in
       let input = try magpieDecode(MagpieBridgeWSRequest.self, value)

@@ -1,4 +1,47 @@
 public enum T3Method: String, Codable, CaseIterable, Sendable {
+    case vcsRefreshStatus = "vcs.refreshStatus"
+    case vcsRefreshBranch = "vcs.refreshBranch"
+    case vcsListRefs = "vcs.listRefs"
+    case reviewGetBranchCommits = "review.getBranchCommits"
+    case reviewGetDiffPreview = "review.getDiffPreview"
+    case reviewGetDiffFileContents = "review.getDiffFileContents"
+    case projectsReadFile = "projects.readFile"
+    case projectsListIgnoredFiles = "projects.listIgnoredFiles"
+    case projectsSearchContents = "projects.searchContents"
+    case workspaceTaskFolder = "workspace.taskFolder"
+    case workspaceListFolders = "workspace.listFolders"
+    case filesystemGetMetadata = "filesystem.getMetadata"
+    case serverDiscoverSourceControl = "server.discoverSourceControl"
+    case serverReportClientActivity = "server.reportClientActivity"
+    case previewList = "preview.list"
+    case subscribePreviewEvents = "subscribePreviewEvents"
+    case subscribeDiscoveredLocalServers = "subscribeDiscoveredLocalServers"
+    case deviceList = "device.list"
+    case deviceDetail = "device.detail"
+    case subscribeDeviceState = "subscribeDeviceState"
+    case vcsSwitchRef = "vcs.switchRef"
+    case vcsCreateRef = "vcs.createRef"
+    case vcsPull = "vcs.pull"
+    case vcsInit = "vcs.init"
+    case vcsCreateWorktree = "vcs.createWorktree"
+    case vcsRemoveWorktree = "vcs.removeWorktree"
+    case worktreeSetupCancel = "worktreeSetup.cancel"
+    case gitRunStackedAction = "git.runStackedAction"
+    case gitResolvePullRequest = "git.resolvePullRequest"
+    case gitPreparePullRequestThread = "git.preparePullRequestThread"
+    case pullRequestsComment = "pullRequests.comment"
+    case pullRequestsReplyToThread = "pullRequests.replyToThread"
+    case pullRequestsSetThreadResolution = "pullRequests.setThreadResolution"
+    case pullRequestsSetFilesViewed = "pullRequests.setFilesViewed"
+    case pullRequestsRunAction = "pullRequests.runAction"
+    case pullRequestsGenerateReviewGuide = "pullRequests.generateReviewGuide"
+    case pullRequestsInvalidate = "pullRequests.invalidate"
+    case issuesComment = "issues.comment"
+    case issuesSetState = "issues.setState"
+    case previewOpen = "preview.open"
+    case previewClose = "preview.close"
+    case previewResize = "preview.resize"
+
     case orchestrationGetTurnDiff = "orchestration.getTurnDiff"
     case orchestrationGetFullThreadDiff = "orchestration.getFullThreadDiff"
     case orchestrationSearchThreads = "orchestration.searchThreads"
@@ -98,7 +141,27 @@ public enum T3Method: String, Codable, CaseIterable, Sendable {
     case subscribeTerminalMetadata = "subscribeTerminalMetadata"
     public func permitted(actions: Bool, terminal: Bool) -> Bool {
         switch self {
-        case .orchestrationGetTurnDiff,
+        case .vcsRefreshStatus,
+             .vcsRefreshBranch,
+             .vcsListRefs,
+             .reviewGetBranchCommits,
+             .reviewGetDiffPreview,
+             .reviewGetDiffFileContents,
+             .projectsReadFile,
+             .projectsListIgnoredFiles,
+             .projectsSearchContents,
+             .workspaceTaskFolder,
+             .workspaceListFolders,
+             .filesystemGetMetadata,
+             .serverDiscoverSourceControl,
+             .serverReportClientActivity,
+             .previewList,
+             .subscribePreviewEvents,
+             .subscribeDiscoveredLocalServers,
+             .deviceList,
+             .deviceDetail,
+             .subscribeDeviceState,
+             .orchestrationGetTurnDiff,
              .orchestrationGetFullThreadDiff,
              .orchestrationSearchThreads,
              .orchestrationSearchThread,
@@ -171,7 +234,29 @@ public enum T3Method: String, Codable, CaseIterable, Sendable {
              .issuesCandidates,
              .issuesLinkedThreads,
              .issueTrackersList: return true
-        case .scheduledTasksUpsert,
+        case .vcsSwitchRef,
+             .vcsCreateRef,
+             .vcsPull,
+             .vcsInit,
+             .vcsCreateWorktree,
+             .vcsRemoveWorktree,
+             .worktreeSetupCancel,
+             .gitRunStackedAction,
+             .gitResolvePullRequest,
+             .gitPreparePullRequestThread,
+             .pullRequestsComment,
+             .pullRequestsReplyToThread,
+             .pullRequestsSetThreadResolution,
+             .pullRequestsSetFilesViewed,
+             .pullRequestsRunAction,
+             .pullRequestsGenerateReviewGuide,
+             .pullRequestsInvalidate,
+             .issuesComment,
+             .issuesSetState,
+             .previewOpen,
+             .previewClose,
+             .previewResize,
+             .scheduledTasksUpsert,
              .scheduledTasksSetEnabled,
              .scheduledTasksDelete,
              .scheduledTasksRunNow,

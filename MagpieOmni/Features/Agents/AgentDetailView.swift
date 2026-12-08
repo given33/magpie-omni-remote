@@ -7,6 +7,8 @@ struct AgentDetailView: View {
     @Environment(AppModel.self) private var app
     @State private var actionVM = AgentsViewModel()
     @State private var actionMessage: String?
+    @State private var showingDisconnectPreview = false
+    private var liveDrift: AgentDriftDetailDTO? { actionVM.drifts[agentID] }
 
     private var agent: AgentDTO? {
         app.state?.agents.first { $0.id == agentID }
@@ -73,6 +75,8 @@ struct AgentDetailView: View {
                         actionVM: actionVM,
                         onMessage: { actionMessage = $0 }
                     )
+
+                    upstreamAgentHintsCard(agent)
 
                     // MARK: - 字段列表卡片
                     if !agent.fields.isEmpty {
@@ -166,11 +170,29 @@ struct AgentDetailView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    Task { await app.refresh() }
+                    Task {
+                        await app.refresh()
+                        if let client = app.client {
+                            await actionVM.loadDrifts(client: client, app: app)
+                        }
+                    }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .accessibilityLabel(String(localized: "刷新状态"))
+            }
+        }
+        .task(id: app.activationToken) {
+            actionVM.drifts = [:]
+            if let client = app.client {
+                await actionVM.loadDrifts(client: client, app: app)
+            }
+        }
+        .sheet(isPresented: $showingDisconnectPreview) {
+            if let agent {
+                AgentDisconnectPreviewSheet(agent: agent, viewModel: actionVM) {
+                    agentAction(agent.id, action: "disconnect")
+                }
             }
         }
     }
@@ -226,7 +248,17 @@ struct AgentDetailView: View {
                 }
             }
 
-            if agent.drift?.field != nil {
+            if agent.wired == true {
+                actionButton(
+                    String(localized: "预览断开文件变更"),
+                    icon: "doc.text.magnifyingglass",
+                    tint: MagpieTheme.textSecondary
+                ) {
+                    showingDisconnectPreview = true
+                }
+            }
+
+            if agent.drift?.field != nil || liveDrift != nil {
                 actionButton(
                     String(localized: "重新应用配置"),
                     icon: "arrow.counterclockwise",
@@ -331,6 +363,94 @@ struct AgentDetailView: View {
                 actionMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
             }
         }
+    }
+
+    // MARK: - 上游 Agent 同步隔离 / 联动 / 实时漂移卡片
+    @ViewBuilder
+    private func upstreamAgentHintsCard(_ agent: AgentDTO) -> some View {
+        let isHereOnly = (app.state?.settings?.agentsHere ?? []).contains(agent.id)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "模型选型仅保留在本机"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(MagpieTheme.textPrimary)
+                    Text(String(localized: "开启后该 Agent 的模型与参数不参与跨设备云同步"))
+                        .font(.caption2)
+                        .foregroundStyle(MagpieTheme.textMuted)
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: Binding(
+                    get: { isHereOnly },
+                    set: { on in
+                        guard let client = app.client else { return }
+                        Task {
+                            if await actionVM.setAgentHere(client: client, app: app, agentID: agent.id, on: on) {
+                                actionMessage = on
+                                    ? String(localized: "已将该 Agent 设为仅本机保留。")
+                                    : String(localized: "已恢复该 Agent 参与跨设备同步。")
+                            } else {
+                                actionMessage = actionVM.saveError
+                            }
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .tint(MagpieTheme.accent)
+            }
+
+            if let menuIn = agent.menuIn, !menuIn.isEmpty {
+                Divider().background(MagpieTheme.borderSubtle)
+                HStack(spacing: 8) {
+                    Image(systemName: agent.menuOff == true ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                        .foregroundStyle(agent.menuOff == true ? MagpieTheme.amber : MagpieTheme.cyan)
+                    Text(
+                        agent.menuOff == true
+                            ? String(localized: "该 Agent 的模型菜单依托于 \(menuIn)，请先接入或开启 \(menuIn)。")
+                            : String(localized: "该 Agent 的模型菜单由 \(menuIn) 的列表提供。")
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(MagpieTheme.textSecondary)
+                }
+            }
+
+            if let along = agent.along, !along.isEmpty {
+                Divider().background(MagpieTheme.borderSubtle)
+                HStack(spacing: 6) {
+                    Image(systemName: "link")
+                        .font(.caption)
+                        .foregroundStyle(MagpieTheme.accent)
+                    Text(String(localized: "同步联动：\(along.joined(separator: "、"))"))
+                        .font(.caption2)
+                        .foregroundStyle(MagpieTheme.textMuted)
+                }
+            }
+
+            if let drift = liveDrift {
+                Divider().background(MagpieTheme.borderSubtle)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(MagpieTheme.drift)
+                        Text(drift.kindTitle)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(MagpieTheme.drift)
+                    }
+                    if let detail = drift.detail, !detail.isEmpty {
+                        Text(detail)
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.textSecondary)
+                    }
+                    if let move = drift.move, !move.isEmpty {
+                        Text(String(localized: "建议切换到网关地址：\(move)"))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(MagpieTheme.textMuted)
+                    }
+                }
+            }
+        }
+        .magpieCard(padding: 13)
     }
 
     // MARK: - 头部概要

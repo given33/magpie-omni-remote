@@ -42,6 +42,19 @@ struct AgentDTO: Codable, Sendable, Identifiable, Hashable {
     var staleCopies: [StaleCopyDTO]?
     /// 当前列出/展示的模型数量统计及菜单上限。
     var models: AgentModelCountDTO?
+    /// 不显示自定义别名（直接以模型 ID 展示）。
+    var noNames: Bool?
+    /// 桌面端应用是否需要重启（如 Codex / Claude Desktop）。
+    var appRestart: JSONValue?
+    /// 双胞胎/共生 Agent 标记（例如共享配置文件的桌面与 CLI 变体）。
+    var twinCode: Bool?
+    var appBack: Bool?
+    var appSnag: Bool?
+    /// 与此 Agent 同步联动的其他 Agent 名称。
+    var along: [String]?
+    /// Paseo 等代理将模型菜单放在另一 Agent 中（如 `"claude"`）以及该 Agent 是否关闭。
+    var menuIn: String?
+    var menuOff: Bool?
 
     struct DriftDTO: Codable, Sendable, Hashable {
         var field: String?

@@ -49,6 +49,7 @@ struct OmniShell: View {
         return .init(nodes: fleet.nodes, activeIDs: ids.compactMapValues { $0 })
     }
     private struct BrowserKey: Equatable { let binding: String; let foreground: Bool }
+    private struct ProbeKey: Equatable { let hostID: String?; let foreground: Bool }
     private struct SyncKey: Equatable { let nodes: [PairedHost]; let foreground: Bool }
     private struct MonitorKey: Equatable { let nodes: [FleetNode]; let revisions: [UUID?]; let foreground: Bool }
 
@@ -102,6 +103,34 @@ struct OmniShell: View {
             if scheme == "t3mobile", url.host?.lowercased() == "pair" { requestPairing(link: url.absoluteString) }
         }
         .onChange(of: scene, initial: true) { _, phase in dsh.taskPush.scene(phase == .active); if phase == .active { FastReconnectPolicy.networkReturned() } }
+        .onAppear {
+            let env = ProcessInfo.processInfo.environment
+            guard env["XCTestConfigurationFilePath"] == nil, env["MAGPIE_DEV_URL"]?.isEmpty != false,
+                  app.activeID == nil else { return }
+            let target = connections.first(where: { $0.id == app.lastActiveID })
+                ?? (connections.count == 1 ? connections.first : nil)
+            if let target {
+                app.hydratePreview(id: target.id, name: target.name, urlString: target.urlString,
+                                   fingerprint: target.pinnedFingerprint)
+            }
+        }
+        .task(id: connections.map(\.id)) {
+            let env = ProcessInfo.processInfo.environment
+            guard env["XCTestConfigurationFilePath"] == nil,
+                  env["MAGPIE_DEV_URL"]?.isEmpty != false,
+                  app.client == nil, !app.activationInFlight else { return }
+            let target = connections.first(where: { $0.id == app.lastActiveID })
+                ?? (connections.count == 1 ? connections.first : nil)
+            if let target {
+                await app.activate(id: target.id, name: target.name, urlString: target.urlString,
+                                   fingerprint: target.pinnedFingerprint, manual: false)
+            }
+        }
+        .task(id: ProbeKey(hostID: t3.activeHostID, foreground: scene == .active), priority: .userInitiated) {
+            guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+                  let node = t3.active else { return }
+            _ = await t3.refresh(node)
+        }
         .task(id: SyncKey(nodes: t3.nodes, foreground: scene == .active)) {
             guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
             await magpieSync.synchronize(nodes: t3.nodes, context: context, app: app)
@@ -114,6 +143,7 @@ struct OmniShell: View {
             fleet.replaceNodes(inventory)
             guard scene == .active, !inventory.isEmpty,
                   ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             let pathWake = FastReconnectPolicy()
             let adapter = MagpieFleetAdapter(app: app)
             while !Task.isCancelled {

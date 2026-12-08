@@ -16,8 +16,14 @@ struct AgentsView: View {
     @State private var renamingProfile: String?
     @State private var renameProfileText = ""
     @State private var showingAgentOrder = false
+    @State private var showingCLIManager = false
     @State private var navPath = NavigationPath()
     @State private var didPushInitialAgent = false
+
+    // Each panel can render as soon as its activation request finishes.
+    private var panelUsage: [UsageGroupDTO] { app.prefetchedUsage30d?.agents ?? viewModel.usageAgents }
+    private var panelGroups: [GroupDTO] { app.prefetchedGroups?.groups ?? viewModel.groups }
+    private var panelQuotas: [QuotaItemDTO] { app.prefetchedQuotas ?? viewModel.quotas }
 
     private var agents: [AgentDTO] { app.state?.agents ?? [] }
     private var profiles: [ProfileDTO] { app.state?.profiles ?? [] }
@@ -42,6 +48,27 @@ struct AgentsView: View {
                     .foregroundStyle(MagpieTheme.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .magpieCard()
+                }
+
+                // MARK: - CLI 落后更新提示条
+                if let behind = app.state?.cliBehind, !behind.isEmpty {
+                    Button {
+                        showingCLIManager = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .foregroundStyle(MagpieTheme.amber)
+                            Text(String(localized: "检测到 CLI 版本（\(behind)）落后于服务端"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(MagpieTheme.textPrimary)
+                            Spacer()
+                            Text(String(localized: "查看升级"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(MagpieTheme.accent)
+                        }
+                        .magpieCard(padding: 12)
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 // MARK: - Profiles 快照方案横滑栏（对齐原版）
@@ -86,13 +113,13 @@ struct AgentsView: View {
                     .animation(.spring(response: 0.34, dampingFraction: 0.86), value: agents.map(\.id))
                 }
 
-                if !viewModel.quotas.isEmpty {
+                if !panelQuotas.isEmpty {
                     quotaPanel
                 }
-                if !viewModel.groups.isEmpty {
+                if !panelGroups.isEmpty {
                     routingPanel
                 }
-                if !viewModel.usageAgents.isEmpty {
+                if !panelUsage.isEmpty {
                     usagePanel
                 }
             }
@@ -118,7 +145,8 @@ struct AgentsView: View {
         .refreshable {
             await app.refresh()
             if let client = app.client {
-                await viewModel.loadPanels(client: client)
+                await viewModel.loadPanels(client: client, app: app, force: true)
+                await viewModel.loadDrifts(client: client, app: app)
             }
         }
         .task {
@@ -141,8 +169,10 @@ struct AgentsView: View {
                 }
             }
             #endif
-            if viewModel.quotas.isEmpty, let client = app.client {
-                await viewModel.loadPanels(client: client)
+        }
+        .task(id: app.client.map(ObjectIdentifier.init)) {
+            if let client = app.client {
+                await viewModel.loadPanels(client: client, app: app)
             }
         }
         .toolbar {
@@ -163,6 +193,19 @@ struct AgentsView: View {
                         Label(String(localized: "重新扫描 Agent"), systemImage: "arrow.triangle.2.circlepath")
                     }
                     .disabled(isRescanning)
+                    Button {
+                        showingCLIManager = true
+                    } label: {
+                        Label(String(localized: "CLI 版本与安装…"), systemImage: "terminal.fill")
+                    }
+                    Button {
+                        if let client = app.client {
+                            Task { await viewModel.loadDrifts(client: client, app: app) }
+                        }
+                    } label: {
+                        Label(String(localized: "立即检查配置漂移"), systemImage: "stethoscope")
+                    }
+                    Divider()
                     Button {
                         showingAgentOrder = true
                     } label: {
@@ -198,6 +241,9 @@ struct AgentsView: View {
                 }
                 renamingProfile = nil
             }
+        }
+        .sheet(isPresented: $showingCLIManager) {
+            AgentCLIManagerSheet(viewModel: viewModel)
         }
         .sheet(isPresented: $showingAgentOrder) {
             MagpieOrderSheet(
@@ -284,7 +330,7 @@ struct AgentsView: View {
 
     // MARK: - 配额面板
     private var quotaPanel: some View {
-        let displayedQuotas = Array(viewModel.quotas.prefix(6))
+        let displayedQuotas = Array(panelQuotas.prefix(6))
         return VStack(alignment: .leading, spacing: 8) {
             MagpieSectionLabel(
                 title: String(localized: "服务商配额"),
@@ -347,11 +393,11 @@ struct AgentsView: View {
         VStack(alignment: .leading, spacing: 8) {
             MagpieSectionLabel(
                 title: String(localized: "路由组"),
-                detail: "\(viewModel.groups.count)"
+                detail: "\(panelGroups.count)"
             )
 
             VStack(spacing: 0) {
-                ForEach(Array(viewModel.groups.prefix(4).enumerated()), id: \.element.id) { item in
+                ForEach(Array(panelGroups.prefix(4).enumerated()), id: \.element.id) { item in
                     let index = item.offset
                     let group = item.element
                     HStack(spacing: 10) {
@@ -384,7 +430,7 @@ struct AgentsView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
 
-                    if index < min(viewModel.groups.count, 4) - 1 {
+                    if index < min(panelGroups.count, 4) - 1 {
                         Divider().background(MagpieTheme.borderSubtle).padding(.leading, 54)
                     }
                 }
@@ -395,7 +441,7 @@ struct AgentsView: View {
 
     // MARK: - 用量面板
     private var usagePanel: some View {
-        let agents = viewModel.usageAgents.sorted { $0.totalTokens > $1.totalTokens }
+        let agents = panelUsage.sorted { $0.totalTokens > $1.totalTokens }
         return VStack(alignment: .leading, spacing: 8) {
             MagpieSectionLabel(
                 title: String(localized: "Agent 用量"),

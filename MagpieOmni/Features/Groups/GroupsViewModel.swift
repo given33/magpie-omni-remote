@@ -21,27 +21,170 @@ final class GroupsViewModel {
     var links: [String: GroupShareMineDTO] = [:]
     var fromLinks: [String: GroupShareFromDTO] = [:]
     var savingsByGroup: [String: GroupSavingDTO] = [:]
+    var routingSaved: RoutingSavedDTO?
+    var savingsPeriod: String = "30d"
+    var groupTokens: GroupTokensResponseDTO?
     var isLoading = false
     var isOperating = false
     var errorMessage: String?
     var sharedText: String?
     var importedNote: String?
 
-    func load(client: MagpieAPIClient) async {
-        isLoading = true
+    func load(client: MagpieAPIClient, app: AppModel? = nil) async {
+        let token = app?.activationToken ?? UUID()
+        guard app == nil || app?.acceptsPrefetch(from: client, token: token) == true else { return }
+        let requestedPeriod = savingsPeriod
+        let cached = app?.prefetchedGroups
+        if let cached { apply(cached) }
+        isLoading = cached == nil && groups.isEmpty
         errorMessage = nil
         do {
             async let groupsTask = client.send(.get("/api/groups"), as: GroupsResponseDTO.self)
             async let savingsTask = try? client.send(.get("/api/groups/savings"), as: [String: GroupSavingDTO].self)
+            async let savedTask = try? client.send(
+                .get("/api/groups/saved", query: [URLQueryItem(name: "period", value: requestedPeriod)]),
+                as: RoutingSavedDTO.self
+            )
+            async let tokensTask = try? client.send(.get("/api/usage/groups"), as: GroupTokensResponseDTO.self)
             let res = try await groupsTask
+            guard !Task.isCancelled,
+                  app == nil || app?.acceptsPrefetch(from: client, token: token) == true else {
+                isLoading = false
+                return
+            }
             apply(res)
-            if let savings = await savingsTask {
+            app?.prefetchedGroups = res
+            if let savings = await savingsTask, !Task.isCancelled,
+               app == nil || app?.acceptsPrefetch(from: client, token: token) == true {
                 savingsByGroup = savings
             }
+            if let saved = await savedTask, requestedPeriod == savingsPeriod, !Task.isCancelled,
+               app == nil || app?.acceptsPrefetch(from: client, token: token) == true {
+                routingSaved = saved
+            }
+            if let tokens = await tokensTask, !Task.isCancelled,
+               app == nil || app?.acceptsPrefetch(from: client, token: token) == true {
+                groupTokens = tokens
+            }
         } catch {
-            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            if !Task.isCancelled, cached == nil, groups.isEmpty,
+               app == nil || app?.acceptsPrefetch(from: client, token: token) == true {
+                errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            }
         }
         isLoading = false
+    }
+
+    func loadRoutingSaved(client: MagpieAPIClient, period: String) async {
+        savingsPeriod = period
+        if let saved = try? await client.send(
+            .get("/api/groups/saved", query: [URLQueryItem(name: "period", value: period)]),
+            as: RoutingSavedDTO.self
+        ), !Task.isCancelled, savingsPeriod == period {
+            routingSaved = saved
+        }
+    }
+
+    func fetchSavedProof(client: MagpieAPIClient, groupID: String, period: String? = nil) async -> SavedProofDTO? {
+        let p = period ?? savingsPeriod
+        do {
+            return try await client.send(
+                .get("/api/groups/saved/proof", query: [
+                    URLQueryItem(name: "period", value: p),
+                    URLQueryItem(name: "group", value: groupID)
+                ]),
+                as: SavedProofDTO.self
+            )
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func draftGroup(
+        client: MagpieAPIClient,
+        prompt: String,
+        editing: GroupDTO?,
+        job: String? = nil
+    ) async -> GroupDraftReplyDTO? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        let currentReq: GroupSaveRequest? = editing.map {
+            GroupSaveRequest.saving(draft: $0.draft, editing: $0, from: $0.id)
+        }
+        let body = GroupDraftRequest(
+            prompt: prompt,
+            lang: Locale.current.language.languageCode?.identifier,
+            current: currentReq,
+            job: job
+        )
+        do {
+            return try await client.send(
+                .post("/api/groups/draft", body: body),
+                as: GroupDraftReplyDTO.self,
+                timeout: 120
+            )
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func pollDraftStep(client: MagpieAPIClient, job: String) async -> GroupDraftStepDTO? {
+        try? await client.send(
+            .get("/api/groups/draft", query: [URLQueryItem(name: "job", value: job)]),
+            as: GroupDraftStepDTO.self,
+            timeout: 10
+        )
+    }
+
+    func replayGroup(
+        client: MagpieAPIClient,
+        request: GroupSaveRequest,
+        of groupID: String?
+    ) async -> GroupReplayResultDTO? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            return try await client.send(
+                .post("/api/groups/replay", body: GroupReplayRequest(group: request, of: groupID)),
+                as: GroupReplayResultDTO.self,
+                timeout: 45
+            )
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func loadHistory(client: MagpieAPIClient, id: String) async -> [GroupVersionDTO] {
+        do {
+            let res: GroupHistoryResponseDTO = try await client.send(
+                .post("/api/groups/history", body: GroupActionBody(id: id)),
+                as: GroupHistoryResponseDTO.self
+            )
+            return res.versions
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return []
+        }
+    }
+
+    func restoreVersion(client: MagpieAPIClient, id: String, version: Int) async -> Bool {
+        await perform(client: client, path: "/api/groups/restore", body: GroupActionBody(id: id, version: version))
+    }
+
+    func hideSavingsCard(client: MagpieAPIClient, showCard: Bool) async -> Bool {
+        struct Body: Encodable { let card: Bool }
+        do {
+            _ = try await client.sendData(try Endpoint.post("/api/settings/savings", body: Body(card: showCard)))
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
     }
 
     private func apply(_ res: GroupsResponseDTO) {
@@ -276,6 +419,8 @@ final class GroupsViewModel {
         var source: String? = nil
         var into: String? = nil
         var use: [String: String]? = nil
+        var version: Int? = nil
+        var ids: [String]? = nil
     }
 
     private func perform<Body: Encodable>(client: MagpieAPIClient, path: String, body: Body) async -> Bool {

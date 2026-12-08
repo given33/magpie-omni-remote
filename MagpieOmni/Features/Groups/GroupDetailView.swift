@@ -16,6 +16,10 @@ struct GroupDetailView: View {
 
     @State private var trackedGroupID: String?
     @State private var showingEdit = false
+    @State private var showingSmartEdit = false
+    @State private var showingReplay = false
+    @State private var showingHistory = false
+    @State private var showingProof = false
     @State private var showingReorder = false
     @State private var showingShare = false
     @State private var showingDelete = false
@@ -80,6 +84,26 @@ struct GroupDetailView: View {
                         showingEdit = true
                     } label: {
                         Label(String(localized: "编辑组…"), systemImage: "pencil")
+                    }
+                    Button {
+                        showingSmartEdit = true
+                    } label: {
+                        Label(String(localized: "AI 智能编辑…"), systemImage: "wand.and.stars")
+                    }
+                    Button {
+                        showingReplay = true
+                    } label: {
+                        Label(String(localized: "在近期请求上试跑…"), systemImage: "play.circle")
+                    }
+                    Button {
+                        showingHistory = true
+                    } label: {
+                        Label(String(localized: "版本历史…"), systemImage: "clock.arrow.circlepath")
+                    }
+                    Button {
+                        showingProof = true
+                    } label: {
+                        Label(String(localized: "节省明细分账…"), systemImage: "doc.text.magnifyingglass")
                     }
                     if (group?.memberCount ?? 0) >= 2 {
                         Button {
@@ -164,6 +188,30 @@ struct GroupDetailView: View {
             if let group {
                 GroupShareSheetInline(group: group)
                     .environment(activeVM)
+            }
+        }
+        .sheet(isPresented: $showingSmartEdit) {
+            if let group {
+                GroupSmartDraftSheet(editing: group, viewModel: activeVM)
+            }
+        }
+        .sheet(isPresented: $showingReplay) {
+            if let group {
+                GroupReplaySheet(group: group, viewModel: activeVM)
+            }
+        }
+        .sheet(isPresented: $showingHistory) {
+            if let group {
+                GroupHistorySheet(group: group, viewModel: activeVM)
+            }
+        }
+        .sheet(isPresented: $showingProof) {
+            if let group {
+                RoutingSavingsProofSheet(
+                    groupID: group.id,
+                    period: activeVM.savingsPeriod,
+                    viewModel: activeVM
+                )
             }
         }
         .alert(String(localized: "删除这个路由组？"), isPresented: $showingDelete) {
@@ -620,36 +668,58 @@ struct GroupDetailView: View {
             }
             .tint(MagpieTheme.green)
             .padding(14)
-            .magpieCard(padding: 0)
+            .magpieCard(padding: 0, cornerRadius: 16)
 
-            Button {
-                showingEdit = true
-            } label: {
-                Label(
-                    String(localized: "编辑这个组"),
-                    systemImage: "slider.horizontal.3"
-                )
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-            }
-            .buttonStyle(MagpiePrimaryButtonStyle(tint: MagpieTheme.accent))
-
-            Button(role: .destructive) {
-                showingDelete = true
-            } label: {
-                HStack {
-                    Spacer()
-                    Image(systemName: "trash")
-                    Text(String(localized: "删除这个组"))
-                    Spacer()
+            VStack(spacing: 0) {
+                Button {
+                    showingEdit = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(MagpieTheme.accent)
+                            .frame(width: 28, height: 28)
+                            .background(MagpieTheme.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Text(String(localized: "编辑这个组"))
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(MagpieTheme.textPrimary)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(MagpieTheme.textMuted)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 50)
+                    .contentShape(Rectangle())
                 }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(MagpieTheme.red)
-                .padding(.vertical, 13)
-                .background(MagpieTheme.redSoft)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .buttonStyle(.plain)
+
+                Divider()
+                    .frame(height: 0.5)
+                    .overlay(MagpieTheme.borderSubtle)
+                    .padding(.leading, 56)
+
+                Button(role: .destructive) {
+                    showingDelete = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(MagpieTheme.red)
+                            .frame(width: 28, height: 28)
+                            .background(MagpieTheme.redSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Text(String(localized: "删除这个组"))
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(MagpieTheme.red)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 50)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .magpieCard(padding: 0, cornerRadius: 16)
         }
     }
 }

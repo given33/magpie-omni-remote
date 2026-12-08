@@ -12,10 +12,16 @@ final class MagpieAPIClient: Sendable {
     private static let userAgent = "MagpieOmni/1.0"
 
     /// `tlsMaterial` 非空时，会话用专用 delegate 出示客户端证书并以 CA 校验服务端。
-    init(baseURL: URL, key: String, tlsMaterial: ClientTLSMaterial? = nil, fingerprint: String? = nil) {
+    init(
+        baseURL: URL, key: String, tlsMaterial: ClientTLSMaterial? = nil, fingerprint: String? = nil,
+        sessionFactory: (URLSessionConfiguration, URLSessionDelegate) -> URLSession = {
+            URLSession(configuration: $0, delegate: $1, delegateQueue: nil)
+        }
+    ) {
         self.baseURL = baseURL
         self.key = key
         let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 12
         config.urlCache = nil
         config.urlCredentialStorage = nil
         config.httpShouldSetCookies = true
@@ -23,7 +29,7 @@ final class MagpieAPIClient: Sendable {
         config.timeoutIntervalForRequest = 30
         config.waitsForConnectivity = false
         let delegate = MagpieTLSSessionDelegate(material: tlsMaterial, fingerprint: fingerprint, origin: baseURL)
-        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        self.session = sessionFactory(config, delegate)
         self.decoder = JSONDecoder()
     }
 

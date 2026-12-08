@@ -132,7 +132,7 @@ struct ConnectionListView: View {
                     return
                 }
                 #endif
-                if app.phase == .idle, !app.isConnected {
+                if app.phase == .idle, !app.isConnected, !app.activationInFlight {
                     let target = connections.first(where: { $0.id == app.lastActiveID }) ?? (connections.count == 1 ? connections.first : nil)
                     if let target {
                         await app.activate(id: target.id, name: target.name, urlString: target.urlString, fingerprint: target.pinnedFingerprint, manual: false)
@@ -311,6 +311,7 @@ struct ConnectionListView: View {
         context.delete(connection)
         do {
             try context.save()
+            app.removePreview(id: id)
             if app.activeID == id { app.disconnect() }
             ClientCertificateStore.delete(for: id.uuidString)
             KeychainStore.delete(for: id.uuidString)

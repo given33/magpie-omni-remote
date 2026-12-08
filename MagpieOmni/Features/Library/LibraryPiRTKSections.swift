@@ -228,6 +228,7 @@ struct LibraryPiSection: View {
 
 // MARK: - billion-context（`/api/library/bili`）
 struct LibraryBiliSection: View {
+    var onOpenSettings: (() -> Void)? = nil
     @Environment(AppModel.self) private var app
     @Environment(PiRTKViewModel.self) private var viewModel
 
@@ -263,6 +264,15 @@ struct LibraryBiliSection: View {
                             .buttonStyle(.plain)
                             .foregroundStyle(MagpieTheme.accent)
                             .disabled(viewModel.isWorking)
+                        } else if bili.path != nil, let onOpenSettings {
+                            Button {
+                                onOpenSettings()
+                            } label: {
+                                Label(String(localized: "压缩设置"), systemImage: "slider.horizontal.3")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         } else if let path = bili.path, !path.isEmpty {
                             Text(path)
                                 .font(.system(size: 9.5, design: .monospaced))

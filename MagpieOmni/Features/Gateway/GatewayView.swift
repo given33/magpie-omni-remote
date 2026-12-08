@@ -14,6 +14,7 @@ struct GatewayView: View {
     @State private var isCreating = false
     @State private var secretReveal: SecretReveal?
     @State private var limitTarget: GatewayLimitTarget?
+    @State private var mcpTargetKeyID: String?
     @State private var selectedCall: GatewayCallDTO?
     @State private var connectFlavor = "openai"
     @State private var connectModel = ""
@@ -101,6 +102,8 @@ struct GatewayView: View {
                                     if let client = app.client {
                                         Task { _ = await viewModel.setMemory(client: client, keyID: key.id, memory: allow) }
                                     }
+                                }, onMCP: {
+                                    mcpTargetKeyID = key.id
                                 }, onDelete: {
                                     if let client = app.client {
                                         Task { _ = await viewModel.delete(client: client, id: key.id) }
@@ -169,6 +172,14 @@ struct GatewayView: View {
                     viewModel: viewModel,
                     models: viewModel.models
                 )
+            }
+            .sheet(isPresented: Binding(
+                get: { mcpTargetKeyID != nil },
+                set: { if !$0 { mcpTargetKeyID = nil } }
+            )) {
+                if let keyID = mcpTargetKeyID {
+                    GatewayKeyMCPPickerSheet(keyID: keyID, viewModel: viewModel)
+                }
             }
             .overlay {
                 if viewModel.isLoading && viewModel.keys.isEmpty {
@@ -1547,6 +1558,7 @@ private struct GatewayKeyCard: View {
     let onLimit: () -> Void
     let onRouting: (String) -> Void
     let onMemory: (Bool) -> Void
+    let onMCP: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
@@ -1616,45 +1628,78 @@ private struct GatewayKeyCard: View {
                         .foregroundStyle(MagpieTheme.textMuted)
                 }
 
-                Button(action: onLimit) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "gauge.with.dots.needle.33percent")
-                            .font(.system(size: 8))
-                        if key.limits.isEmpty {
-                            Text(String(localized: "限额"))
+                if let spend = key.spend {
+                    let todayCost = spend.today?.cost ?? 0
+                    let monthCost = spend.month?.cost ?? 0
+                    let totalCost = spend.total?.cost ?? 0
+                    if todayCost > 0 || monthCost > 0 || totalCost > 0 {
+                        HStack(spacing: 6) {
+                            Text(String(localized: "今日 \(currency.formatSummary(todayCost))"))
+                            Text("·")
+                            Text(String(localized: "本月 \(currency.formatSummary(monthCost))"))
+                            Text("·")
+                            Text(String(localized: "累计 \(currency.formatSummary(totalCost))"))
+                        }
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(MagpieTheme.green)
+                        .lineLimit(1)
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Button(action: onLimit) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "gauge.with.dots.needle.33percent")
+                                .font(.system(size: 8))
+                            if key.limits.isEmpty {
+                                Text(String(localized: "限额"))
+                                    .font(.system(size: 9, weight: .medium))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(MagpieTheme.pill)
+                                    .clipShape(Capsule())
+                            } else {
+                                let index = key.bindingLimitIndex
+                                if key.limits.indices.contains(index) {
+                                    let limit = key.limits[index]
+                                    let usage = key.limitUsages.indices.contains(index) ? key.limitUsages[index] : nil
+                                    Text("\(limit.periodName) \(usage?.compactDescription(in: currency) ?? limit.capDescription(in: currency))")
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(usage?.isSpent == true ? MagpieTheme.red : MagpieTheme.textMuted)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(MagpieTheme.pill)
+                                        .clipShape(Capsule())
+                                }
+                                if key.limits.count > 1 {
+                                    Text("+\(key.limits.count - 1)")
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(MagpieTheme.textMuted)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(MagpieTheme.pill)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                        .foregroundStyle(MagpieTheme.textMuted)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if let mcp = key.mcp, !mcp.isEmpty {
+                        Button(action: onMCP) {
+                            Text(mcp == ["-"] ? String(localized: "MCP 禁用") : String(localized: "MCP \(mcp.count) 项"))
                                 .font(.system(size: 9, weight: .medium))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
-                                .background(MagpieTheme.pill)
+                                .background(mcp == ["-"] ? MagpieTheme.amberSoft : MagpieTheme.cyan.opacity(0.14))
+                                .foregroundStyle(mcp == ["-"] ? MagpieTheme.amber : MagpieTheme.cyan)
                                 .clipShape(Capsule())
-                        } else {
-                            let index = key.bindingLimitIndex
-                            if key.limits.indices.contains(index) {
-                                let limit = key.limits[index]
-                                let usage = key.limitUsages.indices.contains(index) ? key.limitUsages[index] : nil
-                                Text("\(limit.periodName) \(usage?.compactDescription(in: currency) ?? limit.capDescription(in: currency))")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(usage?.isSpent == true ? MagpieTheme.red : MagpieTheme.textMuted)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(MagpieTheme.pill)
-                                    .clipShape(Capsule())
-                            }
-                            if key.limits.count > 1 {
-                                Text("+\(key.limits.count - 1)")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(MagpieTheme.textMuted)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(MagpieTheme.pill)
-                                    .clipShape(Capsule())
-                            }
                         }
+                        .buttonStyle(.plain)
                     }
-                    .foregroundStyle(MagpieTheme.textMuted)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
 
             Spacer()
@@ -1703,6 +1748,10 @@ private struct GatewayKeyCard: View {
                             systemImage: key.memory == true ? "brain.head.profile.fill" : "brain.head.profile"
                         )
                     }
+                }
+
+                Button(action: onMCP) {
+                    Label(String(localized: "MCP 工具权限…"), systemImage: "server.rack")
                 }
             }
             Button(action: onRotate) {

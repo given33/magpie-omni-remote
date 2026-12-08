@@ -20,6 +20,29 @@ struct ProviderModelDTO: Codable, Sendable, Identifiable, Hashable, CustomString
     var zero: Bool?
     var best: Bool?
     var inputs: [String]?
+    /// 媒体类型标记：`"image"` / `"video"` / `"speech"` / `"transcription"` / `nil`（普通对话）。
+    var kind: String?
+    var api: String?
+    var same: String?
+    var wire: String?
+    var tier: String?
+    var canUltra: Bool?
+    /// 决定单轮思考强度的决策模型引用。
+    var effortBy: String?
+    var listedEfforts: [String]?
+    var fastOffered: Bool?
+    var reasonless: Bool?
+    var ownImages: Bool?
+    var noAPI: Bool?
+    var given: Bool?
+    var twin: Bool?
+    var remoteList: Bool?
+    var listedOutput: Int?
+    var keyCount: Int?
+    var upstream: String?
+    var proxy: String?
+    var headers: [String: String]?
+    var system: String?
 
     init(id: String, name: String? = nil, on: Bool? = nil) {
         self.id = id
@@ -41,19 +64,6 @@ struct ProviderModelDTO: Codable, Sendable, Identifiable, Hashable, CustomString
            let stringVal = try? container.decode(String.self) {
             self.id = stringVal
             self.name = stringVal
-            self.on = nil
-            self.context = nil
-            self.output = nil
-            self.efforts = nil
-            self.kept = nil
-            self.images = nil
-            self.disabled = nil
-            self.maker = nil
-            self.released = nil
-            self.free = nil
-            self.zero = nil
-            self.best = nil
-            self.inputs = nil
             return
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -72,6 +82,27 @@ struct ProviderModelDTO: Codable, Sendable, Identifiable, Hashable, CustomString
         self.zero = try container.decodeIfPresent(Bool.self, forKey: .zero)
         self.best = try container.decodeIfPresent(Bool.self, forKey: .best)
         self.inputs = try container.decodeIfPresent([String].self, forKey: .inputs)
+        self.kind = try? container.decodeIfPresent(String.self, forKey: .kind)
+        self.api = try? container.decodeIfPresent(String.self, forKey: .api)
+        self.same = try? container.decodeIfPresent(String.self, forKey: .same)
+        self.wire = try? container.decodeIfPresent(String.self, forKey: .wire)
+        self.tier = try? container.decodeIfPresent(String.self, forKey: .tier)
+        self.canUltra = try? container.decodeIfPresent(Bool.self, forKey: .canUltra)
+        self.effortBy = try? container.decodeIfPresent(String.self, forKey: .effortBy)
+        self.listedEfforts = try? container.decodeIfPresent([String].self, forKey: .listedEfforts)
+        self.fastOffered = try? container.decodeIfPresent(Bool.self, forKey: .fastOffered)
+        self.reasonless = try? container.decodeIfPresent(Bool.self, forKey: .reasonless)
+        self.ownImages = try? container.decodeIfPresent(Bool.self, forKey: .ownImages)
+        self.noAPI = try? container.decodeIfPresent(Bool.self, forKey: .noAPI)
+        self.given = try? container.decodeIfPresent(Bool.self, forKey: .given)
+        self.twin = try? container.decodeIfPresent(Bool.self, forKey: .twin)
+        self.remoteList = try? container.decodeIfPresent(Bool.self, forKey: .remoteList)
+        self.listedOutput = try? container.decodeIfPresent(Int.self, forKey: .listedOutput)
+        self.keyCount = try? container.decodeIfPresent(Int.self, forKey: .keyCount)
+        self.upstream = try? container.decodeIfPresent(String.self, forKey: .upstream)
+        self.proxy = try? container.decodeIfPresent(String.self, forKey: .proxy)
+        self.headers = try? container.decodeIfPresent([String: String].self, forKey: .headers)
+        self.system = try? container.decodeIfPresent(String.self, forKey: .system)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -91,11 +122,35 @@ struct ProviderModelDTO: Codable, Sendable, Identifiable, Hashable, CustomString
         try container.encodeIfPresent(zero, forKey: .zero)
         try container.encodeIfPresent(best, forKey: .best)
         try container.encodeIfPresent(inputs, forKey: .inputs)
+        try container.encodeIfPresent(kind, forKey: .kind)
+        try container.encodeIfPresent(api, forKey: .api)
+        try container.encodeIfPresent(same, forKey: .same)
+        try container.encodeIfPresent(wire, forKey: .wire)
+        try container.encodeIfPresent(tier, forKey: .tier)
+        try container.encodeIfPresent(canUltra, forKey: .canUltra)
+        try container.encodeIfPresent(effortBy, forKey: .effortBy)
+        try container.encodeIfPresent(listedEfforts, forKey: .listedEfforts)
+        try container.encodeIfPresent(fastOffered, forKey: .fastOffered)
+        try container.encodeIfPresent(reasonless, forKey: .reasonless)
+        try container.encodeIfPresent(ownImages, forKey: .ownImages)
+        try container.encodeIfPresent(noAPI, forKey: .noAPI)
+        try container.encodeIfPresent(given, forKey: .given)
+        try container.encodeIfPresent(twin, forKey: .twin)
+        try container.encodeIfPresent(remoteList, forKey: .remoteList)
+        try container.encodeIfPresent(listedOutput, forKey: .listedOutput)
+        try container.encodeIfPresent(keyCount, forKey: .keyCount)
+        try container.encodeIfPresent(upstream, forKey: .upstream)
+        try container.encodeIfPresent(proxy, forKey: .proxy)
+        try container.encodeIfPresent(headers, forKey: .headers)
+        try container.encodeIfPresent(system, forKey: .system)
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, on, context, output, efforts, kept, images, disabled
         case maker, released, free, zero, best, inputs
+        case kind, api, same, wire, tier, canUltra, effortBy, listedEfforts
+        case fastOffered, reasonless, ownImages, noAPI, given, twin
+        case remoteList, listedOutput, keyCount, upstream, proxy, headers, system
     }
 }
 
@@ -224,6 +279,42 @@ struct ProviderDTO: Codable, Sendable, Identifiable, Hashable {
     var accountCaps: [String: Int]?
     var accountWeights: [String: Int]?
     var accountConcurrency: [String: Int]?
+    /// API Key 提供商按日 / 周 / 月的花费预算（#1410）。
+    var budgets: [ProviderBudgetDTO]?
+    /// 模型媒体角色覆盖（modelID -> `"image"` | `"video"` | `"speech"` | `"transcription"`）。
+    var mediaKinds: [String: String]?
+    /// 火山方舟 Flex 层级 / 禁流式 / 禁图片文件 / 固定上游 / 免费计费标记。
+    var flex: Bool?
+    var takesFlex: Bool?
+    var takesCheckin: Bool?
+    var streamOff: Bool?
+    var pinUpstream: Bool?
+    var countFree: Bool?
+    var billingKind: String?
+    var imageFilesOff: Bool?
+    var takesImageFiles: Bool?
+    var upstreamProviders: Bool?
+    /// 账号级别名、代理、专属模型、窗口上限、冷却状态。
+    var accountNames: [String: String]?
+    var accountProxies: [String: String]?
+    var accountModels: [String: [String]]?
+    var accountWindowCaps: [String: [String: Int]]?
+    var accountWindowAmounts: [String: [String: Double]]?
+    var accountRests: [String: [KeyRestDTO]]?
+    /// 远端自指、仅本机同步、上限行为、列表拉取错误与时间。
+    var keepSelf: Bool?
+    var thisDevice: Bool?
+    var capStop: Bool?
+    var capCareful: Bool?
+    var libraryMCP: Bool?
+    var libraryNote: String?
+    var listError: String?
+    var fetched: String?
+    /// 专项会话型登录状态（OpenCode / StepFun / Qianwen / Qianfan）。
+    var opencodeAccount: JSONValue?
+    var stepPlan: JSONValue?
+    var qianwenPlan: JSONValue?
+    var qianfanPlan: JSONValue?
 
     struct BalanceTokenDTO: Codable, Sendable, Hashable {
         var takes: Bool?
@@ -609,6 +700,101 @@ struct ProvidersResponseDTO: Codable, Sendable {
     var agyPick: ProviderDTO.AgyPickDTO?
     var placed: String?
     var unremoved: [UnremovedProviderDTO]?
+    /// 用户自定义 Provider 分组（#7230）。
+    var providerGroups: [ProviderGroupDTO]?
+    var codexDaemon: String?
+    var codexApp: String?
+    var codexProjects: Bool?
+    var fetching: Bool?
+}
+
+/// API Key 提供商的周期花费预算（`budgetJSON`）。
+struct ProviderBudgetDTO: Codable, Sendable, Identifiable, Hashable {
+    var usd: Double
+    var cny: Double?
+    var rate: Double?
+    var period: String
+    var spent: Double
+    var reset: String?
+    var held: Bool?
+    var unknown: Bool?
+
+    var id: String { period }
+
+    var periodLabel: String {
+        switch period {
+        case "day": return String(localized: "每天")
+        case "week": return String(localized: "每周")
+        case "month": return String(localized: "每月")
+        default: return period
+        }
+    }
+
+    var progress: Double {
+        guard usd > 0 else { return 0 }
+        return max(0, min(1, spent / usd))
+    }
+}
+
+/// 用户自定义的 Provider 分组（`settings.ProviderGroup`）。
+struct ProviderGroupDTO: Codable, Sendable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var members: [String]
+    var folded: Bool?
+
+    var isFolded: Bool { folded ?? false }
+
+    init(id: String, name: String, members: [String] = [], folded: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.members = members
+        self.folded = folded
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        self.members = (try? c.decode([String].self, forKey: .members)) ?? []
+        self.folded = try? c.decodeIfPresent(Bool.self, forKey: .folded)
+    }
+}
+
+/// 单个模型的覆盖偏好（`provider.ModelPref`，通过 `POST /api/provider/save` 的 `modelPrefs` 提交）。
+struct ProviderModelPrefDTO: Encodable, Sendable {
+    var name: String?
+    var efforts: [String]?
+    var reasonless: Bool?
+    var images: Bool?
+    var ownImages: Bool?
+    var api: String?
+    var same: String?
+    var price: ModelPriceSpecDTO?
+    var ownPrice: Bool?
+    var kind: String?
+    var id: String?
+    var headers: [String: String]?
+    var system: String?
+    var tier: String?
+    var overrideEfforts: [String]?
+    var fastOffered: Bool?
+    var upstream: String?
+    var proxy: String?
+    var effortBy: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, efforts, reasonless, images, ownImages, api, same, price, ownPrice
+        case kind, id, headers, system, tier
+        case overrideEfforts = "override"
+        case fastOffered, upstream, proxy, effortBy
+    }
+}
+
+/// `POST /api/provider/models` 返回的模型列表差异摘要（`provider.ListChange`）。
+struct ProviderListChangeDTO: Codable, Sendable, Hashable {
+    var added: [String]?
+    var removed: [String]?
 }
 
 /// 插件提供的一个订阅：登录后成为一个 Provider。
@@ -815,6 +1001,12 @@ struct ProviderSaveRequest: Encodable, Sendable {
     var sessionToken: String? = nil
     var clearAccessKey: Bool? = nil
     var clearSessionToken: Bool? = nil
+    var flex: Bool? = nil
+    var streamOff: Bool? = nil
+    var imageFilesOff: Bool? = nil
+    var pinUpstream: Bool? = nil
+    var countFree: Bool? = nil
+    var modelPrefs: [String: ProviderModelPrefDTO]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, name, preset, key, chat, responses, anthropic, gemini, baseAPI
@@ -830,6 +1022,7 @@ struct ProviderSaveRequest: Encodable, Sendable {
         case keysUrl, website, fallback, vertex, copyOf, contexts, outputs
         case addresses, mediaURL, mediaAPI, firstToken, freeOnly, rateReadHours, keyRateFactors
         case accessKeyID, secretAccessKey, sessionToken, clearAccessKey, clearSessionToken
+        case flex, streamOff, imageFilesOff, pinUpstream, countFree, modelPrefs
     }
 
     /// 只发送编辑器里有确切值的键：nil 表示「沿用服务端原值」，
@@ -903,6 +1096,12 @@ struct ProviderSaveRequest: Encodable, Sendable {
         try c.encodeIfPresent(sessionToken, forKey: .sessionToken)
         try c.encodeIfPresent(clearAccessKey, forKey: .clearAccessKey)
         try c.encodeIfPresent(clearSessionToken, forKey: .clearSessionToken)
+        try c.encodeIfPresent(flex, forKey: .flex)
+        try c.encodeIfPresent(streamOff, forKey: .streamOff)
+        try c.encodeIfPresent(imageFilesOff, forKey: .imageFilesOff)
+        try c.encodeIfPresent(pinUpstream, forKey: .pinUpstream)
+        try c.encodeIfPresent(countFree, forKey: .countFree)
+        try c.encodeIfPresent(modelPrefs, forKey: .modelPrefs)
     }
 }
 
@@ -1027,6 +1226,7 @@ struct ProviderRefreshModelsRequest: Encodable, Sendable {
 struct ProviderRefreshModelsResponseDTO: Codable, Sendable {
     var count: Int?
     var dropped: [String]?
+    var change: ProviderListChangeDTO?
     var provider: ProviderDTO?
 }
 

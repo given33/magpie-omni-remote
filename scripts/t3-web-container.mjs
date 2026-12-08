@@ -18,9 +18,12 @@ export function auditBrownfield() {
   const present = new Set(files());
   const requirements = new Map([
     [rnHost, ['final class T3ReactNativeHost', 'ExpoReactNativeFactory(delegate:', 'MagpieOmniBridgeModule.self',
-      'persistentRootView', 'RCTAppDependencyProvider()', 'withModuleName: "T3Sessions"',
+      'persistentRootView', 'surfaceViewController', 'owner.addChild(surface)', 'surface.didMove(toParent: owner)',
+      'surface.willMove(toParent: nil)', 'surface.removeFromParent()', 'surfaceViewController.view.addSubview(root)',
+      'RCTAppDependencyProvider()', 'withModuleName: "T3Sessions"',
       '$0.user == nil', '$0.password == nil', '$0.query == nil', '$0.fragment == nil']],
-    [rnTabView, ['struct T3ReactNativeTabView: UIViewRepresentable', 'host.rootView(initialProps:', 'uiView.detach()']],
+    [rnTabView, ['struct T3ReactNativeTabView: UIViewRepresentable', 'host.rootView(initialProps:', 'uiView.detach()',
+      'host.attachSurface(to: owner, container: self)', 'host.detachSurface(from: self)']],
     [feature + 'RNHost/MagpieExpoAppDelegate.swift', ['class MagpieExpoAppDelegate: ExpoAppDelegate',
       'super.application(application, didFinishLaunchingWithOptions: launchOptions)']],
     [feature + 'RNBridge/MagpieDictationBridgeAdapter.swift', ['freshGestureAfterPermissions: true',
@@ -68,6 +71,7 @@ export function auditBrownfield() {
   } else warn(rnContract, 'missing initialProps contract');
   if (present.has(rnHost)) {
     const source = read(rnHost).toString('utf8');
+    if (/root\.removeFromSuperview\(\)|window\.insertSubview\(host/.test(source)) warn(rnHost, 'unsafe retained surface reparenting');
     const projection = source.slice(source.indexOf('var result: [String: Any]'), source.indexOf('return result'));
     if (/\.(?:token|cookie|secret|ticket)\b|["'](?:token|cookie|secret|authorization|ticket)["']\s*(?:\]|:)/i.test(projection)) warn(rnHost, 'credentials in initialProps projection');
   }
@@ -89,7 +93,7 @@ export function auditBrownfield() {
     const source = read(path).toString('utf8');
     if (/\b(?:OfficialWebView|BrowserSession|observeBrowser|WKWebView|WKWebsiteDataStore|WebKit)\b/.test(source)) warn(path, 'prohibited outer web container');
     if (/\b(?:RNBridge|RNHost)\//.test(path)) {
-      const common = new Set(['Foundation', 'T3MobileCore', 'Security', 'Combine', 'UIKit', 'SwiftUI']);
+      const common = new Set(['Foundation', 'T3MobileCore', 'Security', 'Combine', 'UIKit', 'SwiftUI', 'OSLog']);
       for (const match of source.matchAll(/^\s*(?:@\w+\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?import\s+(\w+)/gm)) {
         if (!common.has(match[1]) && !isBrownfieldModule(path, match[1])) warn(path, 'unapproved native module');
       }

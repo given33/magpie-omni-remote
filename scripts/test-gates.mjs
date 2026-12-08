@@ -49,9 +49,13 @@ try {
     [rnAdapter, 'config.urlCache = nil'],
     [rnCoordinator, 'activationRevision == revision'],
     [rnHost, 'MagpieOmniBridgeModule.self'],
+    [rnHost, 'owner.addChild(surface)'],
+    [rnHost, 'surface.didMove(toParent: owner)'],
+    [rnHost, 'surface.removeFromParent()'],
   ]) {
     mutate(relative, source => source.replaceAll(invariant, 'removedSecurityCheck'), blockedBoundary(`${relative}: RN Brownfield incomplete security boundary (${invariant})`));
   }
+  mutate(rnHost, source => source + '\nfunc unsafeSurface(root: UIView) { root.removeFromSuperview() }', blockedBoundary(`${rnHost}: RN Brownfield unsafe retained surface reparenting`));
   mutate('Podfile', source => source + "\npod 'UnapprovedNativeModule'\n", blockedBoundary('Podfile: RN Brownfield unapproved direct native module'));
   mutate('Gemfile', source => source + "\ngem 'unapproved-build-dependency', '1.0.0'\n", blockedBoundary('Gemfile: RN Brownfield unapproved build dependency'));
   mutate(rnHost, source => source.replace('return result', 'result["token"] = "synthetic"; return result'), blockedBoundary('credentials in initialProps projection'));

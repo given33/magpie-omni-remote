@@ -11,6 +11,8 @@ struct ProvidersView: View {
     @State private var isOffExpanded = true
     @State private var showingOrderSheet = false
     @State private var showingDisabledModels = false
+    @State private var showingGroupsManager = false
+    @State private var showingImportApps = false
     @State private var testMessage: String?
     @AppStorage("magpie.agyMoveHidden") private var agyMoveHiddenIDs = ""
     @Namespace private var zoomNamespace
@@ -155,15 +157,93 @@ struct ProvidersView: View {
                         .magpieCard(padding: 12)
                     }
 
-                    // 活跃 Providers 卡片列表
-                    if !activeProviders.isEmpty {
+                    // Codex Daemon / App 状态提示横幅
+                    if (viewModel.codexDaemon?.isEmpty == false) || (viewModel.codexApp?.isEmpty == false) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(String(localized: "已启用的提供方 (\(activeProviders.count))"))
+                            HStack(spacing: 8) {
+                                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                    .foregroundStyle(MagpieTheme.accent)
+                                Text(viewModel.codexDaemon?.isEmpty == false ? viewModel.codexDaemon! : (viewModel.codexApp ?? ""))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(MagpieTheme.textPrimary)
+                                Spacer(minLength: 0)
+                            }
+                            HStack(spacing: 8) {
+                                Button(String(localized: "重启应用/服务")) {
+                                    guard let client = app.client else { return }
+                                    let action = (viewModel.codexDaemon?.isEmpty == false) ? "restart" : "restart-app"
+                                    Task { _ = await viewModel.runCodexDaemonAction(client: client, action: action) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+
+                                Button(String(localized: "忽略")) {
+                                    guard let client = app.client else { return }
+                                    let action = (viewModel.codexDaemon?.isEmpty == false) ? "dismiss" : "dismiss-app"
+                                    Task { _ = await viewModel.runCodexDaemonAction(client: client, action: action) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .magpieCard(padding: 12)
+                    }
+
+                    // 用户自定义分组（#7230：按分组折叠展示）
+                    let groupedIDs = Set(viewModel.providerGroups.flatMap(\.members))
+                    ForEach(viewModel.providerGroups) { group in
+                        let members = activeProviders.filter { group.members.contains($0.id) }
+                        if !members.isEmpty || searchText.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Button {
+                                    guard let client = app.client else { return }
+                                    Task { await viewModel.foldProviderGroup(client: client, id: group.id, folded: !group.isFolded) }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: group.isFolded ? "chevron.right" : "chevron.down")
+                                            .font(.caption2.weight(.bold))
+                                        Text("\(group.name) (\(members.count))")
+                                            .font(.caption.weight(.semibold))
+                                        Spacer()
+                                    }
+                                    .foregroundStyle(MagpieTheme.textSecondary)
+                                }
+                                .buttonStyle(.plain)
+
+                                if !group.isFolded {
+                                    LazyVStack(spacing: 10) {
+                                        ForEach(members) { provider in
+                                            NavigationLink(value: provider.id) {
+                                                ProviderCard(provider: provider) { turnOn in
+                                                    toggleProvider(provider.id, turnOn: turnOn)
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+                                            .matchedTransitionSource(id: provider.id, in: zoomNamespace)
+                                            .contextMenu {
+                                                providerContextMenu(provider)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 活跃 Providers 卡片列表（未分配到自定义分组的提供方）
+                    let ungroupedActive = activeProviders.filter { !groupedIDs.contains($0.id) }
+                    if !ungroupedActive.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(
+                                viewModel.providerGroups.isEmpty
+                                    ? String(localized: "已启用的提供方 (\(ungroupedActive.count))")
+                                    : String(localized: "其他已启用 (\(ungroupedActive.count))")
+                            )
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(MagpieTheme.textMuted)
 
                             LazyVStack(spacing: 10) {
-                                ForEach(activeProviders) { provider in
+                                ForEach(ungroupedActive) { provider in
                                     NavigationLink(value: provider.id) {
                                         ProviderCard(provider: provider) { turnOn in
                                             toggleProvider(provider.id, turnOn: turnOn)
@@ -264,6 +344,17 @@ struct ProvidersView: View {
                             Label(String(localized: "一键快速接入"), systemImage: "bolt.fill")
                         }
                         Button {
+                            showingGroupsManager = true
+                        } label: {
+                            Label(String(localized: "管理自定义分组…"), systemImage: "folder.badge.gearshape")
+                        }
+                        Button {
+                            showingImportApps = true
+                        } label: {
+                            Label(String(localized: "从其他应用导入…"), systemImage: "square.and.arrow.down.on.square")
+                        }
+                        Divider()
+                        Button {
                             showingOrderSheet = true
                         } label: {
                             Label(String(localized: "调整提供方顺序"), systemImage: "arrow.up.arrow.down")
@@ -292,6 +383,12 @@ struct ProvidersView: View {
             }
             .sheet(isPresented: $showingDisabledModels) {
                 DisabledModelsSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $showingGroupsManager) {
+                ProviderGroupsManagerSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $showingImportApps) {
+                ProviderImportAppsSheet(viewModel: viewModel)
             }
             .sheet(isPresented: $showingOrderSheet) {
                 MagpieOrderSheet(
@@ -336,12 +433,12 @@ struct ProvidersView: View {
             }
             .task {
                 if let client = app.client, viewModel.providers.isEmpty {
-                    await viewModel.load(client: client)
+                    await viewModel.load(client: client, app: app)
                 }
             }
             .refreshable {
                 if let client = app.client {
-                    await viewModel.load(client: client)
+                    await viewModel.load(client: client, app: app)
                 }
             }
         }

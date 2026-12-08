@@ -69,6 +69,13 @@ final class MemoryViewModel {
         await post(client, path: "/api/memory", body: ["id": id, "status": status])
     }
 
+    /// 批量更新记忆状态（`POST /api/memory/status`，如将待确认候选一键批准为 active）。
+    @discardableResult
+    func batchSetStatus(client: MagpieAPIClient, ids: [String], status: String) async -> Bool {
+        guard !ids.isEmpty else { return false }
+        return await post(client, path: "/api/memory/status", body: ["ids": ids, "status": status])
+    }
+
     func togglePin(client: MagpieAPIClient, memory: MemoryDTO) async {
         await post(client, path: "/api/memory", body: ["id": memory.id, "pinned": !(memory.pinned ?? false)])
     }
@@ -139,6 +146,33 @@ final class MemoryViewModel {
 
     func stopDistill(client: MagpieAPIClient) async {
         await postDistill(client, path: "/api/memory/distill/stop")
+    }
+
+    // MARK: - 记忆整理（Dream）
+
+    func setDream(client: MagpieAPIClient, on: Bool) async {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Body: Encodable { let on: Bool }
+            distill = try await client.send(
+                .post("/api/memory/dream", body: Body(on: on)),
+                as: MemoryDistillDTO.self
+            )
+            MagpieHaptics.light()
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    func runDream(client: MagpieAPIClient) async {
+        await postDistill(client, path: "/api/memory/dream/run")
+    }
+
+    func undoDream(client: MagpieAPIClient) async {
+        await postDistill(client, path: "/api/memory/dream/undo")
+        await load(client: client)
     }
 
     private func postDistill(_ client: MagpieAPIClient, path: String) async {

@@ -153,8 +153,16 @@ private struct MagpiePageGate<Content: View>: View {
     }
 
     var body: some View {
-        if app.isConnected {
+        if app.state != nil {
             content().id(app.activeID)
+        } else if app.phase == .loading || app.activationInFlight {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(String(localized: "正在连接…"))
+                    .font(.subheadline)
+                    .foregroundStyle(MagpieTheme.textSecondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ConnectionListView()
         }

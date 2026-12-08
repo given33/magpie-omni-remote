@@ -16,20 +16,150 @@ final class T3ReactNativeHost {
     private(set) var initialProps: InitialProps?
     private(set) var isForeground = true
     private var persistentRootView: UIView?
+    let surfaceViewController: UIViewController
+    private(set) weak var activeContainer: UIView?
+    private var parkingTask: Task<Void, Never>?
+    private var prewarmHostView: UIView?
+    private var windowObservers: [NSObjectProtocol] = []
     private var launchOptions: [UIApplication.LaunchOptionsKey: Any]?
 #if canImport(Expo) && canImport(React)
     private var factoryDelegate: MagpieReactNativeFactoryDelegate?
     private var factory: ExpoReactNativeFactory?
 #endif
 
-    private init() {}
+    init(rootView: UIView? = nil) {
+        surfaceViewController = UIViewController()
+        surfaceViewController.definesPresentationContext = true
+        surfaceViewController.view.backgroundColor = .clear
+        if let rootView { installRoot(rootView) }
+    }
 
     func configureLaunchOptions(_ options: [UIApplication.LaunchOptionsKey: Any]?) {
         launchOptions = options
     }
 
+    func prewarm(initialProps props: InitialProps) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let window = activeWindow
+        let parked = activeContainer == nil
+        let estimate = parked && props.bottomTabInset == 0 ? window.map { 49 + $0.safeAreaInsets.bottom } : nil
+        let effective = props.updating(bottomTabInset: estimate,
+                                       colorScheme: window.map { $0.traitCollection.userInterfaceStyle == .dark ? "dark" : "light" })
+        _ = rootView(initialProps: effective)
+        if parked && window == nil && windowObservers.isEmpty {
+            // Scene activation and key-window installation can arrive in either order on launch.
+            for name in [UIScene.didActivateNotification, UIWindow.didBecomeKeyNotification] {
+                windowObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.parkSurfaceIfPossible() }
+                })
+            }
+        }
+        parkSurfaceIfPossible()
+    }
+
+    private var activeWindow: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive && $0.keyWindow != nil })?.keyWindow
+    }
+
+    func parkSurfaceIfPossible() {
+        guard persistentRootView != nil, activeContainer == nil,
+              let window = activeWindow else { return }
+        parkSurface(in: window)
+    }
+
+    func parkSurface(in window: UIWindow) {
+        guard persistentRootView != nil, activeContainer == nil,
+              let owner = window.rootViewController, owner !== surfaceViewController else { return }
+        stopWaitingForWindow()
+        if initialProps?.bottomTabInset == 0 { updateLayout(bottomTabInset: 49 + window.safeAreaInsets.bottom) }
+        let host = prewarmHostView ?? UIView()
+        prewarmHostView = host
+        host.alpha = 0.001
+        host.isUserInteractionEnabled = false
+        host.accessibilityElementsHidden = true
+        host.frame = owner.view.bounds
+        host.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if host.superview !== owner.view { owner.view.insertSubview(host, at: 0) }
+        moveSurface(to: owner, container: host)
+        surfaceViewController.view.isUserInteractionEnabled = false
+        host.layoutIfNeeded()
+    }
+
+    private func moveSurface(to owner: UIViewController, container: UIView) {
+        let surface = surfaceViewController
+        if surface.parent !== owner || surface.view.superview !== container {
+            surface.willMove(toParent: nil)
+            surface.view.removeFromSuperview()
+            surface.removeFromParent()
+            owner.addChild(surface)
+            container.addSubview(surface.view)
+            surface.didMove(toParent: owner)
+        }
+        surface.view.frame = container.bounds
+        surface.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        setModalPresenter(surface)
+    }
+
+    func attachSurface(to owner: UIViewController, container: UIView) {
+        parkingTask?.cancel()
+        activeContainer = container
+        moveSurface(to: owner, container: container)
+        surfaceViewController.view.isUserInteractionEnabled = isForeground
+        removeEmptyPrewarmHost()
+    }
+
+    func detachSurface(from container: UIView) {
+        guard activeContainer === container else { return }
+        activeContainer = nil
+        let surface = surfaceViewController
+        surface.willMove(toParent: nil)
+        surface.view.removeFromSuperview()
+        surface.removeFromParent()
+        surface.view.isUserInteractionEnabled = false
+        parkingTask?.cancel()
+        // UIKit must finish its current window/Tab transition before the surface is parked.
+        parkingTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled, let self, self.activeContainer == nil else { return }
+            self.parkSurfaceIfPossible()
+        }
+    }
+
+    private func installRoot(_ root: UIView) {
+        persistentRootView = root
+        root.frame = surfaceViewController.view.bounds
+        root.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surfaceViewController.view.addSubview(root)
+        setModalPresenter(surfaceViewController)
+    }
+
+    private func stopWaitingForWindow() {
+        for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
+        windowObservers.removeAll()
+    }
+
+    func removeEmptyPrewarmHost() {
+        stopWaitingForWindow()
+        guard let host = prewarmHostView, host.subviews.isEmpty else { return }
+        host.removeFromSuperview()
+        prewarmHostView = nil
+    }
+
     func rootView(initialProps props: InitialProps) -> UIView {
-        update(initialProps: props)
+        let effectiveProps: InitialProps
+        if persistentRootView != nil,
+           let current = initialProps,
+           current.hostId == props.hostId,
+           current.generation == props.generation {
+            effectiveProps = props.updating(
+                bottomTabInset: props.bottomTabInset == 0 ? current.bottomTabInset : nil,
+                colorScheme: props.colorScheme ?? current.colorScheme
+            )
+        } else {
+            effectiveProps = props
+        }
+        update(initialProps: effectiveProps)
         if let persistentRootView { return persistentRootView }
 #if canImport(Expo) && canImport(React)
         let delegate = MagpieReactNativeFactoryDelegate()
@@ -39,10 +169,10 @@ final class T3ReactNativeHost {
         self.factory = factory
         let view = factory.rootViewFactory.view(
             withModuleName: "T3Sessions",
-            initialProperties: props.dictionary,
+            initialProperties: effectiveProps.dictionary,
             launchOptions: launchOptions
         )
-        persistentRootView = view
+        installRoot(view)
         return view
 #else
         let label = UILabel()
@@ -50,7 +180,7 @@ final class T3ReactNativeHost {
         label.numberOfLines = 0
         label.textAlignment = .center
         label.accessibilityIdentifier = "magpie-rn-unavailable"
-        persistentRootView = label
+        installRoot(label)
         return label
 #endif
     }
@@ -73,7 +203,7 @@ final class T3ReactNativeHost {
 
     func updateAppearance(isForeground: Bool, colorScheme: String) {
         self.isForeground = isForeground
-        persistentRootView?.isUserInteractionEnabled = isForeground
+        surfaceViewController.view.isUserInteractionEnabled = isForeground && activeContainer != nil
         guard let props = initialProps else { return }
         update(initialProps: props.updating(colorScheme: colorScheme))
         // JS AppState receives foreground/background through ExpoAppDelegate forwarding.

@@ -29,16 +29,23 @@ struct T3ReactNativeTabView: UIViewRepresentable {
 @MainActor
 final class T3ReactNativeContainerView: UIView {
     private let host: T3ReactNativeHost
-    private let presenter = UIViewController()
-    private let root: UIView
     private(set) var measuredBottomTabInset: CGFloat = 0
 
     init(host: T3ReactNativeHost, initialProps: T3ReactNativeHost.InitialProps) {
         self.host = host
-        root = host.rootView(initialProps: initialProps)
+        if let existing = host.initialProps,
+           existing.hostId == initialProps.hostId,
+           existing.generation == initialProps.generation {
+            measuredBottomTabInset = CGFloat(existing.bottomTabInset)
+            let preservedProps = initialProps.updating(
+                bottomTabInset: initialProps.bottomTabInset == 0 ? existing.bottomTabInset : nil,
+                colorScheme: initialProps.colorScheme ?? existing.colorScheme
+            )
+            _ = host.rootView(initialProps: preservedProps)
+        } else {
+            _ = host.rootView(initialProps: initialProps)
+        }
         super.init(frame: .zero)
-        presenter.view.backgroundColor = .clear
-        presenter.definesPresentationContext = true
         backgroundColor = .clear
     }
 
@@ -50,29 +57,20 @@ final class T3ReactNativeContainerView: UIView {
     }
 
     private func attach() {
-        guard presenter.parent == nil else { return }
+        guard host.activeContainer !== self else { return }
         var responder: UIResponder? = next
         while let candidate = responder, !(candidate is UIViewController) { responder = candidate.next }
         guard let owner = responder as? UIViewController else { return }
-        owner.addChild(presenter)
-        addSubview(presenter.view)
-        presenter.view.frame = bounds
-        presenter.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        // addSubview detaches the retained surface from any obsolete SwiftUI container.
-        presenter.view.addSubview(root)
-        root.frame = presenter.view.bounds
-        root.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        presenter.didMove(toParent: owner)
-        host.setModalPresenter(presenter)
+        host.attachSurface(to: owner, container: self)
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if window != nil && presenter.parent == nil { attach() }
+        if window != nil && host.activeContainer !== self { attach() }
         guard let window else { return }
         let rootFrame = convert(bounds, to: window)
-        let tabBar = presenter.tabBarController?.tabBar
+        let tabBar = host.surfaceViewController.tabBarController?.tabBar
         var inset: CGFloat = 0
         if let tabBar, !tabBar.isHidden, tabBar.alpha > 0, tabBar.window === window {
             let barFrame = tabBar.convert(tabBar.bounds, to: window)
@@ -82,7 +80,7 @@ final class T3ReactNativeContainerView: UIView {
             }
         } else {
             // UIKit already measures safe-area reservations in the actual responder hierarchy.
-            inset = max(0, safeAreaInsets.bottom - window.safeAreaInsets.bottom)
+            inset = max(0, safeAreaInsets.bottom)
         }
         let scale = window.screen.scale
         inset = ceil(inset * scale) / scale
@@ -98,14 +96,6 @@ final class T3ReactNativeContainerView: UIView {
     }
 
     func detach() {
-        if root.superview === presenter.view {
-            host.setModalPresenter(nil)
-            root.removeFromSuperview()
-        }
-        guard presenter.parent != nil else { return }
-        presenter.willMove(toParent: nil)
-        presenter.view.removeFromSuperview()
-        presenter.removeFromParent()
-        // The host retains the surface and Factory after tab removal.
+        host.detachSurface(from: self)
     }
 }

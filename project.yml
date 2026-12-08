@@ -99,7 +99,7 @@ targets:
           # This generated config never evaluates T3's standalone app.config.ts.
           export CLI_PATH="$("$NODE_BINARY" --print "require.resolve('@expo/cli', { paths: [require.resolve('expo/package.json')] })")"
           export BUNDLE_COMMAND=export:embed
-          export APP_MANIFEST='{"name":"Magpie Omni Remote","slug":"magpie-omni","version":"0.2.0","ios":{"bundleIdentifier":"app.magpieomni.remote"}}'
+          export APP_MANIFEST='{"name":"Magpie Omni Remote","slug":"magpie-omni","version":"0.2.0","scheme":"magpieomni","ios":{"bundleIdentifier":"app.magpieomni.remote"}}'
           /bin/bash "$REACT_NATIVE_DIR/scripts/react-native-xcode.sh"
           # Keep an inventory of bundled resources for archive validation, without source maps.
           "$NODE_BINARY" - <<'NODE'

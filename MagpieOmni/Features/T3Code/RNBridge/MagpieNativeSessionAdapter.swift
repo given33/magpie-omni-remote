@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Security
 import T3MobileCore
 
@@ -33,12 +34,16 @@ final class MagpiePinnedSessionDelegate: NSObject, URLSessionWebSocketDelegate, 
 }
 
 actor MagpieNativeSessionAdapter {
+  private static let bridgeLog = Logger(subsystem: "app.magpieomni.remote", category: "t3bridge")
   typealias CredentialProvider = @Sendable (String) throws -> PairedHost
   typealias EventSink = @Sendable (String, Data) async -> Void
+  typealias DirectEventSink = @Sendable (String, any MagpieBridgeEventPayload) async -> Void
   typealias SessionFactory = @Sendable (URLSessionConfiguration, MagpiePinnedSessionDelegate) -> URLSession
   private let sessionFactory: SessionFactory
   private let credentials: CredentialProvider
   private let emit: EventSink
+  private let directEmit: DirectEventSink?
+  private var webProxy: MagpieWebProxyServer?
   private var generation = 0
   private var state: MagpieHostInitialProps?
   private var selectedHost: PairedHost?
@@ -65,10 +70,11 @@ actor MagpieNativeSessionAdapter {
     throw MagpieBridgeError.unavailable
   }
   init(credentials: @escaping CredentialProvider = { try storedCredential($0) }, sessionFactory: @escaping SessionFactory = { URLSession(configuration: $0, delegate: $1, delegateQueue: nil) },
-     emit: @escaping EventSink = { _, _ in }) {
+     directEmit: DirectEventSink? = nil, emit: @escaping EventSink = { _, _ in }) {
     self.sessionFactory = sessionFactory
     self.credentials = credentials
     self.emit = emit
+    self.directEmit = directEmit
   }
   static func configuration() -> URLSessionConfiguration {
     let config = URLSessionConfiguration.ephemeral
@@ -76,6 +82,7 @@ actor MagpieNativeSessionAdapter {
     config.httpShouldSetCookies = false
     config.urlCredentialStorage = nil
     config.urlCache = nil
+    config.httpMaximumConnectionsPerHost = 24
     config.requestCachePolicy = .reloadIgnoringLocalCacheData
     config.timeoutIntervalForRequest = 30
     config.timeoutIntervalForResource = 120
@@ -102,6 +109,32 @@ actor MagpieNativeSessionAdapter {
       path.range(of: "%2f|%5c|%25", options: [.regularExpression, .caseInsensitive]) == nil else { return false }
     return !decoded.split(separator: "/").contains { $0 == "." || $0 == ".." }
   }
+  private static func auditedThreadSegment(_ path: String, websocket: Bool) -> String? {
+    guard !websocket,
+      let route = path.range(of: "^/api/orchestration/threads/[^/]+(?:/(?:transcript|bounded|history))?$", options: .regularExpression)
+    else { return nil }
+    return String(path[route].dropFirst("/api/orchestration/threads/".count).split(separator: "/")[0])
+  }
+  static func canonicalRequestPath(_ path: String, websocket: Bool = false) -> Bool {
+    guard let segment = auditedThreadSegment(path, websocket: websocket) else { return canonicalPath(path) }
+    guard segment.range(of: "%(?:2f|5c|00|2e)|%25(?:2f|5c|00|2e|25)", options: [.regularExpression, .caseInsensitive]) == nil,
+      let decoded = segment.removingPercentEncoding, !decoded.isEmpty, decoded != ".", decoded != "..",
+      decoded.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\?#")) == nil,
+      !decoded.unicodeScalars.contains(where: { $0.value <= 0x1f || $0.value == 0x7f })
+    else { return false }
+    if decoded.contains("%") {
+      guard decoded.range(of: "%(?![0-9A-Fa-f]{2})", options: .regularExpression) == nil,
+        decoded.removingPercentEncoding != nil else { return false }
+      let bytes = Array(decoded.utf8)
+      for index in bytes.indices where bytes[index] == 0x25 {
+        guard index + 2 < bytes.count,
+          let byte = UInt8(String(decoding: bytes[(index + 1)...(index + 2)], as: UTF8.self), radix: 16),
+          byte > 0x1f, byte != 0x7f, ![0x2f, 0x5c, 0x2e, 0x3f, 0x23, 0x25].contains(byte)
+        else { return false }
+      }
+    }
+    return true
+  }
   static func endpointURL(_ base: URL, _ path: String) throws -> URL {
     guard path.hasPrefix("/"), !path.hasPrefix("//"), canonicalPath(path),
       !path.contains("?"), !path.contains("#") else { throw MagpieBridgeError.invalidRequest }
@@ -110,6 +143,7 @@ actor MagpieNativeSessionAdapter {
   func getHostState() -> MagpieHostInitialProps? { state }
   func currentGeneration() -> Int { generation }
   private func cancelCurrent() {
+    webProxy?.stop(); webProxy = nil
     for task in tasks.values { task.cancel() }
     tasks.removeAll(); cancelledRequests.removeAll()
     for task in pendingSockets.values { task.cancel() }
@@ -148,12 +182,13 @@ actor MagpieNativeSessionAdapter {
       delegate = pinDelegate
       session = sessionFactory(Self.configuration(), pinDelegate)
       selectedHost = node; base = scopedBase
-      let hello: HelloResponse = try await decode(path: Wire.hello, method: "GET", authenticated: false, generation: active)
+      struct Descriptor: Decodable, Sendable { let environmentId: String; let orchestrationProtocolVersion: Int }
+      async let helloRequest: HelloResponse = decode(path: Wire.hello, method: "GET", authenticated: false, generation: active)
+      async let descriptorRequest: Descriptor = decode(path: "/.well-known/t3/environment", method: "GET", authenticated: false, generation: active)
+      async let syncRequest: SyncResponse = decode(path: Wire.sync, method: "GET", authenticated: true, generation: active)
+      let (hello, descriptor, sync) = try await (helloRequest, descriptorRequest, syncRequest)
       try hello.verify(node.host, pin: node.fingerprint)
-      struct Descriptor: Decodable { let environmentId: String; let orchestrationProtocolVersion: Int }
-      let descriptor: Descriptor = try await decode(path: "/.well-known/t3/environment", method: "GET", authenticated: false, generation: active)
       guard descriptor.environmentId == environmentId, descriptor.orchestrationProtocolVersion == 2 else { throw MagpieBridgeError.identityRejected }
-      let sync: SyncResponse = try await decode(path: Wire.sync, method: "GET", authenticated: true, generation: active)
       try sync.verify(node.host)
       guard sync.ok, sync.upstreamOk, sync.environmentId == environmentId, generation == active else { throw MagpieBridgeError.identityRejected }
       serverClock = (Double(sync.serverTimeMs), ProcessInfo.processInfo.systemUptime)
@@ -190,10 +225,18 @@ actor MagpieNativeSessionAdapter {
     guard let url = URL(string: raw), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
       url.scheme == (websocket ? "wss" : "https"), url.host?.lowercased() == base.host?.lowercased(),
       (url.port ?? 443) == (base.port ?? 443), url.user == nil, url.password == nil, url.fragment == nil,
-      Self.canonicalPath(parts.percentEncodedPath),
       prefix.isEmpty || url.path == prefix || url.path.hasPrefix(prefix + "/"),
       !(parts.queryItems ?? []).contains(where: { ["token", "access_token", "cookie", "authorization", "dpop", "bearer"].contains($0.name.lowercased()) })
     else { throw MagpieBridgeError.invalidRequest }
+    let encodedPrefix = URLComponents(url: base, resolvingAgainstBaseURL: false)!.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let encodedBoundary = encodedPrefix.isEmpty ? "" : "/" + encodedPrefix
+    guard encodedBoundary.isEmpty || parts.percentEncodedPath == encodedBoundary || parts.percentEncodedPath.hasPrefix(encodedBoundary + "/")
+    else { throw MagpieBridgeError.invalidRequest }
+    let relativePath = String(parts.percentEncodedPath.dropFirst(encodedBoundary.count))
+    let validPath = Self.auditedThreadSegment(relativePath, websocket: websocket) != nil
+      ? Self.canonicalRequestPath(relativePath, websocket: websocket)
+      : Self.canonicalPath(parts.percentEncodedPath)
+    guard validPath else { throw MagpieBridgeError.invalidRequest }
     return url
   }
   private static let allowedHeaders: Set<String> = ["accept", "accept-language", "content-type", "range", "x-t3-orchestration-protocol"]
@@ -252,7 +295,7 @@ actor MagpieNativeSessionAdapter {
     guard generation == expected, !cancelledRequests.contains(id) else { throw MagpieBridgeError.staleGeneration }
     return (pair.0, try Self.validateResponse(pair.1, expected: request.url!))
   }
-  private func decode<T: Decodable>(path: String, method: String, authenticated: Bool, generation: Int) async throws -> T {
+  private func decode<T: Decodable & Sendable>(path: String, method: String, authenticated: Bool, generation: Int) async throws -> T {
     guard let base else { throw MagpieBridgeError.unavailable }
     let request = try makeRequest(url: Self.endpointURL(base, path), method: method, headers: nil, authenticated: authenticated)
     let result = try await data(request, id: UUID().uuidString, generation: generation)
@@ -260,14 +303,100 @@ actor MagpieNativeSessionAdapter {
     do { return try JSONDecoder().decode(T.self, from: result.0) }
     catch { throw MagpieBridgeError.transportFailed }
   }
+  func prepareWebSurface(_ request: MagpieWebSurfaceRequest) async throws -> MagpieWebSurfaceResponse {
+    let current = try ensure(request.hostId, request.generation)
+    try MagpieWebProxyServer.validateRoute(request.routePath, environmentId: current.environmentId)
+    if webProxy == nil {
+      let node = try credential()
+      webProxy = MagpieWebProxyServer(environmentId: current.environmentId, generation: request.generation,
+        assetNamespace: current.hostId + "|" + current.httpBaseUrl + "|" + node.fingerprint,
+        http: { [weak self] target, method, headers, body in
+          guard let self else { throw MagpieBridgeError.unavailable }
+          return try await self.forwardWebHTTP(target, method: method, headers: headers, body: body, handle: request)
+        }, socket: { [weak self] protocols, target in
+          guard let self else { throw MagpieBridgeError.unavailable }
+          return try await self.openWebSocket(protocols: protocols, target: target, handle: request)
+        })
+    }
+    guard let webProxy else { throw MagpieBridgeError.unavailable }
+    let url = try await webProxy.prepareSurface(routePath: request.routePath, environmentId: current.environmentId, generation: request.generation)
+    _ = try ensure(request.hostId, request.generation)
+    return MagpieWebSurfaceResponse(url: url.absoluteString)
+  }
+  private func forwardWebHTTP(_ target: String, method: String, headers: [String: String], body: Data,
+                             handle: MagpieWebSurfaceRequest) async throws -> MagpieProxyHTTPResponse {
+    let current = try ensure(handle.hostId, handle.generation)
+    guard let base, var parts = URLComponents(url: base, resolvingAgainstBaseURL: false),
+      let local = URLComponents(string: target), local.host == nil, local.fragment == nil else { throw MagpieBridgeError.invalidRequest }
+    parts.percentEncodedPath = parts.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+      .split(separator: "/").map(String.init).reduce("") { $0 + "/" + $1 } + local.percentEncodedPath
+    parts.percentEncodedQuery = local.percentEncodedQuery
+    guard let raw = parts.url else { throw MagpieBridgeError.invalidRequest }
+    let url = try checkedURL(raw.absoluteString)
+    let path = local.percentEncodedPath
+    let rootStatic = path == "/" || path.range(of: #"^/(favicon(?:-[0-9x]+)?\.(?:ico|png|svg)|manifest\.webmanifest|apple-touch-icon(?:-[0-9x]+)?\.png|icon-[0-9x]+\.png|third-party-licenses\.json)$"#, options: .regularExpression) != nil
+    if rootStatic {
+      guard ["GET", "HEAD"].contains(method) else { throw MagpieBridgeError.permissionDenied }
+    } else {
+      try checkPermission(url, method: method, permissions: current.permissions)
+    }
+    guard !path.hasPrefix("/mobile/"), !path.hasPrefix("/api/auth/websocket-ticket") else { throw MagpieBridgeError.permissionDenied }
+    let safe = headers.filter { Self.allowedHeaders.contains($0.key.lowercased()) }
+    let publicAsset = method == "GET" && MagpieWebAssetCache.immutablePath(target)
+    let request = try makeRequest(url: url, method: method, headers: safe, body: body.isEmpty ? nil : body,
+                                  authenticated: !publicAsset)
+    let result = try await data(request, id: "web-" + UUID().uuidString, generation: handle.generation)
+    // URLSession transparently decodes compression. Never forward its old byte length/encoding,
+    // upstream cookies, authority or authentication response headers to the loopback origin.
+    let allowed = Set(["content-type", "content-range", "accept-ranges", "content-disposition", "content-security-policy", "x-content-type-options", "x-frame-options", "referrer-policy"])
+    var responseHeaders: [String: String] = [:]
+    for (key, value) in result.1.allHeaderFields {
+      guard let key = key as? String, let value = value as? String, allowed.contains(key.lowercased()) || (method == "HEAD" && key.lowercased() == "content-length") else { continue }
+      responseHeaders[key.lowercased()] = value
+    }
+    var upstreamHeaders: [String: String] = [:]
+    for (key, value) in result.1.allHeaderFields {
+      if let key = key as? String, let value = value as? String { upstreamHeaders[key] = value }
+    }
+    let upstream = MagpieProxyHTTPResponse(status: result.1.statusCode, headers: upstreamHeaders, body: result.0)
+    return MagpieProxyHTTPResponse(status: result.1.statusCode, headers: responseHeaders, body: result.0,
+                                  cacheAllowed: publicAsset && MagpieWebAssetCache.permits(upstream))
+  }
+  private func openWebSocket(protocols: [String], target: String, handle: MagpieWebSurfaceRequest) async throws -> MagpieProxySocket {
+    let current = try ensure(handle.hostId, handle.generation)
+    guard let base, var parts = URLComponents(url: try Self.endpointURL(base, "/ws"), resolvingAgainstBaseURL: false) else { throw MagpieBridgeError.unavailable }
+    parts.scheme = "wss"
+    parts.percentEncodedQuery = URLComponents(string: target)?.percentEncodedQuery
+    let input = MagpieBridgeWSRequest(socketId: "web-" + UUID().uuidString, hostId: handle.hostId,
+      generation: handle.generation, wsUrl: parts.url!.absoluteString, protocols: protocols)
+    let task = try await makeSocketTask(input)
+    task.maximumMessageSize = MagpieWebProxyServer.maximumPayload
+    task.resume()
+    do {
+      // CFNetwork queues this ping until the TLS pin and upgrade handshake have succeeded.
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        task.sendPing { error in
+          if error != nil { continuation.resume(throwing: MagpieBridgeError.transportFailed) }
+          else { continuation.resume() }
+        }
+      }
+      _ = try ensure(handle.hostId, handle.generation)
+      guard let response = task.response as? HTTPURLResponse, response.statusCode == 101 else { throw MagpieBridgeError.transportFailed }
+      return MagpieProxySocket(task: task, negotiatedProtocol: response.value(forHTTPHeaderField: "Sec-WebSocket-Protocol"), permissions: current.permissions)
+    } catch { task.cancel(with: .goingAway, reason: nil); throw error }
+  }
   func cancelFetch(_ requestId: String) { cancelledRequests.insert(requestId); tasks.removeValue(forKey: requestId)?.cancel() }
   private func response(_ request: MagpieBridgeFetchRequest, _ data: Data, _ http: HTTPURLResponse) -> MagpieBridgeFetchResponse {
     var headers: [String: String] = [:]
     for (key, value) in http.allHeaderFields {
       if let key = key as? String, let value = value as? String, Self.replyHeaders.contains(key.lowercased()) { headers[key.lowercased()] = value }
     }
+    let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+    let isText = contentType.hasPrefix("text/") || contentType.contains("application/json")
+      || contentType.contains("+json") || contentType.contains("application/javascript") || contentType.contains("application/ecmascript")
+    let text = isText ? String(data: data, encoding: .utf8) : nil
     return MagpieBridgeFetchResponse(requestId: request.requestId, hostId: request.hostId, generation: request.generation,
-      status: http.statusCode, headers: headers, bodyBase64: data.base64EncodedString())
+      status: http.statusCode, headers: headers, bodyBase64: text == nil ? data.base64EncodedString() : "", bodyText: text)
   }
   func fetch(_ input: MagpieBridgeFetchRequest) async throws -> MagpieBridgeFetchResponse {
     let state = try ensure(input.hostId, input.generation)
@@ -334,8 +463,9 @@ actor MagpieNativeSessionAdapter {
       fileUri: destination.absoluteString, mimeType: http.mimeType,
       byteLength: (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
   }
-  private func send<T: Encodable>(_ event: String, _ value: T) async {
-    if let data = try? JSONEncoder().encode(value) { await emit(event, data) }
+  private func send<T: MagpieBridgeEventPayload>(_ event: String, _ value: T) async {
+    if let directEmit { await directEmit(event, value) }
+    else if let data = try? JSONEncoder().encode(value) { await emit(event, data) }
   }
   func wsOpen(_ input: MagpieBridgeWSRequest) async throws {
     _ = try ensure(input.hostId, input.generation)
@@ -343,9 +473,14 @@ actor MagpieNativeSessionAdapter {
     let work = Task { try await openSocket(input) }
     pendingSockets[input.socketId] = work
     defer { pendingSockets.removeValue(forKey: input.socketId) }
-    try await work.value
+    do { try await work.value }
+    catch {
+      let nsError = error as NSError
+      Self.bridgeLog.error("ws_open_failed domain=\(nsError.domain, privacy: .public) code=\(nsError.code)")
+      throw error
+    }
   }
-  private func openSocket(_ input: MagpieBridgeWSRequest) async throws {
+  private func makeSocketTask(_ input: MagpieBridgeWSRequest) async throws -> URLSessionWebSocketTask {
     guard let base else { throw MagpieBridgeError.unavailable }
     let supplied = try checkedURL(input.wsUrl, websocket: true)
     let rpc = try Self.endpointURL(base, "/ws")
@@ -358,11 +493,18 @@ actor MagpieNativeSessionAdapter {
     struct Ticket: Decodable { let ticket: String; let expiresAt: String }
     guard result.1.statusCode == 200, let ticket = try? JSONDecoder().decode(Ticket.self, from: result.0),
       !ticket.ticket.isEmpty, ticket.ticket.utf8.count <= 4096,
-      var parts = URLComponents(url: supplied, resolvingAgainstBaseURL: false) else { throw MagpieBridgeError.transportFailed }
+      var parts = URLComponents(url: supplied, resolvingAgainstBaseURL: false) else {
+      Self.bridgeLog.error("ws_ticket_failed statusCode=\(result.1.statusCode)")
+      throw MagpieBridgeError.transportFailed
+    }
     _ = try ensure(input.hostId, input.generation)
     guard let clock = serverClock else { throw MagpieBridgeError.unavailable }
     let serverNow = clock.milliseconds + (ProcessInfo.processInfo.systemUptime - clock.uptime) * 1000
-    try Self.validateSocketTicket(ticket.ticket, expiresAt: ticket.expiresAt, serverTimeMs: serverNow)
+    do { try Self.validateSocketTicket(ticket.ticket, expiresAt: ticket.expiresAt, serverTimeMs: serverNow) }
+    catch {
+      Self.bridgeLog.error("ws_ticket_invalid statusCode=\(result.1.statusCode)")
+      throw error
+    }
     try Task.checkCancellation()
     parts.queryItems = (parts.queryItems ?? []).filter { !["wsTicket", "dpop"].contains($0.name) }
       + [URLQueryItem(name: "wsTicket", value: ticket.ticket)]
@@ -373,16 +515,23 @@ actor MagpieNativeSessionAdapter {
       request.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
     }
     let task = session.webSocketTask(with: request)
+    task.maximumMessageSize = 32 * 1024 * 1024
+    return task
+  }
+  private func openSocket(_ input: MagpieBridgeWSRequest) async throws {
+    let task = try await makeSocketTask(input)
     sockets[input.socketId] = SocketEntry(request: input, task: task)
     task.resume()
     receiveLoops[input.socketId] = Task { await receive(input.socketId, generation: input.generation) }
   }
   private func socketOpened(_ socket: URLSessionWebSocketTask, generation expected: Int) async {
     guard expected == generation, let entry = sockets.values.first(where: { $0.task === socket }) else { return }
+    Self.bridgeLog.info("ws_opened statusCode=\((socket.response as? HTTPURLResponse)?.statusCode ?? -1)")
     await send("wsOpen", MagpieBridgeSocketEvent(socketId: entry.request.socketId, hostId: entry.request.hostId, generation: expected))
   }
   private func socketClosed(_ socket: URLSessionWebSocketTask, code: Int, generation expected: Int) async {
     guard expected == generation, let entry = sockets.values.first(where: { $0.task === socket }) else { return }
+    Self.bridgeLog.info("ws_closed closeCode=\(code)")
     sockets.removeValue(forKey: entry.request.socketId)
     receiveLoops.removeValue(forKey: entry.request.socketId)?.cancel()
     await send("wsClose", MagpieBridgeSocketClose(socketId: entry.request.socketId, hostId: entry.request.hostId, generation: expected, code: code, reason: nil))
@@ -401,6 +550,9 @@ actor MagpieNativeSessionAdapter {
         await send("wsMessage", event)
       } catch {
         guard expected == generation, sockets[id]?.task === entry.task else { return }
+        let nsError = error as NSError
+        let statusCode = (entry.task.response as? HTTPURLResponse)?.statusCode ?? -1
+        Self.bridgeLog.error("ws_receive_failed domain=\(nsError.domain, privacy: .public) code=\(nsError.code) statusCode=\(statusCode)")
         await send("wsError", MagpieBridgeSocketEvent(socketId: id, hostId: entry.request.hostId, generation: expected, code: "transportFailed"))
         wsClose(id, code: 1011); return
       }
@@ -410,20 +562,36 @@ actor MagpieNativeSessionAdapter {
     guard let entry = sockets[id] else { throw MagpieBridgeError.unavailable }
     let state = try ensure(entry.request.hostId, entry.request.generation)
     guard data.utf8.count <= 2 * 1024 * 1024 else { throw MagpieBridgeError.invalidRequest }
+    let forward: Data?
+    let deniedResponses: [String]
     if URL(string: entry.request.wsUrl)?.path.hasSuffix("/ws/voice") == true {
       guard state.permissions.actions && !state.permissions.readOnly else { throw MagpieBridgeError.permissionDenied }
       if !isBinary {
         guard let bytes = data.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
           let kind = object["type"] as? String, ["start", "finish"].contains(kind) else { throw MagpieBridgeError.invalidRequest }
       }
-    } else { try Self.checkSocketPayload(data, isBinary: isBinary, permissions: state.permissions) }
-    do {
-      if isBinary {
-        guard let bytes = Data(base64Encoded: data) else { throw MagpieBridgeError.invalidRequest }
-        try await entry.task.send(.data(bytes))
-      } else { try await entry.task.send(.string(data)) }
-    } catch { throw MagpieBridgeError.transportFailed }
+      guard let bytes = isBinary ? Data(base64Encoded: data) : data.data(using: .utf8) else { throw MagpieBridgeError.invalidRequest }
+      forward = bytes
+      deniedResponses = []
+    } else {
+      let filtered = try Self.filterSocketPayload(data, isBinary: isBinary, permissions: state.permissions)
+      forward = filtered.forward
+      deniedResponses = filtered.deniedResponses
+      for tag in filtered.deniedTags {
+        Self.bridgeLog.info("ws_rpc_denied tag=\(tag, privacy: .public)")
+      }
+    }
+    if let forward {
+      do {
+        if isBinary { try await entry.task.send(.data(forward)) }
+        else { try await entry.task.send(.string(String(decoding: forward, as: UTF8.self))) }
+      } catch { throw MagpieBridgeError.transportFailed }
+    }
     _ = try ensure(entry.request.hostId, entry.request.generation)
+    for response in deniedResponses {
+      await send("wsMessage", MagpieBridgeSocketEvent(socketId: id, hostId: entry.request.hostId,
+        generation: entry.request.generation, data: response, isBinary: false))
+    }
   }
   func wsClose(_ id: String, code: Int = 1000) {
     pendingSockets.removeValue(forKey: id)?.cancel()
@@ -450,13 +618,207 @@ actor MagpieNativeSessionAdapter {
       if let control = payload["_tag"] as? String, ["Ping", "Ack", "Interrupt", "Eof"].contains(control) { continue }
       guard payload["_tag"] as? String == "Request", let tag = payload["tag"] as? String else { throw MagpieBridgeError.permissionDenied }
       if terminalRPC.contains(tag) {
-        guard permissions.actions && !permissions.readOnly && permissions.terminal else { throw MagpieBridgeError.permissionDenied }
+        guard permissions.actions && !permissions.readOnly && permissions.terminal else {
+          bridgeLog.error("ws_rpc_rejected tag=\(tag, privacy: .public)")
+          throw MagpieBridgeError.permissionDenied
+        }
       } else if !readRPC.contains(tag) {
-        guard permissions.actions && !permissions.readOnly && writeRPC.contains(tag) else { throw MagpieBridgeError.permissionDenied }
+        guard permissions.actions && !permissions.readOnly && writeRPC.contains(tag) else {
+          let diagnosticTag = writeRPC.contains(tag) || diagnosticOnlyRPC.contains(tag) ? tag : "<unknown>"
+          bridgeLog.error("ws_rpc_rejected tag=\(diagnosticTag, privacy: .public)")
+          throw MagpieBridgeError.permissionDenied
+        }
       }
     }
   }
+  static func filterSocketPayload(_ value: String, isBinary: Bool, permissions: MagpieHostPermissions) throws
+    -> (forward: Data?, deniedResponses: [String], deniedTags: [String]) {
+    let bytes = isBinary ? Data(base64Encoded: value) : value.data(using: .utf8)
+    guard let bytes, let object = try? JSONSerialization.jsonObject(with: bytes) else { throw MagpieBridgeError.invalidRequest }
+    let messages: [[String: Any]]
+    let isBatch: Bool
+    if let batch = object as? [[String: Any]], !batch.isEmpty { messages = batch; isBatch = true }
+    else if let message = object as? [String: Any] { messages = [message]; isBatch = false }
+    else { throw MagpieBridgeError.invalidRequest }
+    var permitted: [[String: Any]] = []
+    var deniedResponses: [String] = []
+    var deniedTags: [String] = []
+    for payload in messages {
+      if let control = payload["_tag"] as? String, ["Ping", "Ack", "Interrupt", "Eof"].contains(control) {
+        permitted.append(payload)
+        continue
+      }
+      guard payload["_tag"] as? String == "Request", let tag = payload["tag"] as? String else { throw MagpieBridgeError.permissionDenied }
+      let allowed: Bool
+      if terminalRPC.contains(tag) { allowed = permissions.actions && !permissions.readOnly && permissions.terminal }
+      else if readRPC.contains(tag) { allowed = true }
+      else { allowed = writeRPC.contains(tag) && permissions.actions && !permissions.readOnly }
+      if allowed {
+        permitted.append(payload)
+        continue
+      }
+      let requestId: Any
+      if let id = payload["id"] as? String { requestId = id }
+      else if let id = payload["id"] as? NSNumber, CFGetTypeID(id) != CFBooleanGetTypeID() { requestId = id }
+      else { throw MagpieBridgeError.permissionDenied }
+      let response: [String: Any] = ["_tag": "Exit", "requestId": requestId,
+        "exit": ["_tag": "Failure", "cause": [["_tag": "Die", "defect": "Mobile permission denied"]]]]
+      let responseBytes = try JSONSerialization.data(withJSONObject: response)
+      deniedResponses.append(String(decoding: responseBytes, as: UTF8.self))
+      let diagnosticTag = terminalRPC.contains(tag) || writeRPC.contains(tag) || diagnosticOnlyRPC.contains(tag) ? tag : "<unknown>"
+      deniedTags.append(diagnosticTag)
+    }
+    let forward: Data?
+    if permitted.isEmpty { forward = nil }
+    else { forward = try JSONSerialization.data(withJSONObject: isBatch ? permitted : permitted[0] as Any) }
+    return (forward, deniedResponses, deniedTags)
+  }
+  // Pinned WS_METHODS names are safe diagnostics only; they grant no RPC permission.
+  private static let diagnosticOnlyRPC: Set<String> = [
+    "projects.writeFile",
+    "shell.openInEditor",
+    "filesystem.browse",
+    "workspace.scanFolders",
+    "workspace.addTaskFolderRepository",
+    "workspace.layoutCommands",
+    "workspace.approveLayoutCommands",
+    "agentSessions.scan",
+    "agentSessions.import",
+    "mcpApps.callTool",
+    "mcpApps.toolInfo",
+    "mcpApps.readResource",
+    "mcpApps.updateModelContext",
+    "provider.uploadFeedback",
+    "provider.mcpSignIn.start",
+    "provider.mcpSignIn.complete",
+    "provider.auth.start",
+    "provider.consumeResetCredit",
+    "provider.auth.complete",
+    "provider.chatgpt.reconnect-profile",
+    "provider.chatgpt.import-profile",
+    "provider.chatgpt.handoff.subscribe",
+    "provider.auth.respond",
+    "provider.auth.cancel",
+    "provider.auth.removeMethod",
+    "provider.auth.logout",
+    "provider.auth.subscribe",
+    "provider.install.start",
+    "provider.install.cancel",
+    "provider.install.subscribe",
+    "provider.install.remove",
+    "preview.adjust",
+    "preview.clearProfile",
+    "preview.reportProfiles",
+    "preview.reportStatus",
+    "preview.stopLocalServer",
+    "device.configure",
+    "device.testHost",
+    "device.easAccount",
+    "device.simlockIdentity",
+    "device.open",
+    "device.close",
+    "device.shutdown",
+    "device.action",
+    "server.refreshProviders",
+    "server.updateProvider",
+    "server.updateServer",
+    "server.updateServerWithProgress",
+    "server.commitDesktopUpdate",
+    "server.upsertKeybinding",
+    "server.removeKeybinding",
+    "server.runStorageCleanup",
+    "server.reclaimDatabaseSpace",
+    "peerLinks.link",
+    "peerLinks.unlink",
+    "peerLinks.answerRequest",
+    "peerLinks.threadHistoryPage",
+    "peerLinks.threadItem",
+    "peerLinks.pairClient",
+    "peerLinks.pairLink",
+    "server.updateSettings",
+    "server.checkSecretSource",
+    "server.searchAcpRegistry",
+    "server.prepareAcpRegistryAgent",
+    "server.uninstallAcpRegistryManagedBinary",
+    "server.acceptAcpRegistryUrlAuth",
+    "server.listAcpRegistrySessions",
+    "server.importAcpRegistrySession",
+    "server.deleteAcpRegistrySession",
+    "server.listAcpRegistryProviders",
+    "server.setAcpRegistryProvider",
+    "server.disableAcpRegistryProvider",
+    "server.logoutAcpRegistry",
+    "server.getTraceDiagnostics",
+    "server.getProcessDiagnostics",
+    "server.retryResourceTelemetry",
+    "server.checkOtlpEndpoint",
+    "server.listTextGeneratorModels",
+    "server.prepareTriage",
+    "server.signalProcess",
+    "server.refreshUsageRates",
+    "workflows.answer",
+    "workflows.resume",
+    "workflows.cancel",
+    "workflows.saveDefinition",
+    "workflows.deleteDefinition",
+    "scheduledTasks.rotateWebhookToken",
+    "secrets.answerRequest",
+    "agentFeedback.answerRequest",
+    "guestShare.create",
+    "scheduledTasks.listWebhookDeliveries",
+    "scheduledTasks.getWebhookDelivery",
+    "cloud.getRelayClientStatus",
+    "cloud.installRelayClient",
+    "pullRequests.update",
+    "pullRequests.updateComment",
+    "pullRequests.submitReview",
+    "pullRequests.setReaction",
+    "pullRequests.reportState",
+    "pullRequests.requestReviewers",
+    "pullRequests.setLabels",
+    "issues.create",
+    "issues.update",
+    "issues.react",
+    "issueTrackers.connect",
+    "issueTrackers.bindProject",
+    "sourceControl.lookupRepository",
+    "sourceControl.cloneRepository",
+    "sourceControl.publishRepository",
+    "sourceControl.signInStart",
+    "sourceControl.signInWait",
+    "sourceControl.signInCancel",
+    "sourceControl.appAccess",
+    "sourceControl.starred",
+    "sourceControl.star",
+    "projectClone.start",
+    "projectClone.cancel",
+    "projectClone.retry",
+  ]
   private static let readRPC: Set<String> = [
+    "vcs.refreshStatus",
+    "vcs.refreshBranch",
+    "vcs.listRefs",
+    "review.getBranchCommits",
+    "review.getDiffPreview",
+    "review.getDiffFileContents",
+    "projects.readFile",
+    "projects.listIgnoredFiles",
+    "projects.searchContents",
+    "workspace.taskFolder",
+    "workspace.listFolders",
+    "filesystem.getMetadata",
+    "server.discoverSourceControl",
+    "server.reportClientActivity",
+    "preview.list",
+    "subscribePreviewEvents",
+    "subscribeDiscoveredLocalServers",
+    "device.list",
+    "device.detail",
+    "subscribeDeviceState",
+    "subscribeAuthAccess",
+    "peerLinks.subscribeThread",
+    "subscribeProjectClones",
+    "subscribeWorktreeSetup",
     "orchestration.getTurnDiff",
     "orchestration.getFullThreadDiff",
     "orchestration.searchThreads",
@@ -532,6 +894,28 @@ actor MagpieNativeSessionAdapter {
     "issueTrackers.list",
   ]
   private static let writeRPC: Set<String> = [
+    "vcs.switchRef",
+    "vcs.createRef",
+    "vcs.pull",
+    "vcs.init",
+    "vcs.createWorktree",
+    "vcs.removeWorktree",
+    "worktreeSetup.cancel",
+    "git.runStackedAction",
+    "git.resolvePullRequest",
+    "git.preparePullRequestThread",
+    "pullRequests.comment",
+    "pullRequests.replyToThread",
+    "pullRequests.setThreadResolution",
+    "pullRequests.setFilesViewed",
+    "pullRequests.runAction",
+    "pullRequests.generateReviewGuide",
+    "pullRequests.invalidate",
+    "issues.comment",
+    "issues.setState",
+    "preview.open",
+    "preview.close",
+    "preview.resize",
     "scheduledTasks.upsert",
     "scheduledTasks.setEnabled",
     "scheduledTasks.delete",

@@ -200,6 +200,11 @@ struct SettingsModalState: Sendable {
     var showingSecurity = false
     var showingPrivacyModel = false
     var showingBackupImport = false
+    var showingAutoBackup = false
+    var showingCloudSync = false
+    var showingHelperModels = false
+    var showingSearchAndCheckin = false
+    var showingAdvancedGateway = false
     var showingServerWhatsNew = false
     var showingBackupSheet = false
     var pendingBackupPath: String?
@@ -342,13 +347,19 @@ struct SettingsPageContent: View {
             SettingsObservabilitySectionView(viewModel: viewModel)
             SettingsBackupSectionView(
                 backupError: modals.backupError,
+                onOpenAutoBackup: { modals.showingAutoBackup = true },
                 onOpenBackup: { modals.openBackupSheet() },
                 onOpenImport: { modals.showingBackupImport = true }
+            )
+            SettingsUpstreamHubSectionView(
+                onOpenHelperModels: { modals.showingHelperModels = true },
+                onOpenSearchAndCheckin: { modals.showingSearchAndCheckin = true },
+                onOpenAdvancedGateway: { modals.showingAdvancedGateway = true }
             )
             SettingsDavsyncSectionView(
                 davsyncStatus: modals.davsyncStatus,
                 davsyncResult: modals.davsyncResult,
-                onOpenDavsync: openDavsync
+                onOpenDavsync: { modals.showingCloudSync = true }
             )
             SettingsAboutSectionView(
                 viewModel: viewModel,
@@ -543,6 +554,21 @@ private struct SettingsExtendedSheetsModifier: ViewModifier {
             }
             .sheet(isPresented: $modals.showingServerWhatsNew) {
                 SettingsServerWhatsNewSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingAutoBackup) {
+                SettingsAutoBackupSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingCloudSync) {
+                SettingsCloudSyncSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingHelperModels) {
+                SettingsHelperModelsSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingSearchAndCheckin) {
+                SettingsSearchAndCheckinSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingAdvancedGateway) {
+                SettingsAdvancedGatewayAndAlertsSheet(viewModel: viewModel)
             }
     }
 }
@@ -1560,11 +1586,23 @@ private struct SettingsObservabilitySectionView: View {
 
 private struct SettingsBackupSectionView: View {
     let backupError: String?
+    let onOpenAutoBackup: () -> Void
     let onOpenBackup: () -> Void
     let onOpenImport: () -> Void
 
     var body: some View {
         SettingsSectionContainer(String(localized: "备份与恢复"), icon: "externaldrive.fill", tint: MagpieTheme.cyan) {
+            SettingsNavRowView(
+                title: String(localized: "定时自动备份与 iCloud Drive"),
+                subtitle: String(localized: "配置自动备份频率、保留份数、iCloud 目录及一键快照恢复"),
+                icon: "clock.arrow.circlepath",
+                tint: MagpieTheme.green,
+                verticalPadding: 13,
+                action: onOpenAutoBackup
+            ) {
+                EmptyView()
+            }
+            SettingsRowDividerView()
             SettingsNavRowView(
                 title: String(localized: "导出备份到服务器"),
                 subtitle: String(localized: "打包提供方、方案快照、Agent 与知识库设置，写入服务器 Downloads 目录"),
@@ -1600,21 +1638,64 @@ private struct SettingsBackupSectionView: View {
     }
 }
 
+private struct SettingsUpstreamHubSectionView: View {
+    let onOpenHelperModels: () -> Void
+    let onOpenSearchAndCheckin: () -> Void
+    let onOpenAdvancedGateway: () -> Void
+
+    var body: some View {
+        SettingsSectionContainer(String(localized: "多模态、搜索与进阶控制"), icon: "slider.horizontal.3", tint: MagpieTheme.accent) {
+            SettingsNavRowView(
+                title: String(localized: "多模态与辅助模型（STT / TTS / 翻译 / 起草）"),
+                subtitle: String(localized: "配置语音转写、语音合成、视觉/生图、简洁输出、命名规则与上下文上限"),
+                icon: "waveform.and.mic",
+                tint: MagpieTheme.accent,
+                verticalPadding: 13,
+                action: onOpenHelperModels
+            ) {
+                EmptyView()
+            }
+            SettingsRowDividerView()
+            SettingsNavRowView(
+                title: String(localized: "联网搜索、网页抓取与每日签到"),
+                subtitle: String(localized: "管理搜索 API、web_fetch 阅读器及 WorkBuddy / Trae / MiniMax / 中转站签到"),
+                icon: "magnifyingglass.circle.fill",
+                tint: MagpieTheme.cyan,
+                verticalPadding: 13,
+                action: onOpenSearchAndCheckin
+            ) {
+                EmptyView()
+            }
+            SettingsRowDividerView()
+            SettingsNavRowView(
+                title: String(localized: "Bark / 钉钉推送、Codex 预热与访问白名单"),
+                subtitle: String(localized: "配置 Bark / 钉钉 / Server 酱、Codex 层级与预热、接入密码、IP/CORS 与镜像"),
+                icon: "bell.badge.fill",
+                tint: MagpieTheme.amber,
+                verticalPadding: 13,
+                action: onOpenAdvancedGateway
+            ) {
+                EmptyView()
+            }
+        }
+    }
+}
+
 private struct SettingsDavsyncSectionView: View {
     let davsyncStatus: JSONValue?
     let davsyncResult: String?
     let onOpenDavsync: () -> Void
 
     var body: some View {
-        SettingsSectionContainer(String(localized: "WebDAV 同步"), icon: "arrow.triangle.2.circlepath", tint: MagpieTheme.purple) {
+        SettingsSectionContainer(String(localized: "云端同步"), icon: "arrow.triangle.2.circlepath", tint: MagpieTheme.purple) {
             Button(action: onOpenDavsync) {
                 HStack(spacing: 12) {
                     SettingsGlyphView(icon: "arrow.triangle.2.circlepath", tint: MagpieTheme.purple)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "WebDAV 同步设置"))
+                        Text(String(localized: "WebDAV / S3 / Git / Azure 云端同步"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(MagpieTheme.textPrimary)
-                        Text(String(localized: "将提供方与方案快照备份到 WebDAV 服务器并在多设备间同步"))
+                        Text(String(localized: "支持变更预览、撤销同步、仅跟随云端与 Azure Blob 等多后端同步"))
                             .font(.caption2)
                             .foregroundStyle(MagpieTheme.textMuted)
                             .fixedSize(horizontal: false, vertical: true)

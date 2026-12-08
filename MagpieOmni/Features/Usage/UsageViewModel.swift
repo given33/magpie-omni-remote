@@ -67,34 +67,55 @@ final class UsageViewModel {
         serverTimeZone.isEmpty ? TimeZone.current.identifier : serverTimeZone
     }
 
-    func load(client: MagpieAPIClient, resetLedger: Bool = false) async {
+    func load(client: MagpieAPIClient, resetLedger: Bool = false, app: AppModel? = nil) async {
+        let token = app?.activationToken ?? UUID()
+        let requestedPeriod = period
+        guard app == nil || app?.acceptsPrefetch(from: client, token: token) == true else { return }
+        if requestedPeriod == "today", let cached = app?.prefetchedUsageToday { usage = cached }
+        if let cached = app?.prefetchedQuotas { quotas = cached }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
+        async let usageTask = client.send(
+            .get("/api/usage", query: [
+                URLQueryItem(name: "period", value: requestedPeriod),
+                URLQueryItem(name: "tz", value: effectiveTimeZone)
+            ]), as: UsageDTO.self, timeout: 60
+        )
+        async let quotasTask = try? client.send(.get("/api/usage/quotas"), as: [QuotaItemDTO].self, timeout: 60)
+        async let ledgerTask: Void = loadInitialLedger(client: client, resetLedger: resetLedger, app: app, token: token)
         do {
-            let usage: UsageDTO = try await client.send(
-                .get("/api/usage", query: [
-                    URLQueryItem(name: "period", value: period),
-                    URLQueryItem(name: "tz", value: effectiveTimeZone)
-                ]),
-                as: UsageDTO.self,
-                timeout: 60
-            )
-            self.usage = usage
+            let result = try await usageTask
+            if !Task.isCancelled, period == requestedPeriod,
+               app == nil || app?.acceptsPrefetch(from: client, token: token) == true {
+                usage = result
+                if requestedPeriod == "today" { app?.prefetchedUsageToday = result }
+                if requestedPeriod == "30d" { app?.prefetchedUsage30d = result }
+            }
         } catch {
-            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            if !Task.isCancelled, period == requestedPeriod,
+               app == nil || app?.acceptsPrefetch(from: client, token: token) == true {
+                errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            }
         }
-        do {
-            quotas = try await client.send(.get("/api/usage/quotas"), as: [QuotaItemDTO].self, timeout: 60)
-        } catch {
-            // 配额失败不覆盖主统计
+        if let result = await quotasTask, !Task.isCancelled,
+           app == nil || app?.acceptsPrefetch(from: client, token: token) == true {
+            quotas = result
+            app?.prefetchedQuotas = result
         }
-        if resetLedger {
-            await loadLedger(client: client, reset: true)
-        }
+        await ledgerTask
     }
 
-    func loadLedger(client: MagpieAPIClient, reset: Bool) async {
+    private func loadInitialLedger(client: MagpieAPIClient, resetLedger: Bool, app: AppModel? = nil, token: UUID) async {
+        guard !Task.isCancelled,
+              app == nil || app?.acceptsPrefetch(from: client, token: token) == true else { return }
+        if resetLedger { await loadLedger(client: client, reset: true, app: app) }
+    }
+
+    func loadLedger(client: MagpieAPIClient, reset: Bool, app: AppModel? = nil) async {
+        let token = app?.activationToken ?? UUID()
+        let requestedPeriod = period
+        guard app == nil || app?.acceptsPrefetch(from: client, token: token) == true else { return }
         if reset {
             ledgerOffset = 0
             ledgerHasMore = false
@@ -123,6 +144,8 @@ final class UsageViewModel {
                 as: UsageLedgerDTO.self,
                 timeout: 60
             )
+            guard !Task.isCancelled, period == requestedPeriod,
+                  app == nil || app?.acceptsPrefetch(from: client, token: token) == true else { return }
             let rows = response.rows ?? []
             if reset || ledger == nil {
                 self.ledger = response
@@ -135,7 +158,10 @@ final class UsageViewModel {
             ledgerTotal = response.total ?? ledgerTotal
             ledgerHasMore = rows.count >= pageSize && ledgerOffset < (response.total ?? 0)
         } catch {
-            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            if !Task.isCancelled, period == requestedPeriod,
+               app == nil || app?.acceptsPrefetch(from: client, token: token) == true {
+                errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 
@@ -524,19 +550,20 @@ final class UsageViewModel {
         return String(format: "%.0f B", value)
     }
 
-    func reloadForTab(client: MagpieAPIClient) async {
+    func reloadForTab(client: MagpieAPIClient, app: AppModel? = nil) async {
         switch tab {
         case .overview:
-            await load(client: client)
+            await load(client: client, app: app)
         case .requests:
-            await load(client: client)
-            await loadHeatmap(client: client)
-            await loadLedger(client: client, reset: true)
+            async let panels: Void = load(client: client, resetLedger: true, app: app)
+            async let heatmap: Void = loadHeatmap(client: client)
+            _ = await (panels, heatmap)
         case .sessions:
             await loadSessions(client: client)
         case .context:
-            await loadContext(client: client)
-            await loadTune(client: client)
+            async let context: Void = loadContext(client: client)
+            async let tune: Void = loadTune(client: client)
+            _ = await (context, tune)
         }
     }
 
@@ -703,5 +730,151 @@ final class UsageViewModel {
             timeout: 30
         )
         return res?.session
+    }
+
+    // MARK: - 上游同步：MCP 用量 / 配额历史 / 每日签到 / Codex 重置 / 请求正文 / 已删提供方归并 / 快速定价
+
+    func loadMCPUsage(client: MagpieAPIClient, period: String = "7d") async -> JSONValue? {
+        try? await client.send(
+            .get("/api/usage/mcp", query: [URLQueryItem(name: "period", value: period)]),
+            as: JSONValue.self,
+            timeout: 30
+        )
+    }
+
+    func loadQuotaHistory(client: MagpieAPIClient, days: Int = 7) async -> [JSONValue] {
+        (try? await client.send(
+            .get("/api/usage/quotas/history", query: [URLQueryItem(name: "days", value: "\(days)")]),
+            as: [JSONValue].self,
+            timeout: 30
+        )) ?? []
+    }
+
+    func loadOffCheckins(client: MagpieAPIClient) async -> [QuotaItemDTO] {
+        (try? await client.send(.get("/api/usage/checkins/off"), as: [QuotaItemDTO].self, timeout: 30)) ?? []
+    }
+
+    func triggerVendorCheckin(client: MagpieAPIClient, vendor: String, provider: String? = nil) async -> [CheckinResultItemDTO]? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            let endpoint: Endpoint
+            if let provider, !provider.isEmpty {
+                struct Body: Encodable { let Provider: String }
+                endpoint = try Endpoint.post("/api/usage/\(vendor)-checkin", body: Body(Provider: provider))
+            } else {
+                endpoint = Endpoint.post("/api/usage/\(vendor)-checkin")
+            }
+            let res: [CheckinResultItemDTO] = try await client.send(endpoint, as: [CheckinResultItemDTO].self, timeout: 60)
+            MagpieHaptics.success()
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func spendCodexReset(client: MagpieAPIClient, provider: String, user: String, credit: String = "") async -> String? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct Body: Encodable { let Provider: String; let User: String; let Credit: String }
+        do {
+            let data = try await client.sendData(
+                try Endpoint.post("/api/usage/codex-reset", body: Body(Provider: provider, User: user, Credit: credit)),
+                timeout: 60
+            )
+            await refreshQuota(client: client, provider: provider)
+            MagpieHaptics.success()
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = obj["message"] as? String, !msg.isEmpty {
+                return msg
+            }
+            return String(localized: "已成功消耗一次 Codex 重置额度")
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func fetchRequestContent(
+        client: MagpieAPIClient,
+        agent: String,
+        session: String,
+        from: String,
+        to: String
+    ) async -> JSONValue? {
+        var query = [
+            URLQueryItem(name: "agent", value: agent),
+            URLQueryItem(name: "session", value: session),
+            URLQueryItem(name: "from", value: from)
+        ]
+        if !to.isEmpty {
+            query.append(URLQueryItem(name: "to", value: to))
+        }
+        return try? await client.send(.get("/api/usage/requests/content", query: query), as: JSONValue.self, timeout: 30)
+    }
+
+    struct DeletedMergeTargetDTO: Codable, Sendable, Identifiable, Hashable {
+        var id: String
+        var name: String
+        var icon: String?
+    }
+
+    func loadDeletedMergeTargets(client: MagpieAPIClient) async -> [DeletedMergeTargetDTO] {
+        (try? await client.send(.get("/api/usage/deleted/into"), as: [DeletedMergeTargetDTO].self)) ?? []
+    }
+
+    func updateDeletedProviderUsage(client: MagpieAPIClient, id: String, into: String?, name: String?) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        var body: [String: Any] = ["id": id]
+        if let into { body["into"] = into }
+        if let name { body["name"] = name }
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        do {
+            _ = try await client.sendData(Endpoint(path: "/api/usage/deleted", method: .post, body: data))
+            await load(client: client)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func saveQuickModelPrice(
+        client: MagpieAPIClient,
+        model: String,
+        input: Double,
+        output: Double,
+        cacheRead: Double,
+        cacheWrite: Double
+    ) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct Body: Encodable {
+            let model: String
+            let price: ModelPriceSpecDTO
+        }
+        let spec = ModelPriceSpecDTO(
+            input: input,
+            output: output,
+            cacheRead: cacheRead,
+            cacheWrite: cacheWrite,
+            cacheWrite1h: nil
+        )
+        do {
+            _ = try await client.sendData(try Endpoint.post("/api/model-price", body: Body(model: model, price: spec)))
+            await load(client: client)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
     }
 }

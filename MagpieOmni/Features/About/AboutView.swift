@@ -1,65 +1,178 @@
 import SwiftUI
+import UIKit
 
-// MARK: - 数据模型
-private struct AboutLink: Identifiable {
-    let title: String
-    var subtitle: String? = nil
-    let icon: String
-    let url: String
-    let tint: Color
-
-    var id: String { "\(title)|\(url)" }
-}
-
-private struct AboutCapability: Identifiable {
-    let id: String
-    let title: String
-    let subtitle: String
-    let detail: String
-    let highlights: [String]
-    let actions: [AboutLink]
-    let icon: String
-    let tint: Color
-}
-
-// MARK: - 关于
+/// About（关于）主视图：薄壳容器委托给 `AboutPageContent`，保持真机 1MB 主线程栈安全。
 struct AboutView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        MagpieNavigationContainer {
+            AboutPageContent()
+        }
+    }
+}
+
+// MARK: - 关于页主体
+
+struct AboutPageContent: View {
+    @Environment(AppModel.self) private var app: AppModel?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     @State private var showPrivacyPolicy = false
-    @State private var appeared = false
-    @State private var isAnimatingLogo = false
-    @State private var logoRotation: Double = 0
+    @State private var copiedDiagnostics = false
+    @State private var copiedVersion = false
+    @State private var logoPulseCount = 0
 
-    private static let repository = "https://github.com/zxfccmm4/magpie-remote"
-    private static let issues = "https://github.com/zxfccmm4/magpie-remote/issues"
-    private static let magpieRepository = "https://github.com/yetone/magpie"
+    static let repository = "https://github.com/zxfccmm4/magpie-remote"
+    static let issues = "https://github.com/zxfccmm4/magpie-remote/issues"
+    static let magpieRepository = "https://github.com/yetone/magpie"
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
     }
 
     private var buildNumber: String {
         Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
     }
 
-    private var introDelay: Double {
-        reduceMotion ? 0 : 0.08
+    private var serverVersion: String? {
+        guard let v = app?.state?.settings?.version, !v.isEmpty else { return nil }
+        return v.hasPrefix("v") ? v : "v\(v)"
     }
 
-    private var connectLinks: [AboutLink] {
+    private var serverName: String? {
+        if let name = app?.activeName, !name.isEmpty { return name }
+        if let name = app?.state?.settings?.name, !name.isEmpty { return name }
+        return nil
+    }
+
+    private var isServerConnected: Bool {
+        app?.isConnected == true || serverVersion != nil
+    }
+
+    private var osLabel: String {
+        let device = UIDevice.current
+        return "\(device.systemName) \(device.systemVersion)"
+    }
+
+    private var diagnosticSummaryText: String {
+        var lines = [
+            "Magpie Remote: v\(appVersion) (Build \(buildNumber))",
+            "OS: \(osLabel) (\(UIDevice.current.model))"
+        ]
+        if let serverVersion {
+            let instance = serverName.map { " (\($0))" } ?? ""
+            lines.append("Magpie Server: \(serverVersion)\(instance)")
+        } else {
+            lines.append("Magpie Server: Disconnected")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private var capabilities: [AboutCapabilityItem] {
         [
-            AboutLink(
-                title: "GitHub",
-                subtitle: String(localized: "查看 Magpie Remote 源码与更新"),
+            AboutCapabilityItem(
+                id: "providers-routing",
+                title: String(localized: "模型与路由"),
+                subtitle: String(localized: "多密钥、路由组与故障转移"),
+                detail: String(localized: "集中管理 magpie 的所有模型提供商与路由组，支持多密钥与订阅账号轮换、权重限流、意图路由与实时决策追踪。"),
+                highlights: [
+                    String(localized: "管理 Chat、Responses、Anthropic 与 Gemini 协议端点"),
+                    String(localized: "多密钥与订阅账号自动健康检查与轮换"),
+                    String(localized: "路由组策略、AI 生成草稿与故障自动转移"),
+                    String(localized: "查看每条请求的候选来源、耗时与节省统计")
+                ],
+                docURL: Self.magpieRepository,
+                icon: "arrow.triangle.branch",
+                tint: MagpieTheme.accent
+            ),
+            AboutCapabilityItem(
+                id: "agents",
+                title: String(localized: "智能体管理"),
+                subtitle: "Claude Code · Codex · CLI",
+                detail: String(localized: "无需登录远端主机，直接在手机或 iPad 上为每个本地 AI 编程工具切换模型、检查 CLI 版本漂移与托管配置。"),
+                highlights: [
+                    String(localized: "一键为 Claude Code、Codex、Gemini CLI 等切换模型"),
+                    String(localized: "远程查看配置漂移、安全断开与快照回滚"),
+                    String(localized: "检测 Agent CLI 版本更新与进程运行状态")
+                ],
+                docURL: Self.magpieRepository,
+                icon: "terminal",
+                tint: MagpieTheme.cyan
+            ),
+            AboutCapabilityItem(
+                id: "masking",
+                title: String(localized: "隐私脱敏"),
+                subtitle: String(localized: "本机替换敏感信息与还原"),
+                detail: String(localized: "在请求离开网关前于本机自动替换密钥、密码与个人信息，并在厂商回复中还原原值；支持实时流向监控与五步链路审查。"),
+                highlights: [
+                    String(localized: "凭证密钥、PII、本地模型识别与自定义敏感词"),
+                    String(localized: "按请求/按值双模式追溯、原值揭晓与拦截放行"),
+                    String(localized: "多机脱敏规则 JSON 一键导出与导入复用")
+                ],
+                docURL: Self.magpieRepository,
+                icon: "shield.lefthalf.filled",
+                tint: MagpieTheme.pink
+            ),
+            AboutCapabilityItem(
+                id: "usage",
+                title: String(localized: "用量与配额"),
+                subtitle: String(localized: "Token、成本与账户余量"),
+                detail: String(localized: "按 Agent、模型、账号与网关令牌汇总调用量、缓存命中率、推理速度与成本，并追踪订阅账号配额与重置周期。"),
+                highlights: [
+                    String(localized: "实时 Token、缓存节省与多币种成本账本"),
+                    String(localized: "账号余额、限额进度与每日自动签到"),
+                    String(localized: "多维趋势图、吞吐速度榜与活跃热力图")
+                ],
+                docURL: Self.magpieRepository,
+                icon: "chart.bar.xaxis",
+                tint: MagpieTheme.green
+            ),
+            AboutCapabilityItem(
+                id: "sessions-library",
+                title: String(localized: "会话与资料库"),
+                subtitle: String(localized: "历史转写、技能、MCP 与记忆"),
+                detail: String(localized: "检索跨 Agent 历史会话与完整转写，统一编排技能库、MCP 服务器、系统指令、子代理、环境变量与长期记忆。"),
+                highlights: [
+                    String(localized: "跨 Agent 会话搜索、转写预览与回收站恢复"),
+                    String(localized: "技能库安装、安全扫描与 MCP 服务器管理"),
+                    String(localized: "记忆库蒸馏、夜间整理与多 Agent 指令同步")
+                ],
+                docURL: Self.magpieRepository,
+                icon: "books.vertical",
+                tint: MagpieTheme.purple
+            ),
+            AboutCapabilityItem(
+                id: "plugins",
+                title: String(localized: "插件生态"),
+                subtitle: String(localized: "商店扩展、内置模块与面板"),
+                detail: String(localized: "直接从官方商店或 npm / Git 仓库安装提供商、网关中间件、工具与自定义页面插件，并在线配置运行选项与镜像。"),
+                highlights: [
+                    String(localized: "本周精选推荐、分类筛选与 npm 全量搜索"),
+                    String(localized: "一键检查更新、冲突提示与运行选项 JSON 编辑"),
+                    String(localized: "管理内置功能模块开关、国内镜像与自定义 Registry")
+                ],
+                docURL: Self.magpieRepository,
+                icon: "puzzlepiece.extension",
+                tint: MagpieTheme.amber
+            ),
+        ]
+    }
+
+    private var communityLinks: [AboutLinkItem] {
+        [
+            AboutLinkItem(
+                title: String(localized: "GitHub 仓库"),
+                subtitle: String(localized: "查看 Magpie Remote 开源代码与发布版本"),
+                trailingHint: "zxfccmm4",
                 icon: "chevron.left.forwardslash.chevron.right",
                 url: Self.repository,
                 tint: MagpieTheme.accent
             ),
-            AboutLink(
-                title: String(localized: "反馈问题"),
-                subtitle: String(localized: "在 Magpie Remote Issues 报告问题或提出建议"),
+            AboutLinkItem(
+                title: String(localized: "反馈问题与建议"),
+                subtitle: String(localized: "在 GitHub Issues 报告缺陷或提交需求"),
+                trailingHint: "Issues",
                 icon: "exclamationmark.bubble.fill",
                 url: Self.issues,
                 tint: MagpieTheme.amber
@@ -67,467 +180,403 @@ struct AboutView: View {
         ]
     }
 
-    private var thanksLinks: [AboutLink] {
+    private var ecosystemLinks: [AboutLinkItem] {
         [
-            AboutLink(
-                title: "magpie",
-                subtitle: String(localized: "本地 AI 网关，App 的全部管理能力来自它"),
+            AboutLinkItem(
+                title: "yetone/magpie",
+                subtitle: String(localized: "本地开源 AI 网关，App 的全部管理能力源自于此"),
+                trailingHint: "GitHub",
                 icon: "bird.fill",
+                usesMagpieLogo: true,
                 url: Self.magpieRepository,
                 tint: MagpieTheme.accent
             ),
-            AboutLink(
-                title: "SwiftUI",
-                subtitle: String(localized: "声明式界面、动画与 Liquid Glass"),
+            AboutLinkItem(
+                title: "SwiftUI & Observation",
+                subtitle: String(localized: "原生声明式界面、动态字号与 Liquid Glass"),
                 icon: "swift",
                 url: "https://developer.apple.com/xcode/swiftui/",
                 tint: MagpieTheme.amber
             ),
-            AboutLink(
-                title: "SwiftData",
-                subtitle: String(localized: "本机连接与状态持久化"),
-                icon: "externaldrive.fill",
-                url: "https://developer.apple.com/xcode/swiftdata/",
-                tint: MagpieTheme.cyan
-            ),
-            AboutLink(
-                title: "Keychain Services",
-                subtitle: String(localized: "Web Key 与凭据的安全存储"),
+            AboutLinkItem(
+                title: "SwiftData & Keychain",
+                subtitle: String(localized: "本地连接持久化与凭据硬件级安全存储"),
                 icon: "key.fill",
                 url: "https://developer.apple.com/documentation/security/keychain_services",
-                tint: MagpieTheme.purple
-            ),
-        ]
-    }
-
-    private var capabilities: [AboutCapability] {
-        [
-            AboutCapability(
-                id: "providers",
-                title: String(localized: "模型提供商"),
-                subtitle: String(localized: "模型来源、密钥与目录"),
-                detail: String(localized: "集中管理 magpie 的所有模型来源：多 Key、多账号轮换、端点与协议、模型可用性，以及每个模型的上下文和推理档。"),
-                highlights: [
-                    String(localized: "管理 Chat、Responses、Anthropic 与 Gemini 端点"),
-                    String(localized: "多密钥与订阅账号自动轮换"),
-                    String(localized: "按模型设置上下文、输出上限与图片能力"),
-                ],
-                actions: [
-                    AboutLink(title: String(localized: "查看 Magpie Remote 源码"), icon: "chevron.left.forwardslash.chevron.right", url: Self.repository, tint: MagpieTheme.amber),
-                    AboutLink(title: String(localized: "反馈问题"), icon: "exclamationmark.bubble.fill", url: Self.issues, tint: MagpieTheme.amber),
-                ],
-                icon: "key.radiowaves.forward",
-                tint: MagpieTheme.amber
-            ),
-            AboutCapability(
-                id: "agents",
-                title: String(localized: "智能体"),
-                subtitle: "Claude Code、Codex、Gemini CLI",
-                detail: String(localized: "查看并修改每个 Agent 正在使用的模型与配置，不必登录远端机器，也不用记口令。"),
-                highlights: [
-                    String(localized: "一键为本地 Agent 切换模型"),
-                    String(localized: "读取并展示 Agent 配置文件"),
-                    String(localized: "连接状态、版本与配置诊断"),
-                ],
-                actions: [
-                    AboutLink(title: String(localized: "查看 Magpie Remote 源码"), icon: "chevron.left.forwardslash.chevron.right", url: Self.repository, tint: MagpieTheme.accent),
-                    AboutLink(title: String(localized: "反馈问题"), icon: "exclamationmark.bubble.fill", url: Self.issues, tint: MagpieTheme.accent),
-                ],
-                icon: "terminal",
-                tint: MagpieTheme.accent
-            ),
-            AboutCapability(
-                id: "routing",
-                title: String(localized: "路由与负载均衡"),
-                subtitle: String(localized: "智能选择、故障转移"),
-                detail: String(localized: "通过路由组与策略把请求分配到不同 Provider，支持权重、限流、优先级与故障转移。"),
-                highlights: [
-                    String(localized: "路由组与策略模板"),
-                    String(localized: "实时决策链与候选来源"),
-                    String(localized: "按账号配额自动切换"),
-                ],
-                actions: [
-                    AboutLink(title: String(localized: "查看 Magpie Remote 源码"), icon: "chevron.left.forwardslash.chevron.right", url: Self.repository, tint: MagpieTheme.purple),
-                    AboutLink(title: String(localized: "反馈问题"), icon: "exclamationmark.bubble.fill", url: Self.issues, tint: MagpieTheme.purple),
-                ],
-                icon: "arrow.triangle.branch",
-                tint: MagpieTheme.purple
-            ),
-            AboutCapability(
-                id: "usage",
-                title: String(localized: "用量与配额"),
-                subtitle: String(localized: "Token、成本与账户余量"),
-                detail: String(localized: "按 Agent、模型、账号与网关 Key 汇总调用量、Token、缓存和成本，并查看各账号的剩余配额。"),
-                highlights: [
-                    String(localized: "实时请求与 Token 统计"),
-                    String(localized: "账户配额、余额与重置时间"),
-                    String(localized: "按时间范围查看趋势与热力图"),
-                ],
-                actions: [
-                    AboutLink(title: String(localized: "查看 Magpie Remote 源码"), icon: "chevron.left.forwardslash.chevron.right", url: Self.repository, tint: MagpieTheme.green),
-                    AboutLink(title: String(localized: "反馈问题"), icon: "exclamationmark.bubble.fill", url: Self.issues, tint: MagpieTheme.green),
-                ],
-                icon: "chart.bar.xaxis",
-                tint: MagpieTheme.green
-            ),
-            AboutCapability(
-                id: "sessions",
-                title: String(localized: "会话"),
-                subtitle: String(localized: "历史记录与转录"),
-                detail: String(localized: "浏览 magpie 记录的历史会话，查看每次会话使用的模型、Token 与成本，并导出完整转录。"),
-                highlights: [
-                    String(localized: "按 Agent 与会话检索"),
-                    String(localized: "查看完整对话转写"),
-                    String(localized: "统计每次会话的成本"),
-                ],
-                actions: [
-                    AboutLink(title: String(localized: "查看 Magpie Remote 源码"), icon: "chevron.left.forwardslash.chevron.right", url: Self.repository, tint: MagpieTheme.cyan),
-                    AboutLink(title: String(localized: "反馈问题"), icon: "exclamationmark.bubble.fill", url: Self.issues, tint: MagpieTheme.cyan),
-                ],
-                icon: "bubble.left.and.bubble.right",
                 tint: MagpieTheme.cyan
-            ),
-            AboutCapability(
-                id: "masking",
-                title: String(localized: "隐私脱敏"),
-                subtitle: String(localized: "发送前过滤敏感信息"),
-                detail: String(localized: "在请求发往 Provider 前替换密钥、邮箱、电话等敏感内容，并在截图时隐藏账号名。"),
-                highlights: [
-                    String(localized: "可自定义脱敏规则"),
-                    String(localized: "按 Provider 控制是否跳过脱敏"),
-                    String(localized: "路由与用量页面一键隐藏账号"),
-                ],
-                actions: [
-                    AboutLink(title: String(localized: "查看 Magpie Remote 源码"), icon: "chevron.left.forwardslash.chevron.right", url: Self.repository, tint: MagpieTheme.pink),
-                    AboutLink(title: String(localized: "反馈问题"), icon: "exclamationmark.bubble.fill", url: Self.issues, tint: MagpieTheme.pink),
-                ],
-                icon: "shield.lefthalf.filled",
-                tint: MagpieTheme.pink
             ),
         ]
     }
 
     var body: some View {
-        MagpieNavigationContainer {
-            ScrollView {
-                VStack(spacing: 20) {
-                    AboutHeader(
-                        version: appVersion,
-                        build: buildNumber,
-                        isAnimating: isAnimatingLogo && !reduceMotion,
-                        rotation: logoRotation
-                    )
-                    .aboutReveal(appeared: appeared, delay: introDelay, reduceMotion: reduceMotion)
-
-                    AboutWhatsNewCard {
-                        MagpieHaptics.light()
-                        WhatsNewStore.shared.presentManually()
-                    }
-                    .aboutReveal(appeared: appeared, delay: introDelay * 1.5, reduceMotion: reduceMotion)
-
-                    AboutCapabilityCarousel(capabilities: capabilities)
-                        .aboutReveal(appeared: appeared, delay: introDelay * 2, reduceMotion: reduceMotion)
-
-                    AboutLinkSection(title: String(localized: "连接与反馈"), links: connectLinks)
-                        .aboutReveal(appeared: appeared, delay: introDelay * 3, reduceMotion: reduceMotion)
-
-                    AboutLinkSection(title: String(localized: "特别感谢"), links: thanksLinks)
-                        .aboutReveal(appeared: appeared, delay: introDelay * 4, reduceMotion: reduceMotion)
-
-                    AboutLegalSection {
-                        showPrivacyPolicy = true
-                    }
-                    .aboutReveal(appeared: appeared, delay: introDelay * 5, reduceMotion: reduceMotion)
-
-                    AboutCreditsCard {
-                        MagpieHaptics.light()
-                        guard !reduceMotion else { return }
-                        withAnimation(.spring(duration: 0.45, bounce: 0.42)) {
-                            logoRotation += 12
-                        }
-                    }
-                    .aboutReveal(appeared: appeared, delay: introDelay * 6, reduceMotion: reduceMotion)
-
-                    Text("Magpie Remote · 原生 SwiftUI")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(MagpieTheme.textMuted)
-                        .padding(.top, 2)
-                        .padding(.bottom, 36)
-                }
-                .frame(maxWidth: readableContentWidth)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, horizontalPadding)
-                .padding(.vertical, 18)
+        ScrollView {
+            VStack(spacing: 20) {
+                heroIdentityCard
+                diagnosticsGridCard
+                capabilitiesSection
+                groupedLinksSection(title: String(localized: "社区与反馈"), links: communityLinks)
+                groupedLinksSection(title: String(localized: "生态与技术致谢"), links: ecosystemLinks)
+                privacySection
+                colophonFooter
             }
-            .magpiePageBackground()
-            .navigationTitle(String(localized: "关于"))
-            .navigationBarTitleDisplayMode(.inline)
+            .frame(maxWidth: horizontalSizeClass == .regular ? 840 : .infinity)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 16)
+            .padding(.top, 12)
+            .padding(.bottom, 34)
         }
+        .magpiePageBackground()
+        .navigationTitle(String(localized: "关于"))
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.large)
         .sheet(isPresented: $showPrivacyPolicy) {
             PrivacyPolicyView()
                 .presentationDetents([.medium, .large])
         }
-        .task {
-            appeared = true
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 2.5).repeatForever(autoreverses: true)) {
-                isAnimatingLogo = true
-            }
-        }
     }
 
-    private var readableContentWidth: CGFloat {
-        horizontalSizeClass == .regular ? 820 : .infinity
-    }
+    // MARK: - 1. 顶部品牌身份卡（静态克制 + 点击触觉微动）
 
-    private var horizontalPadding: CGFloat {
-        horizontalSizeClass == .regular ? 24 : 16
-    }
-}
-
-// MARK: - 头部
-private struct AboutHeader: View {
-    let version: String
-    let build: String
-    let isAnimating: Bool
-    let rotation: Double
-
-    var body: some View {
-        VStack(spacing: 13) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(MagpieTheme.card)
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .stroke(MagpieTheme.borderSubtle, lineWidth: 0.8)
-
-                MagpieLogoView(size: 72, showText: false, isAnimated: false)
-                    .padding(10)
-            }
-            .frame(width: 104, height: 104)
-            .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 6)
-            .rotation3DEffect(.degrees(isAnimating ? 3 : -3), axis: (x: 1, y: 1, z: 0))
-            .scaleEffect(isAnimating ? 1.02 : 0.98)
-            .rotationEffect(.degrees(rotation))
-            .padding(.top, 22)
-
-            Text("Magpie Remote")
-                .font(.system(size: 26, weight: .bold, design: .rounded))
-                .foregroundStyle(MagpieTheme.textPrimary)
-
-            Text("远程管理你的 magpie AI 网关")
-                .font(.subheadline)
-                .foregroundStyle(MagpieTheme.textSecondary)
-
-            Text("版本 \(version) (\(build))")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(MagpieTheme.textMuted)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.bottom, 4)
-    }
-}
-
-// MARK: - 能力横向卡片
-private struct AboutCapabilityCarousel: View {
-    let capabilities: [AboutCapability]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AboutSectionTitle(title: String(localized: "核心能力"))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(capabilities) { item in
-                        NavigationLink {
-                            AboutCapabilityDetailView(item: item)
-                        } label: {
-                            AboutCapabilityCard(item: item)
-                        }
-                        .buttonStyle(.plain)
-                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                            content
-                                .scaleEffect(phase.isIdentity ? 1.0 : 0.93)
-                                .opacity(phase.isIdentity ? 1 : 0.9)
-                        }
+    private var heroIdentityCard: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 12) {
+                Button {
+                    MagpieHaptics.light()
+                    guard !reduceMotion else { return }
+                    logoPulseCount += 1
+                } label: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .fill(MagpieTheme.cardSecondary)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .stroke(MagpieTheme.accent.opacity(0.22), lineWidth: 1)
+                            )
+                        MagpieLogoView(size: 56, showText: false, isAnimated: false)
+                    }
+                    .frame(width: 82, height: 82)
+                    .shadow(color: MagpieTheme.accent.opacity(0.12), radius: 14, y: 6)
+                    .keyframeAnimator(initialValue: 1.0, trigger: logoPulseCount) { content, scale in
+                        content.scaleEffect(scale)
+                    } keyframes: { _ in
+                        SpringKeyframe(1.08, duration: 0.16, spring: .snappy)
+                        SpringKeyframe(1.0, duration: 0.28, spring: .bouncy)
                     }
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, 4)
-            }
-            .contentMargins(.horizontal, 0, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
-            .scrollClipDisabled()
-        }
-    }
-}
+                .buttonStyle(.plain)
+                .accessibilityLabel("Magpie Remote")
 
-private struct AboutCapabilityCard: View {
-    let item: AboutCapability
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 9) {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(item.tint.opacity(0.14))
-                    .frame(width: 32, height: 32)
-                    .overlay {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(item.tint)
-                    }
-
-                Text(item.title)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(MagpieTheme.textPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                Spacer(minLength: 0)
-            }
-
-            Text(item.subtitle)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(MagpieTheme.textSecondary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Spacer(minLength: 0)
-
-            Capsule(style: .continuous)
-                .fill(item.tint.opacity(0.55))
-                .frame(width: 22, height: 4)
-        }
-        .padding(12)
-        .frame(width: 168, height: 116)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(MagpieTheme.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(MagpieTheme.borderSubtle, lineWidth: 0.8)
-        )
-    }
-}
-
-// MARK: - 能力详情
-private struct AboutCapabilityDetailView: View {
-    let item: AboutCapability
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Image(systemName: item.icon)
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(item.tint)
-                        .frame(width: 50, height: 50)
-                        .background(item.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .stroke(item.tint.opacity(0.25), lineWidth: 1)
-                        }
-
-                    Text(item.title)
-                        .font(.title3.bold())
+                VStack(spacing: 5) {
+                    Text("Magpie Remote")
+                        .font(.system(size: 24, weight: .bold, design: .rounded))
                         .foregroundStyle(MagpieTheme.textPrimary)
-                    Text(item.subtitle)
+
+                    Text(String(localized: "yetone/magpie 官方生态原生 iOS 远程客户端"))
                         .font(.subheadline)
                         .foregroundStyle(MagpieTheme.textSecondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(MagpieTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("概览")
-                        .font(.headline)
-                    Text(item.detail)
-                        .font(.body)
-                        .foregroundStyle(MagpieTheme.textSecondary)
+                        .multilineTextAlignment(.center)
                 }
 
-                VStack(alignment: .leading, spacing: 9) {
-                    Text("要点")
-                        .font(.headline)
-                    ForEach(Array(item.highlights.enumerated()), id: \.offset) { _, highlight in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "checkmark.seal.fill")
-                                .foregroundStyle(item.tint)
-                                .font(.caption)
-                                .padding(.top, 3)
-                            Text(highlight)
-                                .font(.subheadline)
-                                .foregroundStyle(MagpieTheme.textSecondary)
+                HStack(spacing: 8) {
+                    Button {
+                        UIPasteboard.general.string = "v\(appVersion) (\(buildNumber))"
+                        MagpieHaptics.success()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0)) { copiedVersion = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                            withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0)) { copiedVersion = false }
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copiedVersion ? "checkmark" : "tag")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(copiedVersion ? String(localized: "已复制版本") : "v\(appVersion) (\(buildNumber))")
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .foregroundStyle(copiedVersion ? MagpieTheme.green : MagpieTheme.textSecondary)
+                        .background(copiedVersion ? MagpieTheme.greenSoft : MagpieTheme.pill, in: Capsule())
                     }
-                }
+                    .buttonStyle(.plain)
 
-                VStack(alignment: .leading, spacing: 9) {
-                    Text("相关链接")
-                        .font(.headline)
-                    ForEach(item.actions) { action in
-                        Button {
-                            guard let url = URL(string: action.url) else { return }
-                            openURL(url)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: action.icon)
-                                    .foregroundStyle(item.tint)
-                                    .frame(width: 20)
-                                Text(action.title)
-                                    .foregroundStyle(MagpieTheme.textPrimary)
-                                Spacer()
-                                Image(systemName: "arrow.up.forward")
-                                    .font(.caption)
-                                    .foregroundStyle(MagpieTheme.textMuted)
-                            }
-                            .padding(11)
-                            .background(MagpieTheme.cardSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    if let serverVersion {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(MagpieTheme.green)
+                                .frame(width: 6, height: 6)
+                            Text("magpie \(serverVersion)")
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(MagpieTheme.green)
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(MagpieTheme.greenSoft, in: Capsule())
+                    } else {
+                        Text(String(localized: "Swift 6 · 0 第三方依赖"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(MagpieTheme.accent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(MagpieTheme.accentSoft, in: Capsule())
                     }
                 }
             }
-            .padding(18)
+            .padding(.top, 6)
+
+            Divider().background(MagpieTheme.borderSubtle)
+
+            HStack(spacing: 8) {
+                heroQuickAction(
+                    title: String(localized: "更新亮点"),
+                    icon: "sparkles",
+                    tint: MagpieTheme.accent
+                ) {
+                    MagpieHaptics.light()
+                    WhatsNewStore.shared.presentManually()
+                }
+
+                heroQuickAction(
+                    title: copiedDiagnostics ? String(localized: "已复制") : String(localized: "复制诊断"),
+                    icon: copiedDiagnostics ? "checkmark.circle.fill" : "doc.on.doc",
+                    tint: copiedDiagnostics ? MagpieTheme.green : MagpieTheme.textPrimary
+                ) {
+                    UIPasteboard.general.string = diagnosticSummaryText
+                    MagpieHaptics.success()
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0)) { copiedDiagnostics = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0)) { copiedDiagnostics = false }
+                    }
+                }
+
+                heroQuickAction(
+                    title: "GitHub",
+                    icon: "arrow.up.forward",
+                    tint: MagpieTheme.textPrimary
+                ) {
+                    if let url = URL(string: Self.repository) {
+                        openURL(url)
+                    }
+                }
+            }
         }
-        .magpiePageBackground()
-        .navigationTitle(item.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .padding(18)
+        .frame(maxWidth: .infinity)
+        .background {
+            ZStack(alignment: .top) {
+                MagpieTheme.card
+                RadialGradient(
+                    colors: [MagpieTheme.accent.opacity(0.11), Color.clear],
+                    center: .top,
+                    startRadius: 8,
+                    endRadius: 210
+                )
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(MagpieTheme.borderSubtle, lineWidth: 0.9)
+        )
     }
-}
 
-// MARK: - 链接列表
-private struct AboutLinkSection: View {
-    let title: String
-    let links: [AboutLink]
-    @Environment(\.openURL) private var openURL
+    private func heroQuickAction(title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(MagpieTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .padding(.horizontal, 6)
+            .background(MagpieTheme.cardSecondary, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(MagpieTheme.borderSubtle, lineWidth: 0.7)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AboutSectionTitle(title: title)
+    // MARK: - 2. 运行与连接状态网格
+
+    private var diagnosticsGridCard: some View {
+        let cols = horizontalSizeClass == .regular
+            ? Array(repeating: GridItem(.flexible(), spacing: 1), count: 4)
+            : Array(repeating: GridItem(.flexible(), spacing: 1), count: 2)
+
+        return LazyVGrid(columns: cols, spacing: 1) {
+            specCell(
+                label: String(localized: "客户端版本"),
+                value: "v\(appVersion)",
+                footnote: "Build \(buildNumber)",
+                isMono: true
+            )
+            specCell(
+                label: String(localized: "服务端实例"),
+                value: serverVersion ?? String(localized: "未连接"),
+                footnote: serverName ?? (isServerConnected ? String(localized: "在线") : String(localized: "前往连接管理")),
+                valueColor: serverVersion != nil ? MagpieTheme.green : MagpieTheme.textPrimary,
+                isMono: serverVersion != nil
+            )
+            specCell(
+                label: String(localized: "系统环境"),
+                value: osLabel,
+                footnote: UIDevice.current.model,
+                isMono: false
+            )
+            specCell(
+                label: String(localized: "工程架构"),
+                value: String(localized: "0 第三方依赖"),
+                footnote: "Swift 6 · SwiftUI",
+                isMono: false
+            )
+        }
+        .background(MagpieTheme.borderSubtle)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(MagpieTheme.borderSubtle, lineWidth: 0.85)
+        )
+    }
+
+    private func specCell(
+        label: String,
+        value: String,
+        footnote: String,
+        valueColor: Color = MagpieTheme.textPrimary,
+        isMono: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(MagpieTheme.textMuted)
+            Text(value)
+                .font(isMono ? .system(size: 14, weight: .semibold, design: .monospaced) : .system(size: 14, weight: .semibold))
+                .foregroundStyle(valueColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Text(footnote)
+                .font(.system(size: 10.5))
+                .foregroundStyle(MagpieTheme.textSecondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .background(MagpieTheme.card)
+    }
+
+    // MARK: - 3. 核心能力 Bento 网格（2 列 iPhone / 3 列 iPad）
+
+    private var capabilitiesSection: some View {
+        let cols = horizontalSizeClass == .regular
+            ? Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+            : Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
+
+        return VStack(alignment: .leading, spacing: 9) {
+            sectionHeader(String(localized: "核心能力"))
+
+            LazyVGrid(columns: cols, spacing: 10) {
+                ForEach(capabilities) { item in
+                    NavigationLink {
+                        AboutCapabilityDetailView(item: item)
+                    } label: {
+                        capabilityTile(item)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func capabilityTile(_ item: AboutCapabilityItem) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(item.tint.opacity(0.13))
+                    Image(systemName: item.icon)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(item.tint)
+                }
+                .frame(width: 28, height: 28)
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(MagpieTheme.textMuted.opacity(0.75))
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(MagpieTheme.textPrimary)
+                    .lineLimit(1)
+
+                Text(item.subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(MagpieTheme.textSecondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, minHeight: 102, maxHeight: .infinity, alignment: .topLeading)
+        .background(MagpieTheme.card, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(MagpieTheme.borderSubtle, lineWidth: 0.85)
+        )
+    }
+
+    // MARK: - 4. Apple HIG 风格分组链接列表
+
+    private func groupedLinksSection(title: String, links: [AboutLinkItem]) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            sectionHeader(title)
 
             VStack(spacing: 0) {
-                ForEach(Array(links.enumerated()), id: \.offset) { index, link in
+                ForEach(Array(links.enumerated()), id: \.element.id) { index, link in
                     Button {
                         guard let url = URL(string: link.url) else { return }
                         openURL(url)
                     } label: {
-                        HStack(spacing: 13) {
-                            Image(systemName: link.icon)
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(link.tint)
-                                .frame(width: 30, height: 30)
-                                .background(link.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(link.tint.opacity(0.12))
+                                if link.usesMagpieLogo {
+                                    Image("magpie-logo")
+                                        .renderingMode(.template)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .foregroundStyle(link.tint)
+                                        .padding(6)
+                                } else {
+                                    Image(systemName: link.icon)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(link.tint)
+                                }
+                            }
+                            .frame(width: 30, height: 30)
 
-                            VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(link.title)
-                                    .font(.system(size: 15, weight: .medium))
+                                    .font(.system(size: 14.5, weight: .medium))
                                     .foregroundStyle(MagpieTheme.textPrimary)
                                 if let subtitle = link.subtitle {
                                     Text(subtitle)
-                                        .font(.system(size: 12))
+                                        .font(.system(size: 11.5))
                                         .foregroundStyle(MagpieTheme.textSecondary)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.leading)
@@ -536,9 +585,17 @@ private struct AboutLinkSection: View {
 
                             Spacer(minLength: 6)
 
-                            Image(systemName: "arrow.up.forward")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(MagpieTheme.textMuted)
+                            HStack(spacing: 4) {
+                                if let hint = link.trailingHint, !hint.isEmpty {
+                                    Text(hint)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(MagpieTheme.textMuted)
+                                        .lineLimit(1)
+                                }
+                                Image(systemName: "arrow.up.forward")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(MagpieTheme.textMuted)
+                            }
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
@@ -549,216 +606,117 @@ private struct AboutLinkSection: View {
                     if index < links.count - 1 {
                         Divider()
                             .background(MagpieTheme.borderSubtle)
-                            .padding(.leading, 57)
+                            .padding(.leading, 56)
                     }
                 }
             }
             .background(MagpieTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
+            .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(MagpieTheme.borderSubtle, lineWidth: 0.8)
-            }
+                    .stroke(MagpieTheme.borderSubtle, lineWidth: 0.85)
+            )
         }
     }
-}
 
-// MARK: - 法律与隐私
-private struct AboutLegalSection: View {
-    let onShowPrivacy: () -> Void
+    // MARK: - 5. 隐私与安全
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AboutSectionTitle(title: String(localized: "法律与隐私"))
+    private var privacySection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            sectionHeader(String(localized: "隐私与安全"))
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 0) {
                 Button {
                     MagpieHaptics.light()
-                    onShowPrivacy()
+                    showPrivacyPolicy = true
                 } label: {
-                    HStack(spacing: 13) {
-                        Image(systemName: "hand.raised.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(MagpieTheme.accent)
-                            .frame(width: 30, height: 30)
-                            .background(MagpieTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(MagpieTheme.accent.opacity(0.12))
+                            Image(systemName: "hand.raised.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(MagpieTheme.accent)
+                        }
+                        .frame(width: 30, height: 30)
 
-                        Text("隐私政策")
-                            .font(.system(size: 15, weight: .medium))
+                        Text(String(localized: "隐私政策"))
+                            .font(.system(size: 14.5, weight: .medium))
                             .foregroundStyle(MagpieTheme.textPrimary)
 
                         Spacer()
 
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(MagpieTheme.textMuted)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
-                Divider().background(MagpieTheme.borderSubtle).padding(.leading, 43)
+                Divider()
+                    .background(MagpieTheme.borderSubtle)
+                    .padding(.leading, 56)
 
-                Text("Magpie Remote 不收集遥测数据；连接地址与 Web Key 只保存在这台设备上。")
-                    .font(.caption)
-                    .foregroundStyle(MagpieTheme.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(14)
-            .background(MagpieTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(MagpieTheme.borderSubtle, lineWidth: 0.8)
-            }
-        }
-    }
-}
-
-// MARK: - 更新亮点入口
-private struct AboutWhatsNewCard: View {
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 13) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(MagpieTheme.accent)
-                    .frame(width: 30, height: 30)
-                    .background(MagpieTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(String(localized: "更新亮点"))
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(MagpieTheme.textPrimary)
-                    Text(String(localized: "查看当前版本的新功能与改进"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(MagpieTheme.textSecondary)
-                }
-
-                Spacer(minLength: 8)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(MagpieTheme.textMuted)
-                    .accessibilityHidden(true)
-            }
-            .padding(14)
-            .contentShape(Rectangle())
-            .background(MagpieTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(MagpieTheme.borderSubtle, lineWidth: 0.8)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// MARK: - 致谢
-private struct AboutCreditsCard: View {
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 13) {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundStyle(MagpieTheme.red)
-                    .frame(width: 30, height: 30)
-                    .background(MagpieTheme.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("为 magpie 而作")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(MagpieTheme.textPrimary)
-                    Text("用 SwiftUI 原生构建 · 零第三方依赖")
-                        .font(.system(size: 12))
-                        .foregroundStyle(MagpieTheme.textSecondary)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(14)
-            .contentShape(Rectangle())
-            .background(MagpieTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(MagpieTheme.borderSubtle, lineWidth: 0.8)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// MARK: - 分区标题
-private struct AboutSectionTitle: View {
-    let title: String
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 20, weight: .bold))
-            .foregroundStyle(MagpieTheme.textPrimary)
-            .padding(.horizontal, 4)
-    }
-}
-
-// MARK: - 入场动画
-private extension View {
-    func aboutReveal(appeared: Bool, delay: Double, reduceMotion: Bool) -> some View {
-        opacity(appeared ? 1 : 0)
-            .offset(y: appeared || reduceMotion ? 0 : 18)
-            .animation(.easeOut(duration: 0.36).delay(delay), value: appeared)
-    }
-}
-
-// MARK: - 隐私政策
-struct PrivacyPolicyView: View {
-    @Environment(\.dismiss) private var dismiss
-
-    private var paragraphs: [(String, String)] {
-        [
-            (String(localized: "这是一个客户端"), String(localized: "Magpie Remote 只是你自建 magpie 实例的原生客户端。它不会创建账号，也不会上传你的数据到开发者服务器。")),
-            (String(localized: "本机保存的内容"), String(localized: "连接地址、Web Key 与界面偏好保存在这台设备上。Web Key 使用 Keychain Services 存储，连接记录使用 SwiftData 持久化。")),
-            (String(localized: "网络请求"), String(localized: "当你浏览页面、执行测试或修改配置时，App 会直接请求你配置的 magpie 网关。请求内容由你的网关处理，处理方式取决于你自己的部署。")),
-            (String(localized: "不包含追踪"), String(localized: "App 不包含分析、广告或第三方追踪 SDK，也不会在后台收集使用行为。")),
-            (String(localized: "删除数据"), String(localized: "断开或删除连接时，App 会移除对应的本机连接记录与 Keychain 中的 Web Key。")),
-        ]
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(paragraph.0)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(MagpieTheme.textPrimary)
-                            Text(paragraph.1)
-                                .font(.subheadline)
-                                .foregroundStyle(MagpieTheme.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    Text("最后更新：2026 年 11 月")
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(MagpieTheme.green)
+                        .padding(.top, 1)
+                    Text(String(localized: "不收集任何遥测数据；网关地址与 Web Key 仅加密保存在当前设备 Keychain 中。"))
                         .font(.caption)
-                        .foregroundStyle(MagpieTheme.textMuted)
-                        .padding(.top, 4)
+                        .foregroundStyle(MagpieTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
             }
-            .magpiePageBackground()
-            .navigationTitle(String(localized: "隐私政策"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(String(localized: "完成")) { dismiss() }
-                }
-            }
+            .background(MagpieTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(MagpieTheme.borderSubtle, lineWidth: 0.85)
+            )
         }
+    }
+
+    // MARK: - 6. 底部克制署名
+
+    private var colophonFooter: some View {
+        Button {
+            MagpieHaptics.light()
+            guard !reduceMotion else { return }
+            logoPulseCount += 1
+        } label: {
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Image("magpie-logo")
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 14, height: 14)
+                        .foregroundStyle(MagpieTheme.textMuted)
+                    Text(String(localized: "为 magpie 而作 · 原生 SwiftUI 零依赖"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(MagpieTheme.textMuted)
+                }
+                Text("Magpie Remote · Open Source")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(MagpieTheme.textMuted.opacity(0.75))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(MagpieTheme.textSecondary)
+            .padding(.horizontal, 4)
     }
 }
 

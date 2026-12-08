@@ -86,7 +86,7 @@ export function checkOrigin(req) {
 function upstreamPath(url) {
   if (
     url.pathname === "/" ||
-    /^\/(?:api|assets)\//.test(url.pathname) ||
+    /^\/(?:api|assets|attachments)\//.test(url.pathname) ||
     url.pathname === "/.well-known/t3/environment" ||
     /^\/(?:index\.html|manifest\.webmanifest|third-party-licenses\.json|favicon(?:-[\dx]+)?\.(?:ico|png)|(?:apple-touch-icon|icon-[\dx]+)\.png)$/.test(
       url.pathname,
@@ -116,6 +116,26 @@ const controls = new Set(["Ping", "Ack", "Interrupt", "Eof"]);
 // Forward RPC bytes unmodified when allowed. Keep desktop administration out of
 // the writable session and deny new methods until explicitly reviewed.
 const readRpc = new Set([
+  "vcs.refreshStatus",
+  "vcs.refreshBranch",
+  "vcs.listRefs",
+  "review.getBranchCommits",
+  "review.getDiffPreview",
+  "review.getDiffFileContents",
+  "projects.readFile",
+  "projects.listIgnoredFiles",
+  "projects.searchContents",
+  "workspace.taskFolder",
+  "workspace.listFolders",
+  "filesystem.getMetadata",
+  "server.discoverSourceControl",
+  "server.reportClientActivity",
+  "preview.list",
+  "subscribePreviewEvents",
+  "subscribeDiscoveredLocalServers",
+  "device.list",
+  "device.detail",
+  "subscribeDeviceState",
   "orchestration.getTurnDiff",
   "orchestration.getFullThreadDiff",
   "orchestration.searchThreads",
@@ -191,6 +211,28 @@ const readRpc = new Set([
   "issueTrackers.list",
 ]);
 const writeRpc = new Set([
+  "vcs.switchRef",
+  "vcs.createRef",
+  "vcs.pull",
+  "vcs.init",
+  "vcs.createWorktree",
+  "vcs.removeWorktree",
+  "worktreeSetup.cancel",
+  "git.runStackedAction",
+  "git.resolvePullRequest",
+  "git.preparePullRequestThread",
+  "pullRequests.comment",
+  "pullRequests.replyToThread",
+  "pullRequests.setThreadResolution",
+  "pullRequests.setFilesViewed",
+  "pullRequests.runAction",
+  "pullRequests.generateReviewGuide",
+  "pullRequests.invalidate",
+  "issues.comment",
+  "issues.setState",
+  "preview.open",
+  "preview.close",
+  "preview.resize",
   "scheduledTasks.upsert",
   "scheduledTasks.setEnabled",
   "scheduledTasks.delete",
@@ -270,6 +312,8 @@ export class Proxy {
     this.ctx = ctx;
     this.epoch = 0;
     this.links = new Set();
+    this.agent = new http.Agent({ keepAlive: true, maxSockets: 32, timeout: 15000 });
+    this.servers = new WeakSet();
     this.wss = new WebSocketServer({
       noServer: true,
       clientTracking: false,
@@ -366,16 +410,23 @@ export class Proxy {
       throw new HttpError(409, "Source fenced");
     const { cookie } = await this.session(cfg.actions);
     valid();
+    const server = req.socket.server;
+    if (server && !this.servers.has(server)) {
+      this.servers.add(server);
+      server.once("close", () => this.agent.destroy());
+    }
+    const documentRoute = !/^\/(?:api|assets|attachments|\.well-known)(?:\/|$)/.test(url.pathname);
     const origin = this.origin(),
       headers = {
         host: origin.host,
         origin: origin.origin,
         cookie,
-        "accept-encoding": "identity",
+        "accept-encoding": documentRoute ? "identity" : (req.headers["accept-encoding"] ?? "identity"),
       };
     for (const key of passHeaders)
       if (req.headers[key]) headers[key] = req.headers[key];
     const upstream = http.request(origin, {
+      agent: this.agent,
       path: upstreamPath(url),
       method: req.method,
       headers,
@@ -391,7 +442,7 @@ export class Proxy {
     this.links.add(link);
     res.once("close", () => {
       this.links.delete(link);
-      upstream.destroy();
+      if (!res.writableFinished) upstream.destroy();
     });
     upstream.on("timeout", () => upstream.destroy(Error("Host timed out")));
     const result = new Promise((resolve, reject) =>

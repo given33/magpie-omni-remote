@@ -167,7 +167,9 @@ function prepareBundleRoot(mobile) {
   const app = {
     name: "Magpie Omni Remote", slug: "magpie-omni", version: "0.2.0",
     sdkVersion: "58.0.0", jsEngine: "hermes", platforms: ["ios"],
+    scheme: "magpieomni",
     ios: { bundleIdentifier: "app.magpieomni.remote" },
+    experiments: { reactCompiler: true },
   };
   fs.writeFileSync(path.join(bundleRoot, "app.json"), JSON.stringify({ expo: app }, null, 2) + "\n");
   fs.writeFileSync(path.join(bundleRoot, "package.json"), JSON.stringify({

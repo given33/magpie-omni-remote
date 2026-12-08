@@ -58,6 +58,7 @@ struct MemorySection: View {
             statsCard
             claudeMemCard
             distillCard
+            dreamCard
             semanticCard
             suggestionsCard
             listHeader
@@ -343,6 +344,103 @@ struct MemorySection: View {
 
                     Spacer(minLength: 0)
                 }
+                if distill.canRunHere == false {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(MagpieTheme.amber)
+                        Text(String(localized: "当前网关不由该实例提供，无法在此主机上直接执行蒸馏任务。"))
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.textMuted)
+                    }
+                }
+            }
+        }
+        .magpieCard(padding: 14, cornerRadius: 18)
+    }
+
+    // MARK: - 记忆整理（Dream）
+
+    private var dreamCard: some View {
+        let distill = viewModel.distill
+        let canRun = distill?.canRunHere != false
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "moon.stars.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(MagpieTheme.purple)
+                    .frame(width: 34, height: 34)
+                    .background(MagpieTheme.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "自动整理记忆 (Dream)"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(MagpieTheme.textPrimary)
+                    Text(String(localized: "定期合并重复条目、精简过时记忆，保留可一键撤销的快照"))
+                        .font(.caption2)
+                        .foregroundStyle(MagpieTheme.textMuted)
+                }
+
+                Spacer(minLength: 8)
+
+                Toggle("", isOn: Binding(
+                    get: { distill?.dream ?? false },
+                    set: { on in
+                        guard let client = app.client else { return }
+                        Task { await viewModel.setDream(client: client, on: on) }
+                    }
+                ))
+                .labelsHidden()
+                .tint(MagpieTheme.purple)
+            }
+
+            if let distill {
+                if distill.dreaming == true {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(String(localized: "正在后台整理记忆…"))
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.textMuted)
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        if let err = distill.dreamError, !err.isEmpty {
+                            Text(String(localized: "上次整理失败：\(err)"))
+                                .font(.caption2)
+                                .foregroundStyle(MagpieTheme.red)
+                                .lineLimit(2)
+                        } else if let last = distill.dreamLast, !last.isEmpty {
+                            Text(String(localized: "上次整理 \(last)"))
+                                .font(.caption2)
+                                .foregroundStyle(MagpieTheme.textMuted)
+                        } else {
+                            Text(String(localized: "尚未执行过自动整理"))
+                                .font(.caption2)
+                                .foregroundStyle(MagpieTheme.textMuted)
+                        }
+
+                        Spacer(minLength: 6)
+
+                        if distill.dreamUndo == true {
+                            Button(String(localized: "撤销上次")) {
+                                guard let client = app.client else { return }
+                                Task { await viewModel.undoDream(client: client) }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(MagpieTheme.amber)
+                            .disabled(viewModel.isSaving)
+                        }
+
+                        Button(String(localized: "立即整理")) {
+                            guard let client = app.client else { return }
+                            Task { await viewModel.runDream(client: client) }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(canRun ? MagpieTheme.purple : MagpieTheme.textMuted)
+                        .disabled(!canRun || viewModel.isSaving)
+                    }
+                }
             }
         }
         .magpieCard(padding: 14, cornerRadius: 18)
@@ -533,6 +631,17 @@ struct MemorySection: View {
                     detail: String(localized: "\(visibleMemories.count) 条")
                 )
                 Spacer()
+                if status == "candidate", !visibleMemories.isEmpty {
+                    Button(String(localized: "全部批准")) {
+                        guard let client = app.client else { return }
+                        let ids = visibleMemories.map(\.id)
+                        Task { _ = await viewModel.batchSetStatus(client: client, ids: ids, status: "active") }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(MagpieTheme.green)
+                    .padding(.trailing, 8)
+                }
                 Button {
                     creating = true
                 } label: {
@@ -668,9 +777,12 @@ struct MemorySection: View {
             } else {
                 Button {
                     guard let client = app.client else { return }
-                    Task { await viewModel.setStatus(client: client, id: memory.id, status: "active") }
+                    Task { _ = await viewModel.batchSetStatus(client: client, ids: [memory.id], status: "active") }
                 } label: {
-                    Label(String(localized: "恢复"), systemImage: "arrow.uturn.backward")
+                    Label(
+                        (memory.status ?? "") == "candidate" ? String(localized: "批准使用") : String(localized: "恢复"),
+                        systemImage: (memory.status ?? "") == "candidate" ? "checkmark.circle" : "arrow.uturn.backward"
+                    )
                 }
             }
 
