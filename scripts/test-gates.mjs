@@ -4,11 +4,11 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { files, root } from './repository-files.mjs';
-import { officialWeb, browserSession } from './t3-web-container.mjs';
+import { rnAdapter, rnHost, rnContract, rnCoordinator } from './t3-web-container.mjs';
 
 // Both positive and negative cases audit an isolated copy. No production file is ever mutated.
 const temporaryRoot = realpathSync(tmpdir());
-const fixture = mkdtempSync(join(temporaryRoot, 'omni-web-gates-'));
+const fixture = mkdtempSync(join(temporaryRoot, 'omni-rn-gates-'));
 let cases = 0;
 const failures = [];
 const run = (gate, expected, diagnostics = []) => {
@@ -40,18 +40,33 @@ try {
   }
   run('privacy', 0); run('ios-compat', 0);
   for (const [relative, invariant] of [
-    [officialWeb, 'policy.accepts(trust)'],
-    [officialWeb, 's.endpoint.matches(u)'],
-    [officialWeb, 'm.frameInfo.isMainFrame'],
-    [officialWeb, 'compileContentRuleList'],
-    [browserSession, 'c.isSecure'],
     ['MagpieOmni/Features/T3Code/Connection/T3PinnedTransport.swift', 'return actual == fingerprint'],
+    [rnAdapter, 'completionHandler(nil)'],
+    [rnAdapter, '!(300...399).contains(http.statusCode)'],
+    [rnAdapter, 'prefix.isEmpty || url.path == prefix || url.path.hasPrefix(prefix + "/")'],
+    [rnAdapter, 'expected == generation'],
+    [rnAdapter, 'config.httpCookieStorage = nil'],
+    [rnAdapter, 'config.urlCache = nil'],
+    [rnCoordinator, 'activationRevision == revision'],
+    [rnHost, 'MagpieOmniBridgeModule.self'],
+    [rnHost, 'owner.addChild(surface)'],
+    [rnHost, 'surface.didMove(toParent: owner)'],
+    [rnHost, 'surface.removeFromParent()'],
   ]) {
-    mutate(relative, source => source.replaceAll(invariant, 'removedSecurityCheck'),
-      blockedBoundary('incomplete official T3 security boundary'));
+    mutate(relative, source => source.replaceAll(invariant, 'removedSecurityCheck'), blockedBoundary(`${relative}: RN Brownfield incomplete security boundary (${invariant})`));
   }
-  extra('MagpieOmni/App/UnexpectedRuntime.swift', 'import React',
-    () => run('ios-compat', 1, ['unapproved Swift module React']));
+  mutate(rnHost, source => source + '\nfunc unsafeSurface(root: UIView) { root.removeFromSuperview() }', blockedBoundary(`${rnHost}: RN Brownfield unsafe retained surface reparenting`));
+  mutate('Podfile', source => source + "\npod 'UnapprovedNativeModule'\n", blockedBoundary('Podfile: RN Brownfield unapproved direct native module'));
+  mutate('Gemfile', source => source + "\ngem 'unapproved-build-dependency', '1.0.0'\n", blockedBoundary('Gemfile: RN Brownfield unapproved build dependency'));
+  mutate(rnHost, source => source.replace('return result', 'result["token"] = "synthetic"; return result'), blockedBoundary('credentials in initialProps projection'));
+  mutate(rnContract, s => s.replace('let embeddedMode: String', 'let token: String\n  let embeddedMode: String'), blockedBoundary('credential-free initialProps schema changed'));
+  for (const declaration of ['import UnapprovedNativeModule', 'import Clerk', 'import Web' + 'Kit',
+    'struct Official' + 'WebView {}', 'final class WKWeb' + 'View {}']) {
+    mutate(rnHost, s => s + '\n' + declaration, () => {
+      run('ios-compat', 1, [declaration.includes('import') && !declaration.includes('Web') ? 'unapproved Swift module' : `${rnHost}: RN Brownfield prohibited outer web container`]);
+      run('privacy', 1, [declaration.includes('import') && !declaration.includes('Web') ? `${rnHost}: RN Brownfield unapproved` : `${rnHost}: RN Brownfield prohibited outer web container`]);
+    });
+  }
   for (const folder of ['T3Code', 'Loop', 'Agents']) {
     extra(`MagpieOmni/Features/${folder}/UntrustedContainer.swift`, 'import Web' + 'Kit\nstruct Extra: UIViewRepresentable {}', () => {
       run('privacy', 1, ['embedded web UI']);
@@ -70,7 +85,7 @@ try {
   run('privacy', 0); run('ios-compat', 0);
 } finally {
   assert.equal(dirname(resolve(fixture)), temporaryRoot);
-  assert.ok(basename(fixture).startsWith('omni-web-gates-'));
+  assert.ok(basename(fixture).startsWith('omni-rn-gates-'));
   rmSync(fixture, { recursive: true, force: true });
 }
 for (const failure of failures) console.error(failure);

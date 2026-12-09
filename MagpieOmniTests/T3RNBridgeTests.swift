@@ -1,0 +1,1172 @@
+import XCTest
+import Foundation
+import Network
+import Security
+import T3MobileCore
+@testable import MagpieOmni
+#if canImport(ExpoModulesCore)
+@preconcurrency internal import ExpoModulesCore
+#endif
+
+private final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var stored: (@Sendable (RNBridgeURLProtocol) -> Void)?
+  static func install(_ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) {
+    lock.lock(); defer { lock.unlock() }; stored = handler
+  }
+  private static func handler() -> (@Sendable (RNBridgeURLProtocol) -> Void)? {
+    lock.lock(); defer { lock.unlock() }; return stored
+  }
+  override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "host.invalid" }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func startLoading() { Self.handler()?(self) }
+  override func stopLoading() { Self.stopped.fulfill() }
+  nonisolated(unsafe) static var stopped = XCTestExpectation(description: "request cancelled")
+  func replyBytes(_ bytes: Data, headers: [String: String]) {
+    let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: bytes); client?.urlProtocolDidFinishLoading(self)
+  }
+  func reply(_ value: String, status: Int = 200) {
+    let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["content-type": "application/json"])!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(value.utf8)); client?.urlProtocolDidFinishLoading(self)
+  }
+}
+private final class RNBridgeHandshakeBarrier: @unchecked Sendable {
+  private let lock = NSLock()
+  private var requests: [RNBridgeURLProtocol] = []
+  let started: XCTestExpectation
+  init(_ started: XCTestExpectation) { self.started = started }
+  func accept(_ request: RNBridgeURLProtocol) {
+    lock.lock(); requests.append(request); lock.unlock()
+    started.fulfill()
+  }
+  func take() -> [RNBridgeURLProtocol] {
+    lock.lock(); defer { lock.unlock() }
+    let result = requests; requests.removeAll(); return result
+  }
+}
+private final class RNBridgePermissionState: @unchecked Sendable {
+  private let lock = NSLock()
+  private var writable = true
+  private var disconnected = false
+  private var revoked = false
+  func setDisconnected(_ value: Bool, revoked: Bool = false) { lock.withLock { disconnected = value; self.revoked = revoked } }
+  func health(endpoint: T3MobileCore.Endpoint) -> T3Health {
+    let state = lock.withLock { (disconnected, revoked) }
+    if state.0 { return T3Health(probe: nil, sync: nil, lost: true, revoked: state.1) }
+    return T3Health(probe: Probe(endpoint: endpoint, latencyMs: 1, upstreamOk: true), sync: try? sync, lost: false)
+  }
+  func setActions(_ value: Bool) { lock.withLock { writable = value } }
+  var actions: Bool { lock.withLock { writable } }
+  var sync: SyncResponse {
+    get throws {
+      try T3Value.object([
+        "host": ["id": "host", "name": "Fixture", "role": "local"],
+        "actions": .bool(actions), "terminal": .bool(false), "ok": .bool(true), "upstreamOk": .bool(true),
+        "environmentId": "env", "serverTimeMs": .integer(0)
+      ]).decode(SyncResponse.self)
+    }
+  }
+}
+@MainActor private final class RNBridgeDictationDriver: MagpieDictationDriver {
+  var event: (@MainActor (String, String?, Double?) -> Void)?
+  var partial: (@MainActor (String) -> Void)?
+  var cancellations = 0
+  func start(locale: String) async { event?("recording", nil, nil) }
+  func stop() { event?("final", "final", nil) }
+  func cancel() { cancellations += 1 }
+}
+final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
+  private func node() -> PairedHost {
+    PairedHost(host: HostIdentity(id: "host", name: "Fixture", role: .local), hosts: ["host.invalid"],
+      fingerprint: Fingerprint.encode(Data(repeating: 7, count: 32)), deviceId: "device", token: String(repeating: "s", count: 43), family: nil)
+  }
+  private func adapter(_ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) -> MagpieNativeSessionAdapter {
+    RNBridgeURLProtocol.install(handler)
+    let host = node()
+    return MagpieNativeSessionAdapter(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+  }
+  private static func bootstrap(_ request: RNBridgeURLProtocol) {
+    let path = request.request.url!.path
+    if path.hasSuffix("/mobile/v1/hello") {
+      let pin = Fingerprint.encode(Data(repeating: 7, count: 32))
+      request.reply("{\"protocol\":1,\"backend\":\"t3code\",\"appVersion\":\"fixture\",\"host\":{\"id\":\"host\",\"name\":\"Fixture\",\"role\":\"local\"},\"fingerprint\":\"" + pin + "\"}")
+    } else if path.hasSuffix("/.well-known/t3/environment") {
+      request.reply("{\"environmentId\":\"env\",\"orchestrationProtocolVersion\":2}")
+    } else if path.hasSuffix("/mobile/v1/sync") {
+      request.reply("{\"host\":{\"id\":\"host\",\"name\":\"Fixture\",\"role\":\"local\"},\"actions\":true,\"terminal\":false,\"ok\":true,\"upstreamOk\":true,\"environmentId\":\"env\",\"serverTimeMs\":0}")
+    } else { request.reply("{}") }
+  }
+  func testFetchUsesUTF8TextAndPreservesBinaryOrInvalidUTF8() async throws {
+    let network = adapter { request in
+      switch request.request.url!.lastPathComponent {
+      case "text": request.replyBytes(Data("{\"text\":\"hello\"}".utf8), headers: ["content-type": "application/json; charset=utf-8"])
+      case "binary": request.replyBytes(Data([0, 128, 255]), headers: ["content-type": "image/png"])
+      case "invalid": request.replyBytes(Data([255]), headers: ["content-type": "text/plain"])
+      default: Self.bootstrap(request)
+      }
+    }
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid/t3-local", environmentId: "env")
+    for name in ["text", "binary", "invalid"] {
+      let response = try await network.fetch(MagpieBridgeFetchRequest(requestId: name, hostId: "host", generation: state.generation,
+        url: "https://host.invalid/t3-local/api/assets/" + name, method: "GET"))
+      if name == "text" {
+        XCTAssertEqual(response.bodyText, "{\"text\":\"hello\"}"); XCTAssertEqual(response.bodyBase64, "")
+        XCTAssertEqual(response.dictionary["bodyText"] as? String, response.bodyText)
+      } else {
+        XCTAssertNil(response.bodyText); XCTAssertNil(response.dictionary["bodyText"])
+        XCTAssertEqual(Data(base64Encoded: response.bodyBase64), name == "binary" ? Data([0, 128, 255]) : Data([255]))
+      }
+      XCTAssertEqual(response.dictionary["generation"] as? Int, state.generation)
+    }
+    await network.deactivate()
+  }
+  func testActivationStartsAllThreeRequestsBeforeAnyResponse() async throws {
+    let started = expectation(description: "all verification requests in flight"); started.expectedFulfillmentCount = 3
+    let barrier = RNBridgeHandshakeBarrier(started)
+    let network = adapter { barrier.accept($0) }
+    let activation = Task { try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid/t3-local", environmentId: "env") }
+    await fulfillment(of: [started], timeout: 2)
+    let before = await network.getHostState(); XCTAssertNil(before)
+    let pending = barrier.take(); XCTAssertEqual(pending.count, 3)
+    XCTAssertEqual(Set(pending.map { $0.request.url!.lastPathComponent }), ["hello", "environment", "sync"])
+    for request in pending { Self.bootstrap(request) }
+    let state = try await activation.value; XCTAssertEqual(state.environmentId, "env")
+    await network.deactivate()
+  }
+  func testConcurrentActivationStillRejectsEachIdentityAndStaleGeneration() async throws {
+    RNBridgeURLProtocol.stopped.assertForOverFulfill = false
+    let pin = Fingerprint.encode(Data(repeating: 7, count: 32))
+    let badPin = Fingerprint.encode(Data(repeating: 8, count: 32))
+    let hello = #"{"protocol":1,"backend":"t3code","appVersion":"fixture","host":{"id":"host","name":"Fixture","role":"local"},"fingerprint":""# + pin + #""}"#
+    let sync = #"{"host":{"id":"host","name":"Fixture","role":"local"},"actions":true,"terminal":false,"ok":true,"upstreamOk":true,"environmentId":"env","serverTimeMs":0}"#
+    let rejectedResponses: [(String, String)] = [
+      ("hello", hello.replacingOccurrences(of: #""id":"host""#, with: #""id":"foreign""#)),
+      ("hello", hello.replacingOccurrences(of: pin, with: badPin)),
+      ("environment", #"{"environmentId":"foreign","orchestrationProtocolVersion":2}"#),
+      ("environment", #"{"environmentId":"env","orchestrationProtocolVersion":1}"#),
+      ("sync", sync.replacingOccurrences(of: #""id":"host""#, with: #""id":"foreign""#)),
+      ("sync", sync.replacingOccurrences(of: #""environmentId":"env""#, with: #""environmentId":"foreign""#)),
+      ("sync", sync.replacingOccurrences(of: #""ok":true"#, with: #""ok":false"#)),
+      ("sync", sync.replacingOccurrences(of: #""upstreamOk":true"#, with: #""upstreamOk":false"#))
+    ]
+    for (rejected, response) in rejectedResponses {
+      let network = adapter { request in
+        if request.request.url!.lastPathComponent == rejected { request.reply(response) }
+        else { Self.bootstrap(request) }
+      }
+      do { _ = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env"); XCTFail("invalid identity accepted") }
+      catch { XCTAssertEqual(error as? MagpieBridgeError, .identityRejected) }
+      let state = await network.getHostState(); XCTAssertNil(state); await network.deactivate()
+    }
+    let started = expectation(description: "generation pending"); started.expectedFulfillmentCount = 3
+    let barrier = RNBridgeHandshakeBarrier(started); let network = adapter { barrier.accept($0) }
+    let activation = Task { try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env") }
+    await fulfillment(of: [started], timeout: 2); await network.deactivate()
+    do { _ = try await activation.value; XCTFail("stale activation accepted") } catch {}
+    let state = await network.getHostState(); XCTAssertNil(state)
+  }
+  @MainActor func testDictionaryEventsPreserveLegacySinkAndGenerationIsolation() async throws {
+    RNBridgeURLProtocol.install(Self.bootstrap)
+    let host = node()
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let state = try await coordinator.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env")
+    var dictionaries: [[String: Any]] = [], legacy: [Data] = []
+    coordinator.dictionaryEventSink = { _, value in dictionaries.append(value) }
+    coordinator.eventSink = { _, value in legacy.append(value) }
+    let event = MagpieBridgeSocketEvent(socketId: "socket", hostId: "host", generation: state.generation, data: "payload", isBinary: false)
+    coordinator.receive("wsMessage", payload: event)
+    XCTAssertEqual(dictionaries.count, 1); XCTAssertEqual(dictionaries[0]["data"] as? String, "payload")
+    XCTAssertEqual(try JSONDecoder().decode(MagpieBridgeSocketEvent.self, from: legacy[0]).data, "payload")
+    coordinator.receive("wsMessage", payload: MagpieBridgeSocketEvent(socketId: "old", hostId: "host", generation: state.generation - 1))
+    coordinator.receive("wsMessage", payload: MagpieBridgeSocketEvent(socketId: "foreign", hostId: "other", generation: state.generation))
+    XCTAssertEqual(dictionaries.count, 1); XCTAssertEqual(legacy.count, 1)
+    coordinator.eventSink = nil
+    coordinator.receive("wsClose", payload: MagpieBridgeSocketClose(socketId: "socket", hostId: "host", generation: state.generation, code: 1000, reason: nil))
+    XCTAssertEqual(dictionaries.count, 2); XCTAssertEqual(legacy.count, 1)
+    await coordinator.deactivate()
+  }
+  func testPrefixAndCanonicalBoundaries() throws {
+    for prefix in ["t3-local", "t3-cloud"] {
+      let base = try MagpieNativeSessionAdapter.normalizedBase("https://host.invalid/" + prefix)
+      XCTAssertEqual(try MagpieNativeSessionAdapter.endpointURL(base, "/api/assets/a").absoluteString, "https://host.invalid/" + prefix + "/api/assets/a")
+    }
+    for raw in ["https:" + "//user:synthetic@host.invalid/t3-local", "https://host.invalid/t3-local/../t3-cloud", "https://host.invalid/a%2fb"] {
+      XCTAssertThrowsError(try MagpieNativeSessionAdapter.normalizedBase(raw))
+    }
+  }
+  func testAuditedDelegatedThreadPathValidation() {
+    let root = "/api/orchestration/threads/"
+    for suffix in ["", "/history", "/transcript", "/bounded"] {
+      XCTAssertTrue(MagpieNativeSessionAdapter.canonicalRequestPath(root + "thread%3Adelegated-task%3Acommand%253Amcp%253Aabc" + suffix))
+    }
+    for segment in ["a%252f", "a%255C", "a%252e", "a%2500", "a%2525", "%", "%ZZ", "%25", "%25ZZ", "..", ".", "a%253F", "a%2523", "a%251f", "a%257f", "a%25C0%25AF", "a%2f", "a%5c", "a%00", "a%2e"] {
+      XCTAssertFalse(MagpieNativeSessionAdapter.canonicalRequestPath(root + segment + "/history"), segment)
+    }
+    XCTAssertFalse(MagpieNativeSessionAdapter.canonicalRequestPath("/api/projects/a%253Ab"))
+    XCTAssertFalse(MagpieNativeSessionAdapter.canonicalRequestPath(root + "a%253Ab/other"))
+    XCTAssertFalse(MagpieNativeSessionAdapter.canonicalRequestPath(root + "a%253Ab/history", websocket: true))
+    XCTAssertFalse(MagpieNativeSessionAdapter.canonicalPath(root + "a%253Ab/history"))
+  }
+  func testDelegatedThreadReadsPreserveBytesAndPermissionsAcrossBasePrefixes() async throws {
+    for prefix in ["", "/t3-local"] {
+      let network = adapter { request in
+        if request.request.url!.path.hasSuffix("/mobile/v1/sync") {
+          request.reply(#"{"host":{"id":"host","name":"Fixture","role":"local"},"actions":false,"terminal":false,"ok":true,"upstreamOk":true,"environmentId":"env","serverTimeMs":0}"#)
+        } else if request.request.url!.path.contains("/api/orchestration/threads/") {
+          XCTAssertEqual(URLComponents(url: request.request.url!, resolvingAgainstBaseURL: false)!.percentEncodedPath,
+            prefix + "/api/orchestration/threads/thread%3Adelegated-task%3Acommand%253Amcp%253Aabc" + (request.request.url!.path.hasSuffix("/history") ? "/history" : request.request.url!.path.hasSuffix("/bounded") ? "/bounded" : request.request.url!.path.hasSuffix("/transcript") ? "/transcript" : ""))
+          request.reply("{}")
+        } else { Self.bootstrap(request) }
+      }
+      let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid" + prefix, environmentId: "env")
+      let root = "https://host.invalid" + prefix + "/api/orchestration/threads/"
+      for suffix in ["", "/history", "/transcript", "/bounded"] {
+        for method in ["GET", "HEAD"] {
+          let response = try await network.fetch(MagpieBridgeFetchRequest(requestId: method + suffix, hostId: "host", generation: state.generation,
+            url: root + "thread%3Adelegated-task%3Acommand%253Amcp%253Aabc" + suffix, method: method))
+          XCTAssertEqual(response.status, 200)
+        }
+      }
+      do {
+        _ = try await network.fetch(MagpieBridgeFetchRequest(requestId: "write", hostId: "host", generation: state.generation,
+          url: root + "a%253Ab/history", method: "POST"))
+        XCTFail("read-only write was accepted")
+      } catch { XCTAssertEqual(error as? MagpieBridgeError, .permissionDenied) }
+      for segment in ["a%252f", "a%255c", "a%252e", "a%2500", "a%2525", "%", "%ZZ", ".."] {
+        do {
+          _ = try await network.fetch(MagpieBridgeFetchRequest(requestId: "invalid", hostId: "host", generation: state.generation,
+            url: root + segment + "/history", method: "GET"))
+          XCTFail("invalid path was accepted")
+        } catch { XCTAssertEqual(error as? MagpieBridgeError, .invalidRequest) }
+      }
+      await network.deactivate()
+    }
+  }
+  func testEphemeralConfigurationAndRedirectRejection() throws {
+    let config = MagpieNativeSessionAdapter.configuration()
+    XCTAssertNil(config.httpCookieStorage); XCTAssertNil(config.urlCache); XCTAssertNil(config.urlCredentialStorage)
+    XCTAssertFalse(config.httpShouldSetCookies)
+    let url = URL(string: "https://host.invalid/t3-local/api/assets/a")!
+    let redirect = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil, headerFields: ["location": "https://other.invalid/"])!
+    XCTAssertThrowsError(try MagpieNativeSessionAdapter.validateResponse(redirect, expected: url))
+    let delegate = MagpiePinnedSessionDelegate(policy: T3PinPolicy(endpoint: try T3MobileCore.Endpoint("host.invalid"), fingerprint: "bad-pin"))
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    delegate.urlSession(session, task: session.dataTask(with: url), willPerformHTTPRedirection: redirect,
+      newRequest: URLRequest(url: URL(string: "https://other.invalid/")!)) { XCTAssertNil($0) }
+  }
+  func testBadPinAndAuthorityChallengeAreRejected() async throws {
+    try await Task.detached {
+      XCTAssertFalse(Thread.isMainThread)
+      let policy = T3PinPolicy(endpoint: try T3MobileCore.Endpoint("host.invalid"), fingerprint: "bad-pin")
+      // Synthetic self-signed P-256 certificate; no private key is stored.
+      let der = Data(base64Encoded: "MIIBODCB3qADAgECAgEBMAoGCCqGSM49BAMCMBcxFTATBgNVBAMMDGhvc3QuaW52YWxpZDAeFw0yMDAxMDEwMDAwMDBaFw00MDAxMDEwMDAwMDBaMBcxFTATBgNVBAMMDGhvc3QuaW52YWxpZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCIktglGP/mdPifGzTvDv2IoOpunfkZ7JbJlHIwgM12FE8ljrvA5/q0/VLJ6vL7Axmb4lakT/Q815yze7kqEFsOjGzAZMBcGA1UdEQQQMA6CDGhvc3QuaW52YWxpZDAKBggqhkjOPQQDAgNJADBGAiEA8esSGI/KVK1ImNrMW+Im9ZKAMf7vNkWPtldWv2XLqbMCIQC4ldKf3Zlcd5pLRq2kxG43a3jkL+EoHQJ2W6YPYslP3A==")!
+      let certificate = SecCertificateCreateWithData(nil, der as CFData)!
+      var trust: SecTrust?
+      XCTAssertEqual(SecTrustCreateWithCertificates(certificate, SecPolicyCreateSSL(true, "host.invalid" as CFString), &trust), errSecSuccess)
+      XCTAssertNotNil(trust)
+      _ = SecTrustEvaluateWithError(trust!, nil)
+      XCTAssertFalse(policy.accepts(trust!))
+      let matching = T3PinPolicy(endpoint: try T3MobileCore.Endpoint("host.invalid"), fingerprint: Fingerprint.certificatePin(der)!)
+      XCTAssertTrue(matching.accepts(trust!))
+      let space = URLProtectionSpace(host: "other.invalid", port: 443, protocol: "https", realm: nil, authenticationMethod: NSURLAuthenticationMethodServerTrust)
+      let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil, previousFailureCount: 0,
+        failureResponse: nil, error: nil, sender: RNBridgeChallengeSender())
+      XCTAssertEqual(policy.decision(for: challenge).0, .cancelAuthenticationChallenge)
+    }.value
+  }
+  func testInitialPropsAndErrorsHaveNoCredentials() throws {
+    let props = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: "host", environmentId: "env", hostLabel: "Fixture",
+      httpBaseUrl: "https://host.invalid/t3-local/", wsUrl: "wss://host.invalid/t3-local/ws", generation: 1,
+      permissions: MagpieHostPermissions(readOnly: false, actions: true, terminal: false), initialThreadId: nil, bottomTabInset: 0, colorScheme: nil)
+    let encoded = String(decoding: try JSONEncoder().encode(props), as: UTF8.self)
+    XCTAssertFalse(encoded.lowercased().contains("token")); XCTAssertFalse(encoded.lowercased().contains("cookie"))
+    XCTAssertFalse(encoded.contains(node().token))
+    for error in [MagpieBridgeError.transportFailed, .identityRejected, .invalidRequest] {
+      XCTAssertFalse(error.localizedDescription.contains(node().token)); XCTAssertFalse(error.localizedDescription.contains("https://"))
+    }
+  }
+  func testGenerationSwitchCancelsOldFetchAndRejectsOldHandle() async throws {
+    let started = expectation(description: "old fetch started")
+    RNBridgeURLProtocol.stopped = expectation(description: "old fetch cancelled")
+    RNBridgeURLProtocol.stopped.assertForOverFulfill = false
+    let network = adapter { request in
+      if request.request.url!.path.hasSuffix("/api/assets/slow") { started.fulfill() }
+      else { Self.bootstrap(request) }
+    }
+    let first = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid/t3-local", environmentId: "env")
+    let old = Task { try await network.fetch(MagpieBridgeFetchRequest(requestId: "old", hostId: "host", generation: first.generation,
+      url: "https://host.invalid/t3-local/api/assets/slow", method: "GET")) }
+    await fulfillment(of: [started], timeout: 2)
+    let second = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid/t3-cloud", environmentId: "env")
+    XCTAssertGreaterThan(second.generation, first.generation)
+    await fulfillment(of: [RNBridgeURLProtocol.stopped], timeout: 2)
+    do { _ = try await old.value; XCTFail("old fetch completed") } catch {}
+    do {
+      _ = try await network.fetch(MagpieBridgeFetchRequest(requestId: "stale", hostId: "host", generation: first.generation,
+        url: "https://host.invalid/t3-local/api/assets/a", method: "GET"))
+      XCTFail("stale handle was accepted")
+    } catch { XCTAssertEqual(error as? MagpieBridgeError, .staleGeneration) }
+    await network.deactivate()
+  }
+  func testIdentityFailureNeverPublishesProps() async throws {
+    let network = adapter { request in request.reply("{\"environmentId\":\"wrong\"}") }
+    do { _ = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid/t3-local", environmentId: "env"); XCTFail("identity accepted") }
+    catch {}
+    let state = await network.getHostState(); XCTAssertNil(state)
+    await network.deactivate()
+  }
+  @MainActor func testHostSwitchCancelsDictationAndDropsLateEvents() async throws {
+    let driver = RNBridgeDictationDriver()
+    let dictation = MagpieDictationBridgeAdapter(driver: driver)
+    var events: [String] = []
+    dictation.emit = { events.append($0.type) }
+    try await dictation.start(requestId: "speech", locale: "en-US", handle: MagpieSessionHandle(hostId: "host", generation: 1))
+    let oldCallback = driver.event
+    let cancellations = driver.cancellations
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in throw MagpieBridgeError.unavailable }, dictation: dictation)
+    do { _ = try await coordinator.activateHost(hostId: "cloud", httpBaseUrl: "https://host.invalid/t3-cloud", environmentId: "env") }
+    catch {}
+    oldCallback?("final", "late", nil)
+    XCTAssertGreaterThan(driver.cancellations, cancellations)
+    XCTAssertEqual(events, ["recording"])
+    await coordinator.deactivate()
+  }
+  @MainActor func testRNReconciliationRetainsMatchingGenerationAndUpgradesChangedPermissions() async throws {
+    let host = node(), permissions = RNBridgePermissionState()
+    RNBridgeURLProtocol.install { request in
+      if request.request.url!.path.hasSuffix("/mobile/v1/sync"), let bytes = try? JSONEncoder().encode(permissions.sync) {
+        request.reply(String(decoding: bytes, as: UTF8.self))
+      } else { Self.bootstrap(request) }
+    }
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let domain = "T3RNReconcileTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in
+        permissions.health(endpoint: endpoint)
+      })
+    _ = await store.refresh(host, force: true)
+    await store.reconcileReactNative()
+    let first = try XCTUnwrap(store.rnInitialProps)
+    try coordinator.notifyFirstPaint(.init(hostId: first.hostId, generation: first.generation))
+    _ = await store.refresh(host, force: true)
+    await store.reconcileReactNative()
+    XCTAssertEqual(store.rnInitialProps, first); XCTAssertTrue(store.painted)
+    permissions.setDisconnected(true)
+    _ = await store.refresh(host, force: true)
+    await store.reconcileReactNative()
+    await store.retryConnection()
+    XCTAssertEqual(store.rnInitialProps, first); XCTAssertTrue(store.painted)
+    XCTAssertEqual(coordinator.getHostState(), first)
+    permissions.setDisconnected(false)
+    permissions.setActions(false)
+    _ = await store.refresh(host, force: true)
+    await store.reconcileReactNative()
+    let changed = try XCTUnwrap(store.rnInitialProps)
+    XCTAssertGreaterThan(changed.generation, first.generation)
+    XCTAssertTrue(changed.permissions.readOnly); XCTAssertFalse(changed.permissions.actions)
+    XCTAssertFalse(store.painted)
+    XCTAssertThrowsError(try coordinator.notifyFirstPaint(.init(hostId: first.hostId, generation: first.generation)))
+    try coordinator.notifyFirstPaint(.init(hostId: changed.hostId, generation: changed.generation))
+    XCTAssertTrue(store.painted)
+    permissions.setDisconnected(true, revoked: true)
+    _ = await store.refresh(host, force: true)
+    await store.reconcileReactNative()
+    XCTAssertNil(store.rnInitialProps); XCTAssertFalse(store.painted)
+    await coordinator.deactivate()
+  }
+
+  @MainActor func testRNObserverWaitsForHealthAfterStartingOffline() async throws {
+    let host = node(), state = RNBridgePermissionState()
+    RNBridgeURLProtocol.install(Self.bootstrap)
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let domain = "T3OfflineObserverTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in state.health(endpoint: endpoint) })
+    let entered = expectation(description: "observer entered without initial health")
+    let activated = expectation(description: "observer activates after health arrives")
+    var ended = false
+    coordinator.eventSink = { name, data in
+      if name == "hostStateChanged", data != Data("null".utf8) { activated.fulfill() }
+    }
+    let observer = Task { @MainActor in
+      entered.fulfill()
+      await store.observeReactNative()
+      ended = true
+    }
+    defer { observer.cancel() }
+    await fulfillment(of: [entered], timeout: 2)
+    _ = await store.refresh(host, force: true)
+    await fulfillment(of: [activated], timeout: 4)
+    // The coordinator event precedes publication by the awaiting store task.
+    for _ in 0..<100 where !store.ready { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertTrue(store.ready)
+    XCTAssertFalse(ended)
+    observer.cancel(); await observer.value
+    XCTAssertNotNil(store.rnInitialProps)
+    await coordinator.deactivate()
+  }
+
+  @MainActor func testLostFirstPaintTimesOutWithoutMarkingPaintedAndLatePaintRecovers() async throws {
+    let host = node(), state = RNBridgePermissionState()
+    RNBridgeURLProtocol.install(Self.bootstrap)
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let domain = "T3PaintTimeoutTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in state.health(endpoint: endpoint) })
+    _ = await store.refresh(host, force: true)
+    await store.reconcileReactNative()
+    let props = try XCTUnwrap(store.rnInitialProps)
+    let handle = MagpieSessionHandle(hostId: props.hostId, generation: props.generation)
+    await store.waitForFirstPaint(.init(hostId: props.hostId, generation: props.generation - 1), timeout: .zero)
+    XCTAssertFalse(store.paintTimedOut)
+    let cancelled = Task { await store.waitForFirstPaint(handle, timeout: .seconds(60)) }
+    cancelled.cancel(); await cancelled.value
+    XCTAssertFalse(store.paintTimedOut)
+    await store.waitForFirstPaint(handle, timeout: .zero)
+    XCTAssertTrue(store.paintTimedOut); XCTAssertFalse(store.painted)
+    XCTAssertEqual(store.rnInitialProps, props)
+    try coordinator.notifyFirstPaint(handle)
+    XCTAssertTrue(store.painted); XCTAssertFalse(store.paintTimedOut)
+    await coordinator.deactivate()
+  }
+
+  @MainActor func testFirstPaintBeforePropsPublicationIsReused() async throws {
+    let host = node(), state = RNBridgePermissionState()
+    RNBridgeURLProtocol.install(Self.bootstrap)
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let domain = "T3EarlyPaintTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in state.health(endpoint: endpoint) })
+    coordinator.eventSink = { name, data in
+      if name == "hostStateChanged", let props = try? JSONDecoder().decode(MagpieHostInitialProps.self, from: data) {
+        try? coordinator.notifyFirstPaint(.init(hostId: props.hostId, generation: props.generation))
+      }
+    }
+    _ = await store.refresh(host, force: true)
+    await store.reconcileReactNative()
+    XCTAssertTrue(store.painted)
+    await coordinator.deactivate()
+    XCTAssertNil(coordinator.paintedSession)
+  }
+
+  @MainActor func testColdRNPreviewStartsBeforeProbeAndRequiresAuthenticatedUpgrade() async throws {
+    let host = node()
+    let domain = "T3RNColdTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let identity = host.host.id + "|" + host.fingerprint + "|" + host.deviceId
+    let key = "t3.rnPreview." + Fingerprint.digest(Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    let bytes = Data(#"{"version":1,"hostId":"host","environmentId":"env","hostLabel":"Fixture","httpBaseUrl":"https://host.invalid/","wsUrl":"wss://host.invalid/ws","permissions":{"readOnly":false,"actions":true,"terminal":false},"initialThreadId":"thread-a"}"#.utf8)
+    defaults.set(bytes, forKey: key)
+    let started = expectation(description: "background authentication requests started without a probe")
+    started.expectedFulfillmentCount = 3
+    let barrier = RNBridgeHandshakeBarrier(started)
+    RNBridgeURLProtocol.install { request in barrier.accept(request) }
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in .unknown })
+    let preview = try XCTUnwrap(store.rnInitialProps)
+    XCTAssertEqual(preview.initialThreadId, "thread-a")
+    XCTAssertEqual(preview.permissions, .init(readOnly: true, actions: false, terminal: false))
+    XCTAssertFalse(store.ready); XCTAssertNil(store.sample)
+    let observer = Task { await store.observeReactNative() }
+    await fulfillment(of: [started], timeout: 2)
+    XCTAssertFalse(store.ready)
+    // The observer remains alive when the first probe is not ready.
+    let authenticated = expectation(description: "cached host authenticated")
+    coordinator.eventSink = { name, data in
+      if name == "hostStateChanged", data != Data("null".utf8) { authenticated.fulfill() }
+    }
+    for request in barrier.take() { Self.bootstrap(request) }
+    await fulfillment(of: [authenticated], timeout: 2)
+    // Do not cancel the observer between the host event and store publication.
+    for _ in 0..<100 where !store.ready { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertTrue(store.ready)
+    observer.cancel(); await observer.value
+    let verified = try XCTUnwrap(store.rnInitialProps)
+    XCTAssertTrue(store.ready); XCTAssertTrue(verified.permissions.actions)
+    XCTAssertGreaterThan(verified.generation, preview.generation)
+    XCTAssertEqual(coordinator.getHostState(), verified)
+    let disk = try XCTUnwrap(defaults.data(forKey: key))
+    let text = String(decoding: disk, as: UTF8.self).lowercased()
+    for forbidden in ["token", "cookie", "generation", "password", host.token] { XCTAssertFalse(text.contains(forbidden)) }
+    let unpaired = T3DomainStore(defaults: defaults, loadPairs: { [] }, loadGrants: { [:] })
+    XCTAssertNil(unpaired.rnInitialProps)
+    await coordinator.deactivate()
+  }
+
+  @MainActor func testDomainStoreActivatesRoutesPaintsAndDisconnectsBridge() async throws {
+    RNBridgeURLProtocol.install(Self.bootstrap)
+    let host = node()
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let domain = "T3RNWiringTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let sync: SyncResponse = try T3Value.object([
+      "host": ["id": "host", "name": "Fixture", "role": "local"],
+      "actions": .bool(true), "terminal": .bool(false), "ok": .bool(true), "upstreamOk": .bool(true),
+      "environmentId": "env", "serverTimeMs": .integer(0)
+    ]).decode(SyncResponse.self)
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in
+        T3Health(probe: Probe(endpoint: endpoint, latencyMs: 1, upstreamOk: true), sync: sync, lost: false)
+      })
+    _ = await store.refresh(host)
+    let activated = expectation(description: "verified RN host published")
+    coordinator.eventSink = { name, data in
+      if name == "hostStateChanged", data != Data("null".utf8) { activated.fulfill() }
+    }
+    let observer = Task { await store.observeReactNative() }
+    defer { observer.cancel() }
+    await fulfillment(of: [activated], timeout: 2)
+    let props = try XCTUnwrap(store.rnInitialProps)
+    XCTAssertEqual(props.hostId, "host"); XCTAssertTrue(store.ready); XCTAssertFalse(store.painted)
+    XCTAssertEqual(props, coordinator.getHostState())
+    XCTAssertThrowsError(try coordinator.notifyFirstPaint(.init(hostId: "host", generation: props.generation - 1)))
+    XCTAssertFalse(store.painted)
+    try coordinator.notifyFirstPaint(.init(hostId: "host", generation: props.generation))
+    XCTAssertTrue(store.painted)
+    try coordinator.notifyRouteChanged(.init(hostId: "host", generation: props.generation, threadId: "thread-a", route: "/env/thread-a"))
+    XCTAssertEqual(store.selection, "thread-a")
+    XCTAssertThrowsError(try coordinator.notifyRouteChanged(.init(hostId: "host", generation: props.generation, threadId: "thread-a", route: "/other/thread-a")))
+    try coordinator.requestHostAction(.init(kind: .openPairing))
+    XCTAssertTrue(store.pairing)
+    observer.cancel(); await observer.value
+    await store.retryConnection()
+    XCTAssertEqual(store.rnInitialProps, props); XCTAssertTrue(store.painted)
+    await coordinator.deactivate()
+    XCTAssertNil(coordinator.getHostState())
+  }
+#if canImport(ExpoModulesCore)
+  @MainActor func testGeneratedProviderRegistersBridgeAndRetainsAutolinkedModules() {
+    let provider = AppContext.modulesProvider()
+    let classes = provider.getModuleClasses()
+    XCTAssertGreaterThan(classes.count, 1, "The embedded provider must retain autolinked modules")
+    XCTAssertEqual(classes.filter { ObjectIdentifier($0.module) == ObjectIdentifier(MagpieOmniBridgeModule.self) }.count, 1)
+    let context = AppContext()
+    context.registerNativeModules(provider: provider)
+    XCTAssertTrue(context.moduleRegistry.has(moduleWithName: "MagpieOmniBridge"))
+  }
+#endif
+  @MainActor func testHostAppearanceUpdatesPreserveCredentialFreeContract() throws {
+    let props = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: "host", environmentId: "env", hostLabel: "Fixture",
+      httpBaseUrl: "https://host.invalid/", wsUrl: "wss://host.invalid/ws", generation: 7,
+      permissions: MagpieHostPermissions(readOnly: true, actions: false, terminal: false), initialThreadId: "thread-a", bottomTabInset: 0, colorScheme: nil)
+    let updated = props.updating(bottomTabInset: 42, colorScheme: "dark")
+    XCTAssertEqual(updated.hostId, props.hostId); XCTAssertEqual(updated.generation, 7)
+    XCTAssertEqual(updated.permissions, props.permissions); XCTAssertEqual(updated.initialThreadId, "thread-a")
+    let dictionary = updated.dictionary
+    XCTAssertEqual(dictionary["bottomTabInset"] as? Double, 42)
+    XCTAssertEqual(dictionary["colorScheme"] as? String, "dark")
+    XCTAssertNil(dictionary["token"]); XCTAssertNil(dictionary["cookie"])
+    let previous = T3ReactNativeHost.shared.initialProps
+    T3ReactNativeHost.shared.prewarm(initialProps: updated)
+    XCTAssertEqual(T3ReactNativeHost.shared.initialProps, previous, "XCTest must not start or mount a hidden surface")
+    T3ReactNativeHost.shared.update(initialProps: updated)
+    T3ReactNativeHost.shared.updateAppearance(isForeground: false, colorScheme: "light")
+    XCTAssertFalse(T3ReactNativeHost.shared.isForeground)
+    XCTAssertEqual(T3ReactNativeHost.shared.initialProps?.generation, 7)
+  }
+  func testOnlyShortLivedProxyTicketsAreAccepted() throws {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let now = formatter.date(from: "2040-01-01T00:00:00.000Z")!.timeIntervalSince1970 * 1000
+    XCTAssertNoThrow(try MagpieNativeSessionAdapter.validateSocketTicket(String(repeating: "t", count: 32), expiresAt: "2040-01-01T00:00:30.000Z", serverTimeMs: now))
+    XCTAssertThrowsError(try MagpieNativeSessionAdapter.validateSocketTicket(String(repeating: "t", count: 32), expiresAt: "2040-01-01T00:10:00.000Z", serverTimeMs: now))
+    XCTAssertThrowsError(try MagpieNativeSessionAdapter.validateSocketTicket(node().token, expiresAt: "2040-01-01T00:00:30.000Z", serverTimeMs: now))
+  }
+  func testSocketFilterOnlyForwardsPermittedRequestsInMixedBatch() throws {
+    let value = #"[{"_tag":"Request","id":"read-1","tag":"server.getConfig"},{"_tag":"Request","id":"denied-1","tag":"server.updateSettings"}]"#
+    let result = try MagpieNativeSessionAdapter.filterSocketPayload(value, isBinary: false,
+      permissions: MagpieHostPermissions(readOnly: true, actions: false, terminal: false))
+    let forward = try XCTUnwrap(result.forward)
+    let messages = try XCTUnwrap(JSONSerialization.jsonObject(with: forward) as? [[String: Any]])
+    XCTAssertEqual(messages.count, 1)
+    XCTAssertEqual(messages.first?["tag"] as? String, "server.getConfig")
+    XCTAssertFalse(String(decoding: forward, as: UTF8.self).contains("server.updateSettings"))
+    XCTAssertEqual(result.deniedTags, ["server.updateSettings"])
+    XCTAssertEqual(result.deniedResponses.count, 1)
+    let actual = try JSONSerialization.jsonObject(with: Data(XCTUnwrap(result.deniedResponses.first).utf8)) as? NSDictionary
+    let expected = try JSONSerialization.jsonObject(with: Data(#"{"_tag":"Exit","requestId":"denied-1","exit":{"_tag":"Failure","cause":[{"_tag":"Die","defect":"Mobile permission denied"}]}}"#.utf8)) as? NSDictionary
+    XCTAssertEqual(actual, expected)
+  }
+  func testSocketFilterReturnsOnlyFailuresForDeniedBatch() throws {
+    let result = try MagpieNativeSessionAdapter.filterSocketPayload(
+      #"[{"_tag":"Request","id":42,"tag":"secrets.answerRequest"},{"_tag":"Request","id":"other","tag":"untrusted.rpc"}]"#,
+      isBinary: false, permissions: MagpieHostPermissions(readOnly: false, actions: true, terminal: true))
+    XCTAssertNil(result.forward)
+    XCTAssertEqual(result.deniedTags, ["secrets.answerRequest", "<unknown>"])
+    XCTAssertEqual(result.deniedResponses.count, 2)
+    let response = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.deniedResponses[0].utf8)) as? [String: Any])
+    XCTAssertEqual(response["_tag"] as? String, "Exit")
+    XCTAssertEqual(response["requestId"] as? Int, 42)
+    XCTAssertEqual((response["exit"] as? [String: Any])?["_tag"] as? String, "Failure")
+  }
+  func testSocketFilterRejectsMalformedEnvelopesAndInvalidDeniedIDs() {
+    let permissions = MagpieHostPermissions(readOnly: true, actions: false, terminal: false)
+    for value in ["not json", "[]", "[{} , 1]", "null", "42", #""text""#] {
+      XCTAssertThrowsError(try MagpieNativeSessionAdapter.filterSocketPayload(value, isBinary: false, permissions: permissions)) {
+        XCTAssertEqual($0 as? MagpieBridgeError, .invalidRequest)
+      }
+    }
+    for value in [#"{}"#, #"{"_tag":"Exit"}"#, #"{"_tag":"Request","tag":1}"#,
+      #"{"_tag":"Request","tag":"secrets.answerRequest"}"#,
+      #"{"_tag":"Request","tag":"secrets.answerRequest","id":true}"#,
+      #"{"_tag":"Request","tag":"secrets.answerRequest","id":false}"#,
+      #"{"_tag":"Request","tag":"secrets.answerRequest","id":null}"#,
+      #"{"_tag":"Request","tag":"secrets.answerRequest","id":[]}"#,
+      #"{"_tag":"Request","tag":"secrets.answerRequest","id":{}}"#] {
+      XCTAssertThrowsError(try MagpieNativeSessionAdapter.filterSocketPayload(value, isBinary: false, permissions: permissions)) {
+        XCTAssertEqual($0 as? MagpieBridgeError, .permissionDenied)
+      }
+    }
+    XCTAssertThrowsError(try MagpieNativeSessionAdapter.filterSocketPayload("%%%", isBinary: true, permissions: permissions)) {
+      XCTAssertEqual($0 as? MagpieBridgeError, .invalidRequest)
+    }
+  }
+  func testSocketFilterPreservesControlsBinaryAndSingleObjectShape() throws {
+    let permissions = MagpieHostPermissions(readOnly: true, actions: false, terminal: false)
+    let value = #"[{"_tag":"Ping"},{"_tag":"Ack"},{"_tag":"Interrupt"},{"_tag":"Eof"},{"_tag":"Request","tag":"server.getConfig","id":0}]"#
+    let result = try MagpieNativeSessionAdapter.filterSocketPayload(Data(value.utf8).base64EncodedString(), isBinary: true, permissions: permissions)
+    let messages = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(result.forward)) as? [[String: Any]])
+    XCTAssertEqual(messages.count, 5)
+    XCTAssertTrue(result.deniedTags.isEmpty)
+    XCTAssertTrue(result.deniedResponses.isEmpty)
+    let single = try MagpieNativeSessionAdapter.filterSocketPayload(#"{"_tag":"Ping"}"#, isBinary: false, permissions: permissions)
+    XCTAssertNotNil(try JSONSerialization.jsonObject(with: XCTUnwrap(single.forward)) as? [String: Any])
+    let denied = try MagpieNativeSessionAdapter.filterSocketPayload(
+      Data(#"{"_tag":"Request","id":0.5,"tag":"secrets.answerRequest"}"#.utf8).base64EncodedString(), isBinary: true, permissions: permissions)
+    XCTAssertNil(denied.forward)
+    let response = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(denied.deniedResponses.first).utf8)) as? [String: Any])
+    XCTAssertEqual(response["requestId"] as? Double, 0.5)
+  }
+  func testSocketFilterPreservesWriteAndTerminalPermissionBoundaries() throws {
+    for permissions in [MagpieHostPermissions(readOnly: true, actions: true, terminal: true),
+      MagpieHostPermissions(readOnly: false, actions: false, terminal: true),
+      MagpieHostPermissions(readOnly: false, actions: true, terminal: false),
+      MagpieHostPermissions(readOnly: false, actions: true, terminal: true)] {
+      for tag in ["server.getConfig", "orchestration.dispatchCommand", "terminal.open", "untrusted.rpc"] {
+        let value = "{\"_tag\":\"Request\",\"id\":1,\"tag\":\"\(tag)\"}"
+        let result = try MagpieNativeSessionAdapter.filterSocketPayload(value, isBinary: false, permissions: permissions)
+        let allowed = tag == "server.getConfig" || (permissions.actions && !permissions.readOnly &&
+          (tag == "orchestration.dispatchCommand" || (tag == "terminal.open" && permissions.terminal)))
+        XCTAssertEqual(result.forward != nil, allowed, tag)
+        XCTAssertEqual(result.deniedResponses.count, allowed ? 0 : 1, tag)
+      }
+    }
+  }
+  func testReadOnlyAndTerminalPermissionGates() throws {
+    let read = MagpieHostPermissions(readOnly: true, actions: false, terminal: false)
+    XCTAssertNoThrow(try MagpieNativeSessionAdapter.checkSocketPayload("{\"_tag\":\"Request\",\"tag\":\"orchestration.subscribeShell\"}", isBinary: false, permissions: read))
+    XCTAssertThrowsError(try MagpieNativeSessionAdapter.checkSocketPayload("{\"_tag\":\"Request\",\"tag\":\"orchestration.dispatchCommand\"}", isBinary: false, permissions: read))
+    XCTAssertThrowsError(try MagpieNativeSessionAdapter.checkSocketPayload("{\"_tag\":\"Request\",\"tag\":\"terminal.open\"}", isBinary: false,
+      permissions: MagpieHostPermissions(readOnly: false, actions: true, terminal: false)))
+    for tag in ["subscribeAuthAccess", "peerLinks.subscribeThread", "subscribeProjectClones", "subscribeWorktreeSetup"] {
+      let subscription = "{\"_tag\":\"Request\",\"tag\":\"\(tag)\"}"
+      XCTAssertNoThrow(try MagpieNativeSessionAdapter.checkSocketPayload(subscription, isBinary: false, permissions: read), tag)
+      XCTAssertNoThrow(try MagpieNativeSessionAdapter.checkSocketPayload(Data(subscription.utf8).base64EncodedString(), isBinary: true, permissions: read), tag)
+    }
+    XCTAssertThrowsError(try MagpieNativeSessionAdapter.checkSocketPayload("{\"_tag\":\"Request\",\"tag\":\"unknown.subscription\"}", isBinary: false, permissions: read))
+    let batch = "[{\"_tag\":\"Ping\"},{\"_tag\":\"Request\",\"tag\":\"orchestration.subscribeShell\"}]"
+    XCTAssertNoThrow(try MagpieNativeSessionAdapter.checkSocketPayload(batch, isBinary: false, permissions: read))
+    let terminal = Data("{\"_tag\":\"Request\",\"tag\":\"terminal.open\"}".utf8).base64EncodedString()
+    XCTAssertThrowsError(try MagpieNativeSessionAdapter.checkSocketPayload(terminal, isBinary: true,
+      permissions: MagpieHostPermissions(readOnly: false, actions: true, terminal: false)))
+  }
+}
+private final class RNBridgeChallengeSender: NSObject, URLAuthenticationChallengeSender {
+  func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+  func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+  func cancel(_ challenge: URLAuthenticationChallenge) {}
+  func performDefaultHandling(for challenge: URLAuthenticationChallenge) {}
+  func rejectProtectionSpaceAndContinue(with challenge: URLAuthenticationChallenge) {}
+}
+
+extension T3RNBridgeTests {
+  func testThreadDetailsRPCPermissionMatrix() throws {
+    let reads = ["vcs.refreshStatus", "vcs.refreshBranch", "vcs.listRefs", "review.getBranchCommits", "review.getDiffPreview", "review.getDiffFileContents", "projects.readFile", "projects.listIgnoredFiles", "projects.searchContents", "workspace.taskFolder", "workspace.listFolders", "filesystem.getMetadata", "server.discoverSourceControl", "server.reportClientActivity", "preview.list", "subscribePreviewEvents", "subscribeDiscoveredLocalServers", "device.list", "device.detail", "subscribeDeviceState"]
+    let writes = ["vcs.switchRef", "vcs.createRef", "vcs.pull", "vcs.init", "vcs.createWorktree", "vcs.removeWorktree", "worktreeSetup.cancel", "git.runStackedAction", "git.resolvePullRequest", "git.preparePullRequestThread", "pullRequests.comment", "pullRequests.replyToThread", "pullRequests.setThreadResolution", "pullRequests.setFilesViewed", "pullRequests.runAction", "pullRequests.generateReviewGuide", "pullRequests.invalidate", "issues.comment", "issues.setState", "preview.open", "preview.close", "preview.resize"]
+    let denied = ["server.updateSettings", "provider.auth.start", "provider.install.start", "secrets.answerRequest", "plugins.install", "untrusted.rpc"]
+    for readOnly in [false, true] {
+      for actions in [false, true] {
+        let permissions = MagpieHostPermissions(readOnly: readOnly, actions: actions, terminal: true)
+        for tag in reads + writes + denied {
+          let message = "{\"_tag\":\"Request\",\"id\":1,\"tag\":\"\(tag)\"}"
+          let result = try MagpieNativeSessionAdapter.filterSocketPayload(message, isBinary: false, permissions: permissions)
+          let allowed = reads.contains(tag) || (writes.contains(tag) && actions && !readOnly)
+          XCTAssertEqual(result.forward != nil, allowed, tag)
+          XCTAssertEqual(result.deniedResponses.count, allowed ? 0 : 1, tag)
+        }
+      }
+    }
+  }
+}
+
+private final class MagpieLoopbackNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+  func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+extension T3RNBridgeTests {
+  func testWebSurfaceCombinesListHeadersButRejectsDuplicateSecurityHeaders() throws {
+    for header in ["Host", "Content-Length", "Origin", "Sec-Fetch-Site", "Authorization", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Transfer-Encoding"] {
+      XCTAssertThrowsError(try MagpieWebProxyServer.parseHeaders(["\(header): first", "\(header.lowercased()): second"]), header)
+      XCTAssertThrowsError(try MagpieWebProxyServer.parseHeaders(["\(header): same", "\(header): same"]), header)
+    }
+    let headers = try MagpieWebProxyServer.parseHeaders([
+      "Accept: text/html", "accept: application/json", "Cookie: first=one", "cookie: second=two",
+      "Sec-WebSocket-Protocol: first", "sec-websocket-protocol: second"
+    ])
+    XCTAssertEqual(headers["accept"], "text/html, application/json")
+    XCTAssertEqual(headers["cookie"], "first=one; second=two")
+    XCTAssertEqual(headers["sec-websocket-protocol"], "first, second")
+    for line in [" Host: invalid", "Host : invalid", "Accept: invalid\tvalue", "Accept: invalid\r\nvalue", "invalid"] {
+      XCTAssertThrowsError(try MagpieWebProxyServer.parseHeaders([line]), line)
+    }
+  }
+  func testWebSurfaceNoContentResponsesOmitLengthAndBody() throws {
+    for status in [204, 304] {
+      for method in ["GET", "HEAD"] {
+        let response = MagpieProxyHTTPResponse(status: status, headers: ["Content-Length": "7", "Transfer-Encoding": "chunked", "X-Fixture": "present"], body: Data("payload".utf8))
+        let wire = String(decoding: MagpieWebProxyServer.responseBytes(response, method: method), as: UTF8.self)
+        XCTAssertTrue(wire.hasPrefix("HTTP/1.1 \(status) "))
+        XCTAssertTrue(wire.contains("X-Fixture: present\r\n"))
+        XCTAssertFalse(wire.lowercased().contains("content-length:"))
+        XCTAssertFalse(wire.lowercased().contains("transfer-encoding:"))
+        XCTAssertEqual(wire.components(separatedBy: "\r\n\r\n").last, "")
+      }
+    }
+    let response = MagpieProxyHTTPResponse(status: 200, headers: [:], body: Data("payload".utf8))
+    let get = String(decoding: MagpieWebProxyServer.responseBytes(response, method: "GET"), as: UTF8.self)
+    let head = String(decoding: MagpieWebProxyServer.responseBytes(response, method: "HEAD"), as: UTF8.self)
+    XCTAssertTrue(get.hasSuffix("Content-Length: 7\r\n\r\npayload"))
+    XCTAssertTrue(head.hasSuffix("Content-Length: 7\r\n\r\n"))
+  }
+  func testWebSurfacePreservesUpstreamHTMLStatusAndErrorBody() async throws {
+    let html = Data(#"<html><head><script src="/mobile/v1/shell.js"></script></head><body>fixture</body></html>"#.utf8)
+    for status in [200, 401, 403, 502] {
+      let proxy = MagpieWebProxyServer(environmentId: "env", generation: 1,
+        http: { target, _, _, _ in
+          XCTAssertEqual(target, "/")
+          return MagpieProxyHTTPResponse(status: status, headers: ["content-type": "text/html; charset=utf-8"], body: html)
+        }, socket: { _, _ in throw MagpieBridgeError.permissionDenied })
+      defer { proxy.stop() }
+      let entry = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 1)
+      let config = URLSessionConfiguration.ephemeral
+      config.httpCookieStorage = nil; config.httpShouldSetCookies = false
+      let client = URLSession(configuration: config, delegate: MagpieLoopbackNoRedirect(), delegateQueue: nil)
+      defer { client.invalidateAndCancel() }
+      let (_, response) = try await client.data(from: entry)
+      let entered = try XCTUnwrap(response as? HTTPURLResponse)
+      XCTAssertEqual(entered.statusCode, 302)
+      let cookie = String(try XCTUnwrap(entered.value(forHTTPHeaderField: "Set-Cookie")).split(separator: ";")[0])
+      var request = URLRequest(url: URL(string: "http://127.0.0.1:\(entry.port!)/env/thread")!)
+      request.setValue(cookie, forHTTPHeaderField: "Cookie")
+      let (body, result) = try await client.data(for: request)
+      XCTAssertEqual((result as? HTTPURLResponse)?.statusCode, status)
+      XCTAssertEqual(body, status == 200 ? MagpieWebProxyServer.stripLegacyShell(html) : html)
+    }
+  }
+  func testWebSurfaceRoutesAndRFC6455Frames() throws {
+    for route in ["/env/thread", "/env/thread%3Achild", "/env/thread%253Achild"] {
+      XCTAssertNoThrow(try MagpieWebProxyServer.validateRoute(route, environmentId: "env"))
+    }
+    for route in ["//evil.invalid/env", "/other/thread", "/env/..", "/env/a%2fb", "/env/a%255c", "/env/a%25253A", "/env/a?token=x", "/env/a#fragment", "/env/a%00", "/env/a\\b", "/env/%ZZ"] {
+      XCTAssertThrowsError(try MagpieWebProxyServer.validateRoute(route, environmentId: "env"), route)
+    }
+    XCTAssertEqual(try MagpieWebProxyServer.acceptKey("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    XCTAssertThrowsError(try MagpieWebProxyServer.acceptKey("invalid"))
+    for count in [0, 5, 125, 126, 65535, 65536] {
+      let frame = MagpieWebProxyServer.Frame(fin: true, opcode: 2, payload: Data(repeating: 0x62, count: count))
+      let server = MagpieWebProxyServer.encodeFrame(frame)
+      XCTAssertEqual(server[1] & 0x80, 0)
+      var client = masked(frame)
+      XCTAssertEqual(try MagpieWebProxyServer.decodeFrame(&client), frame)
+      XCTAssertTrue(client.isEmpty)
+    }
+    var assembler = MagpieWebProxyServer.MessageAssembler()
+    XCTAssertNil(try assembler.accept(.init(fin: false, opcode: 1, payload: Data("hel".utf8))))
+    XCTAssertEqual(try assembler.accept(.init(fin: true, opcode: 9, payload: Data([1])))?.opcode, 9)
+    XCTAssertEqual(try assembler.accept(.init(fin: true, opcode: 0, payload: Data("lo".utf8)))?.payload, Data("hello".utf8))
+    XCTAssertThrowsError(try assembler.accept(.init(fin: true, opcode: 0, payload: Data())))
+    for opcode in [UInt8(8), 9, 10] {
+      let frame = MagpieWebProxyServer.Frame(fin: true, opcode: opcode, payload: opcode == 8 ? Data([3, 232]) : Data([1]))
+      var client = masked(frame)
+      XCTAssertEqual(try MagpieWebProxyServer.decodeFrame(&client), frame)
+    }
+    for bad in [Data([0x81, 0]), Data([0x09, 0x80, 0, 0, 0, 0]), Data([0x82, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0])] {
+      var bytes = bad
+      XCTAssertThrowsError(try MagpieWebProxyServer.decodeFrame(&bytes))
+    }
+    var partial = Data([0x81]); XCTAssertNil(try MagpieWebProxyServer.decodeFrame(&partial))
+  }
+  private func masked(_ frame: MagpieWebProxyServer.Frame) -> Data {
+    var bytes = Array(MagpieWebProxyServer.encodeFrame(frame))
+    let offset = bytes[1] == 126 ? 4 : bytes[1] == 127 ? 10 : 2
+    bytes[1] |= 0x80
+    let mask: [UInt8] = [1, 7, 13, 29]
+    return Data(Array(bytes[..<offset]) + mask + frame.payload.enumerated().map { $0.element ^ mask[$0.offset % 4] })
+  }
+  func testWebSurfaceEntryIsSingleUseAndHostOriginCookieAreRequired() async throws {
+    let proxy = MagpieWebProxyServer(environmentId: "env", generation: 3,
+      http: { _, _, _, _ in MagpieProxyHTTPResponse(status: 200, headers: [:], body: Data()) },
+      socket: { _, _ in throw MagpieBridgeError.permissionDenied })
+    defer { proxy.stop() }
+    let entry = try await proxy.prepareSurface(routePath: "/env/thread%253Achild", environmentId: "env", generation: 3)
+    let parts = URLComponents(url: entry, resolvingAgainstBaseURL: false)!
+    let authority = "127.0.0.1:\(entry.port!)", origin = "http://" + authority
+    let request = MagpieWebProxyServer.Request(method: "GET", target: parts.percentEncodedPath + "?" + parts.percentEncodedQuery!, headers: ["host": authority], body: Data())
+    let response = try await proxy.authorize(request)
+    XCTAssertEqual(response?.status, 302)
+    XCTAssertEqual(response?.headers["Location"], "/env/thread%253Achild")
+    let cookie = try XCTUnwrap(response?.headers["Set-Cookie"])
+    XCTAssertTrue(cookie.contains("HttpOnly; SameSite=Strict; Path=/"))
+    let reused = try await proxy.authorize(request); XCTAssertEqual(reused?.status, 403)
+    let sid = String(cookie.split(separator: ";")[0])
+    for headers in [["host": authority], ["host": "localhost:\(entry.port!)", "cookie": sid],
+      ["host": authority, "origin": "https://foreign.invalid", "cookie": sid], ["host": authority, "cookie": "__magpie_sid=wrong"],
+      ["host": authority, "origin": origin, "sec-fetch-site": "cross-site", "cookie": sid]] {
+      let rejected = try await proxy.authorize(.init(method: "GET", target: "/assets/app.js", headers: headers, body: Data()))
+      XCTAssertEqual(rejected?.status, 403)
+    }
+    let expiredURL = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 3)
+    let expiredParts = URLComponents(url: expiredURL, resolvingAgainstBaseURL: false)!
+    let expiredRequest = MagpieWebProxyServer.Request(method: "GET", target: expiredParts.percentEncodedPath + "?" + expiredParts.percentEncodedQuery!, headers: ["host": authority], body: Data())
+    let expired = try await proxy.authorize(expiredRequest, now: ProcessInfo.processInfo.systemUptime + 31)
+    XCTAssertEqual(expired?.status, 403)
+    let allowed = try await proxy.authorize(.init(method: "GET", target: "/assets/app.js", headers: ["host": authority, "origin": origin, "cookie": sid], body: Data()))
+    XCTAssertNil(allowed)
+    proxy.stop()
+    do { _ = try await proxy.authorize(request); XCTFail("stopped generation accepted") } catch {}
+    do { _ = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 3); XCTFail("stopped generation restarted") } catch {}
+  }
+  func testWebSurfacePinnedHTTPPreservesBodiesStripsShellAndNeverExportsCredentials() async throws {
+    let upstream = expectation(description: "SPA root, asset and API forwarded")
+    upstream.expectedFulfillmentCount = 3
+    let network = adapter { request in
+      let path = URLComponents(url: request.request.url!, resolvingAgainstBaseURL: false)!.percentEncodedPath
+      if path == "/t3-local/" || path == "/t3-local/assets/app.js" || path == "/t3-local/api/pull-requests/diff" {
+        XCTAssertEqual(request.request.value(forHTTPHeaderField: "Authorization"), "Bearer " + String(repeating: "s", count: 43))
+        XCTAssertNil(request.request.value(forHTTPHeaderField: "Cookie"))
+        if path.hasSuffix("/diff") { XCTAssertEqual(request.request.httpMethod, "POST") }
+        let body = path == "/t3-local/" ? #"<html><head><link rel="stylesheet" href="/mobile/v1/shell.css"><script src="/mobile/v1/shell.js"></script></head><body>official</body></html>"# : "fixture"
+        request.replyBytes(Data(body.utf8), headers: ["content-type": path == "/t3-local/" ? "text/html" : "application/json", "set-cookie": "private=upstream", "x-content-type-options": "nosniff"])
+        upstream.fulfill()
+      } else { Self.bootstrap(request) }
+    }
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid/t3-local", environmentId: "env")
+    let response = try await network.prepareWebSurface(.init(hostId: "host", generation: state.generation, routePath: "/env/thread%253Achild"))
+    XCTAssertFalse(response.url.contains(node().token))
+    let entry = URL(string: response.url)!
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil; config.httpShouldSetCookies = false
+    config.urlCache = nil
+    let client = URLSession(configuration: config, delegate: MagpieLoopbackNoRedirect(), delegateQueue: nil)
+    defer { client.invalidateAndCancel() }
+    let (_, enterResponse) = try await client.data(from: entry)
+    let enter = try XCTUnwrap(enterResponse as? HTTPURLResponse)
+    XCTAssertEqual(enter.statusCode, 302)
+    let cookie = String(try XCTUnwrap(enter.value(forHTTPHeaderField: "Set-Cookie")).split(separator: ";")[0])
+    let origin = "http://127.0.0.1:\(entry.port!)"
+    for path in ["/env/thread%253Achild", "/assets/app.js", "/api/pull-requests/diff"] {
+      var request = URLRequest(url: URL(string: origin + path)!)
+      request.setValue(cookie, forHTTPHeaderField: "Cookie")
+      if path.hasSuffix("/diff") { request.httpMethod = "POST"; request.httpBody = Data("{}".utf8); request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+      let (bytes, response) = try await client.data(for: request)
+      let http = try XCTUnwrap(response as? HTTPURLResponse)
+      XCTAssertEqual(http.statusCode, 200)
+      XCTAssertNil(http.value(forHTTPHeaderField: "Set-Cookie"))
+      XCTAssertNil(http.value(forHTTPHeaderField: "Authorization"))
+      XCTAssertEqual(http.value(forHTTPHeaderField: "X-Content-Type-Options"), "nosniff")
+      XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(node().token))
+      if path.hasPrefix("/env/") { XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("/mobile/v1/shell.")) }
+    }
+    await fulfillment(of: [upstream], timeout: 3)
+    for path in ["/api/auth/websocket-ticket/rpc", "/mobile/v1/sync", "/api/settings"] {
+      var request = URLRequest(url: URL(string: origin + path)!)
+      request.setValue(cookie, forHTTPHeaderField: "Cookie")
+      let (_, response) = try await client.data(for: request)
+      XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 403)
+    }
+    await network.deactivate()
+    let probe = URLRequest(url: URL(string: origin + "/assets/app.js")!, cachePolicy: .reloadIgnoringLocalCacheData)
+    do {
+      _ = try await client.data(for: probe)
+      XCTFail("deactivated listener stayed open")
+    } catch {}
+  }
+}
+
+
+private actor MagpieLoopbackHTTPClient {
+  private let connection: NWConnection
+  private var buffered = Data()
+  init(port: UInt16) {
+    connection = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+    connection.start(queue: DispatchQueue(label: "app.magpieomni.proxy-test"))
+  }
+  deinit { connection.cancel() }
+  func close() { connection.cancel() }
+  func send(_ text: String) async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      connection.send(content: Data(text.utf8), completion: .contentProcessed { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      })
+    }
+  }
+  private func receive() async throws -> Data? {
+    try await withCheckedThrowingContinuation { continuation in
+      let deadline = DispatchWorkItem { [connection] in connection.cancel() }
+      DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: deadline)
+      connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, complete, error in
+        deadline.cancel()
+        if let data, !data.isEmpty { continuation.resume(returning: data) }
+        else if let error { continuation.resume(throwing: error) }
+        else if complete { continuation.resume(returning: nil) }
+        else { continuation.resume(throwing: MagpieBridgeError.transportFailed) }
+      }
+    }
+  }
+  func response() async throws -> (head: String, body: Data) {
+    let separator = Data("\r\n\r\n".utf8)
+    while buffered.range(of: separator) == nil {
+      guard let bytes = try await receive() else { throw MagpieBridgeError.transportFailed }
+      buffered.append(bytes)
+    }
+    let boundary = buffered.range(of: separator)!
+    let head = String(decoding: buffered[..<boundary.lowerBound], as: UTF8.self)
+    buffered.removeSubrange(..<boundary.upperBound)
+    let length = head.components(separatedBy: "\r\n").first(where: { $0.lowercased().hasPrefix("content-length:") })
+      .flatMap { Int($0.split(separator: ":", maxSplits: 1)[1].trimmingCharacters(in: .whitespaces)) } ?? 0
+    while buffered.count < length {
+      guard let bytes = try await receive() else { throw MagpieBridgeError.transportFailed }
+      buffered.append(bytes)
+    }
+    let body = Data(buffered.prefix(length)); buffered.removeFirst(length)
+    return (head, body)
+  }
+  func reachedEOF() async throws -> Bool {
+    guard let received = try await receive() else { return true }
+    buffered.append(received)
+    return false
+  }
+}
+
+private final class MagpieTestListeners: @unchecked Sendable {
+  private let lock = NSLock()
+  private var listeners: [NWListener] = []
+  func make(_ parameters: NWParameters) throws -> NWListener {
+    let listener = try NWListener(using: parameters)
+    lock.withLock { listeners.append(listener) }
+    return listener
+  }
+  var latest: NWListener? { lock.withLock { listeners.last } }
+  var count: Int { lock.withLock { listeners.count } }
+}
+
+private actor MagpieProxyUpstreamCounter {
+  private var counts: [String: Int] = [:]
+  private var held: CheckedContinuation<Void, Never>?
+  private var entered: CheckedContinuation<Void, Never>?
+  private var holding = false
+  func hold() { holding = true }
+  func waitForRequest() async {
+    if !counts.isEmpty { return }
+    await withCheckedContinuation { entered = $0 }
+  }
+  func release() { holding = false; held?.resume(); held = nil }
+  func response(_ target: String) async -> MagpieProxyHTTPResponse {
+    counts[target, default: 0] += 1; entered?.resume(); entered = nil
+    if holding { await withCheckedContinuation { held = $0 } }
+    let size = target.contains("/large-") ? 8 * 1024 * 1024 + 1 : target.contains("capacity-") ? 8 * 1024 * 1024 : 16
+    var headers = ["content-type": target.hasPrefix("/assets/") ? "application/javascript" : target == "/" ? "text/html" : "application/json"]
+    if target.contains("/private-") { headers["set-cookie"] = "test-cookie-placeholder" }
+    return MagpieProxyHTTPResponse(status: target.contains("/missing-") ? 404 : 200, headers: headers, body: Data(repeating: 65, count: size))
+  }
+  func count(_ target: String) -> Int { counts[target, default: 0] }
+}
+
+extension T3RNBridgeTests {
+  private func proxyFixture(_ upstream: MagpieProxyUpstreamCounter, assetNamespace: String = UUID().uuidString,
+                            assetCache: MagpieWebAssetCache = .shared) async throws -> (MagpieWebProxyServer, UInt16, String) {
+    let proxy = MagpieWebProxyServer(environmentId: "env", generation: 1, assetNamespace: assetNamespace, assetCache: assetCache,
+      http: { target, _, _, _ in await upstream.response(target) }, socket: { _, _ in throw MagpieBridgeError.permissionDenied })
+    let entry = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 1)
+    let parts = URLComponents(url: entry, resolvingAgainstBaseURL: false)!
+    let response = try await proxy.authorize(.init(method: "GET", target: parts.percentEncodedPath + "?" + parts.percentEncodedQuery!,
+      headers: ["host": "127.0.0.1:\(entry.port!)"], body: Data()))
+    let cookie = String(try XCTUnwrap(response?.headers["Set-Cookie"]).split(separator: ";")[0])
+    return (proxy, UInt16(entry.port!), cookie)
+  }
+  private func proxyRequest(_ target: String, port: UInt16, cookie: String, close: Bool = false) -> String {
+    "GET \(target) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nCookie: \(cookie)\r\n" + (close ? "Connection: close\r\n" : "") + "\r\n"
+  }
+  func testProxyRebuildsCancelledReadyListenerAndCoalescesConcurrentPreparation() async throws {
+    let listeners = MagpieTestListeners()
+    let proxy = MagpieWebProxyServer(environmentId: "env", generation: 1,
+      makeListener: { try listeners.make($0) },
+      http: { _, _, _, _ in .init(status: 200, headers: [:], body: Data()) },
+      socket: { _, _ in throw MagpieBridgeError.permissionDenied })
+    defer { proxy.stop() }
+    let initial = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 1)
+    XCTAssertNotNil(initial.port)
+    let old = try XCTUnwrap(listeners.latest)
+    old.cancel()
+    let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+      if case .cancelled = old.state { return true }; return false
+    }, object: nil)
+    await fulfillment(of: [cancelled], timeout: 2)
+    async let first = proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 1)
+    async let second = proxy.prepareSurface(routePath: "/env/thread-two", environmentId: "env", generation: 1)
+    let (a, b) = try await (first, second)
+    XCTAssertEqual(a.port, b.port); XCTAssertEqual(listeners.count, 2)
+    XCTAssertFalse(listeners.latest === old)
+    proxy.stop()
+    do {
+      _ = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 1)
+      XCTFail("revoked proxy restarted")
+    } catch {}
+  }
+
+  func testProxyKeepAlivePipelinesRequestsAndClosesOnClientRequestOrForbidden() async throws {
+    let (proxy, port, cookie) = try await proxyFixture(MagpieProxyUpstreamCounter())
+    defer { proxy.stop() }
+    let client = MagpieLoopbackHTTPClient(port: port)
+    try await client.send(proxyRequest("/assets/app.js", port: port, cookie: cookie) + proxyRequest("/assets/style.css", port: port, cookie: cookie))
+    for _ in 0..<2 {
+      let result = try await client.response()
+      XCTAssertTrue(result.head.contains("Connection: keep-alive"))
+      XCTAssertEqual(result.body.count, 16)
+    }
+    try await client.send(proxyRequest("/assets/last.js", port: port, cookie: cookie, close: true))
+    let last = try await client.response(); XCTAssertTrue(last.head.contains("Connection: close"))
+    let closed = try await client.reachedEOF(); XCTAssertTrue(closed)
+    await client.close()
+    let rejected = MagpieLoopbackHTTPClient(port: port)
+    try await rejected.send(proxyRequest("/assets/app.js", port: port, cookie: "invalid"))
+    let denied = try await rejected.response()
+    XCTAssertTrue(denied.head.hasPrefix("HTTP/1.1 403")); XCTAssertTrue(denied.head.contains("Connection: close"))
+    XCTAssertTrue(denied.head.contains("Cache-Control: no-store"))
+    let rejectedClosed = try await rejected.reachedEOF(); XCTAssertTrue(rejectedClosed)
+    await rejected.close()
+  }
+  func testProxyCachesOnlySuccessfulAssetsAndStopImmediatelyClearsGeneration() async throws {
+    let upstream = MagpieProxyUpstreamCounter()
+    let (proxy, port, cookie) = try await proxyFixture(upstream)
+    defer { proxy.stop() }
+    let client = MagpieLoopbackHTTPClient(port: port)
+    for target in ["/assets/app-Abcd1234.js", "/", "/api/projects", "/assets/missing-Abcd1234.js", "/assets/large-Abcd1234.js"] {
+      for _ in 0..<2 {
+        // Error replies close their connection, so use a new client for each error response.
+        let current = target.contains("/missing-") ? MagpieLoopbackHTTPClient(port: port) : client
+        try await current.send(proxyRequest(target, port: port, cookie: cookie))
+        let result = try await current.response()
+        let expected = target.hasPrefix("/assets/") && !target.contains("/missing-") ? "private, max-age=3600, immutable" : "no-store"
+        XCTAssertTrue(result.head.contains("Cache-Control: " + expected))
+        if target.contains("/missing-") { await current.close() }
+      }
+      let count = await upstream.count(target)
+      XCTAssertEqual(count, target == "/assets/app-Abcd1234.js" ? 1 : 2)
+    }
+    XCTAssertEqual(proxy.cachedAssetBytes, 16)
+    proxy.stop()
+    XCTAssertEqual(proxy.cachedAssetBytes, 0)
+    let stopped = try await client.reachedEOF(); XCTAssertTrue(stopped)
+    await client.close()
+    do { _ = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 1); XCTFail("stopped proxy restarted") } catch {}
+  }
+  func testProxyCoalescesConcurrentAssetRequests() async throws {
+    let upstream = MagpieProxyUpstreamCounter()
+    await upstream.hold()
+    let (proxy, port, cookie) = try await proxyFixture(upstream)
+    defer { proxy.stop() }
+    let first = MagpieLoopbackHTTPClient(port: port), second = MagpieLoopbackHTTPClient(port: port)
+    try await first.send(proxyRequest("/assets/shared-Abcd1234.js", port: port, cookie: cookie))
+    await upstream.waitForRequest()
+    try await second.send(proxyRequest("/assets/shared-Abcd1234.js", port: port, cookie: cookie))
+    await upstream.release()
+    _ = try await first.response(); _ = try await second.response()
+    let count = await upstream.count("/assets/shared-Abcd1234.js"); XCTAssertEqual(count, 1)
+    await first.close(); await second.close()
+  }
+  func testProxyColdDiskCacheRetainsOnlyPublicImmutableAssetsBehindAuthentication() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let namespace = UUID().uuidString, upstream = MagpieProxyUpstreamCounter()
+    let asset = "/assets/cold-Abcd1234.js"
+    let uncached = ["/api/projects", "/", "/assets/unhashed.js", "/assets/private-Abcd1234.js"]
+    for _ in 0..<2 {
+      // New proxy, memory cache and actor reproduce a second process using the same disk cache.
+      let (proxy, port, cookie) = try await proxyFixture(upstream, assetNamespace: namespace,
+        assetCache: MagpieWebAssetCache(directory: directory))
+      defer { proxy.stop() }
+      let client = MagpieLoopbackHTTPClient(port: port)
+      for target in [asset] + uncached {
+        for _ in 0..<2 {
+          try await client.send(proxyRequest(target, port: port, cookie: cookie))
+          let response = try await client.response()
+          XCTAssertTrue(response.head.hasPrefix("HTTP/1.1 200")); XCTAssertEqual(response.body.count, 16)
+        }
+      }
+      let rejected = MagpieLoopbackHTTPClient(port: port)
+      try await rejected.send(proxyRequest(asset, port: port, cookie: "invalid"))
+      let denied = try await rejected.response()
+      XCTAssertTrue(denied.head.hasPrefix("HTTP/1.1 403"))
+      await rejected.close(); await client.close()
+    }
+    let hits = await upstream.count(asset); XCTAssertEqual(hits, 1)
+    for target in uncached {
+      let hits = await upstream.count(target); XCTAssertEqual(hits, 4)
+    }
+  }
+  func testProxyCacheHeadersAndUpstreamConcurrency() {
+    XCTAssertEqual(MagpieNativeSessionAdapter.configuration().httpMaximumConnectionsPerHost, 24)
+    for method in ["GET", "HEAD"] {
+      for target in ["/assets/app.js", "/", "/api/projects", "/__magpie_enter/fixture", "/assets/../api/projects"] {
+        let response = MagpieProxyHTTPResponse(status: 200, headers: [:], body: Data())
+        let wire = String(decoding: MagpieWebProxyServer.responseBytes(response, method: method, target: target), as: UTF8.self)
+        XCTAssertTrue(wire.contains("Cache-Control: " + (target == "/assets/app.js" ? "private, max-age=3600, immutable" : "no-store")))
+      }
+    }
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "repository": "given33/t3code",
+  "commit": "2b615f4c0aadad92ca56a283a8b75cfe66782833",
+  "node": "26.13.1",
+  "pnpm": "12.14.0",
+  "iosDeploymentTarget": "18.0",
+  "versions": {
+    "react-native": "0.88.1",
+    "expo": "58.0.26",
+    "react-native-nitro-modules": "0.37.2",
+    "react-native-reanimated": "4.8.0"
+  },
+  "requiredNativeModules": [
+    "t3-composer-editor",
+    "t3-highlights",
+    "t3-native-controls",
+    "t3-preview-tunnel",
+    "t3-review-diff",
+    "t3-source-text",
+    "t3-terminal",
+    "t3-voice-transcription",
+    "t3-web-socket",
+    "react-native-webview"
+  ],
+  "excludedNativeModules": [
+    "@clerk/expo",
+    "@clerk/expo-native-components",
+    "expo-widgets",
+    "t3-agent-notifications",
+    "t3-subscription-widget",
+    "t3-widget-expiry",
+    "expo-splash-screen",
+    "expo-updates",
+    "expo-quick-actions",
+    "expo-dev-client",
+    "expo-dev-launcher",
+    "expo-dev-menu",
+    "expo-dev-menu-interface",
+    "react-native-pdf-jsi"
+  ],
+  "requiredCodegenInputs": [
+    "modules/t3-highlights/nitrogen/generated/ios/T3HighlightsNative+autolinking.rb",
+    "modules/t3-highlights/Vendor/highlights/highlights.c",
+    "modules/t3-source-text/src",
+    "modules/t3-terminal/Vendor/libghostty/GhosttyKit.xcframework/Info.plist",
+    "modules/t3-terminal/Vendor/libghostty/GhosttyKit.xcframework/ios-arm64/libghostty-fat.a",
+    "modules/t3-terminal/Vendor/libghostty/GhosttyKit.xcframework/ios-arm64-simulator/libghostty-fat.a"
+  ]
+}

@@ -120,8 +120,8 @@ private struct SettingsT3PreferencesSectionView: View {
     @State private var hostSettings = false
 
     private var permission: String {
-        guard let session = t3.session else { return String(localized: "未连接") }
-        return session.actions ? String(localized: "可写") : String(localized: "只读")
+        guard let initialProps = t3.rnInitialProps else { return String(localized: "未连接") }
+        return initialProps.permissions.actions ? String(localized: "可写") : String(localized: "只读")
     }
 
     var body: some View {
@@ -129,14 +129,14 @@ private struct SettingsT3PreferencesSectionView: View {
             LabeledContent(String(localized: "当前宿主"), value: t3.active?.host.name ?? String(localized: "未配对"))
                 .padding(16)
             SettingsRowDividerView()
-            LabeledContent(String(localized: "网页状态"), value: t3.session == nil ? String(localized: "未连接") :
-                           t3.ready ? String(localized: "网页已就绪") : String(localized: "正在载入网页"))
+            LabeledContent(String(localized: "React Native 会话"), value: t3.rnInitialProps == nil ? String(localized: "未连接") :
+                           t3.painted ? String(localized: "会话已就绪") : String(localized: "正在载入会话"))
                 .padding(16)
             SettingsRowDividerView()
             LabeledContent(String(localized: "连接权限"), value: permission)
                 .padding(16)
             SettingsRowDividerView()
-            LabeledContent(String(localized: "终端权限"), value: t3.session?.actions == true && t3.session?.terminal == true ?
+            LabeledContent(String(localized: "终端权限"), value: t3.rnInitialProps?.permissions.actions == true && t3.rnInitialProps?.permissions.terminal == true ?
                            String(localized: "可用") : String(localized: "未授权"))
                 .padding(16)
             SettingsRowDividerView()
