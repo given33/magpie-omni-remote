@@ -2,33 +2,21 @@ import SwiftUI
 
 struct T3RootView: View {
     @Environment(T3DomainStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var store = store
         MagpieNavigationContainer {
             Group {
-                if let initialProps = store.rnInitialProps {
-                    T3ReactNativeTabView(initialProps: initialProps)
-                        .ignoresSafeArea(.container, edges: [.top, .bottom])
+                if let session = store.session {
+                    OfficialWebView(model: store, session: session)
+                        .id(store.browserIdentity)
                         .overlay {
-                            if !store.painted && !store.paintTimedOut {
+                            if !store.painted {
                                 ZStack {
-                                    Color(uiColor: .systemBackground).ignoresSafeArea()
+                                    Color(uiColor: OfficialWebView.background(store)).ignoresSafeArea()
                                     ProgressView().controlSize(.small)
                                 }
                             }
-                        }
-                        .overlay(alignment: .top) {
-                            if store.paintTimedOut && !store.painted {
-                                Button("重试连接") { Task { await store.retryConnection() } }
-                                    .buttonStyle(.bordered)
-                                    .padding(.top, 12)
-                            }
-                        }
-                        .animation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0), value: store.painted)
-                        .task(id: "\(initialProps.hostId):\(initialProps.generation)") {
-                            await store.waitForFirstPaint(.init(hostId: initialProps.hostId, generation: initialProps.generation))
                         }
                 } else if store.active == nil {
                     ContentUnavailableView {
@@ -50,7 +38,6 @@ struct T3RootView: View {
             }
             .navigationTitle("T3 Code")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(store.rnInitialProps == nil ? .visible : .hidden, for: .navigationBar)
 
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)

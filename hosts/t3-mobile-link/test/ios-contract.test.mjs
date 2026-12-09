@@ -1,5 +1,4 @@
 import test from "node:test";
-import { auditBrownfield } from "../../../scripts/t3-web-container.mjs";
 import assert from "node:assert/strict";
 import { createPublicKey, createHash, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -119,19 +118,24 @@ test("relay fixtures: bearer/cookie auth, write gate, retry, peer-only receipt a
 });
 
 
-test("iOS RN bridge retains pinned same-origin uploads, generation isolation and the native surface", () => {
-  assert.deepEqual(auditBrownfield(), []);
-  const adapter = source("MagpieOmni/Features/T3Code/RNBridge/MagpieNativeSessionAdapter.swift");
-  for (const invariant of [
-    'url.scheme == (websocket ? "wss" : "https")', 'url.host?.lowercased() == base.host?.lowercased()',
-    '(url.port ?? 443) == (base.port ?? 443)', 'prefix.isEmpty || url.path == prefix || url.path.hasPrefix(prefix + "/")',
-    'expected == generation', 'config.httpCookieStorage = nil', 'config.urlCache = nil',
-    'completionHandler(nil)', 'throw MagpieBridgeError.redirectRejected',
-    'policy.decision(for: challenge)', 'try hello.verify(node.host, pin: node.fingerprint)',
-  ]) assert.ok(adapter.includes(invariant), invariant);
-  const root = source("MagpieOmni/Features/T3Code/Views/T3RootView.swift");
-  assert.ok(root.includes('T3ReactNativeTabView(initialProps: initialProps)'));
-  assert.ok(root.includes('if !store.painted'));
+test("iOS network rules retain same-origin uploads and local image previews without widening navigation", () => {
+  const web = source("MagpieOmni/Features/T3Code/Views/OfficialWebView.swift");
+  const block = new RegExp(web.match(/var rules = \[\["trigger": \["url-filter": "([^"\n]+)"/)[1]);
+  const allow = /^https:\/\/uploads\.invalid(?::443)?\//;
+  for (const url of ["https://uploads.invalid/api/attachments/upload/fixture", "https://uploads.invalid:443/api/attachments/upload/fixture"]) {
+    assert.ok(block.test(url) && allow.test(url));
+  }
+  for (const url of ["blob:https://uploads.invalid/fixture", "data:image/png;base64,iVBORw0KGgo="]) assert.equal(block.test(url), false);
+  for (const url of ["https://foreign.invalid/file", "https://uploads.invalid:444/file", "https://uploads.invalid.foreign.invalid/file", "ftp://uploads.invalid/file"]) {
+    assert.ok(block.test(url) && !allow.test(url));
+  }
+  assert.ok(web.includes('for scheme in ["https", "wss"]'));
+  assert.ok(web.includes('"^" + scheme + "://" + escaped + port + "/"'));
+  assert.ok(web.includes('action.targetFrame?.isMainFrame == true'));
+  assert.ok(web.includes('s.endpoint.matches(u)'));
+  assert.ok(web.includes('willPerformHTTPRedirection'));
+  assert.equal(web.includes('runOpenPanelWith'), false, "The browser must own the system file picker");
+  for (const notification of ["keyboardWillShowNotification", "keyboardWillChangeFrameNotification", "keyboardWillHideNotification", "keyboardAnimationDurationUserInfoKey"]) assert.ok(web.includes(notification));
   const config = JSON.parse(source("hosts/t3-mobile-link/package.json"));
   assert.equal(config.version, "0.5.2");
   assert.equal(config.t3code.plugin.version, config.version);

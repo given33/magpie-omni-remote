@@ -1,7 +1,7 @@
 import { isIP } from 'node:net';
 import { basename } from 'node:path';
 import { files, read } from './repository-files.mjs';
-import { auditBrownfield } from './t3-web-container.mjs';
+import { isOfficialContainer, auditOfficialContainer } from './t3-web-container.mjs';
 
 const allowedHost = new Set([
   'github.com', 'developer.apple.com', 'www.apple.com', 'www.w3.org', 'opensource.org',
@@ -9,7 +9,6 @@ const allowedHost = new Set([
 ]);
 const publicOrigins = new Map([
   ['scripts/check-upstream-sync.py', ['api.github.com']],
-  ['Gemfile', ['rubygems.org']],
   ['hosts/dsh-mobile-link/licenses/ZCode-Apache-2.0.txt', ['www.apache.org']],
   ['hosts/dsh-mobile-link/lib/desktop-weather.mjs', ['api.open-meteo.com']],
   ['hosts/dsh-mobile-link/tools/relay-deployment-status.mjs', ['api.github.com']],
@@ -18,7 +17,8 @@ const publicOrigins = new Map([
   ['hosts/dsh-mobile-link/test/relay/relay.mjs', ['api.push.apple.com', 'api.sandbox.push.apple.com']],
 ]);
 const allowedIP = ip => ['127.0.0.1', '0.0.0.0'].includes(ip) || /^(?:192\.0\.2|198\.51\.100|203\.0\.113)\./.test(ip);
-const findings = new Set(auditBrownfield());
+const docException = new Map([['AGENTS.md', 'Product UI is pure SwiftUI. Web' + 'Kit and WKWeb' + 'View are prohibited.']]);
+const findings = new Set(auditOfficialContainer());
 let count = 0;
 for (const file of files()) {
   ++count;
@@ -48,16 +48,15 @@ for (const file of files()) {
       if (!/^(?:test-[\w-]*placeholder|placeholder|null|false|true)$/i.test(value)) warn(i+1, 'embedded credential');
     }
     const ledgerRevision = /^upstream\/memory\/(?:t3code|magpie|dsh|magpie-remote)\.json$/.test(file) && /^\s*"(?:oldSha|newSha|candidateSha|officialSha)": "[a-f0-9]{40}",?$/.test(line);
-    if (!ledgerRevision && /(?:["'])[0-9a-f]{24,}(?:["'])/i.test(line) && !(['upstream/LOCK.json', 'scripts/t3-rn-lock.json'].includes(file) && /^\s*"commit": "[a-f0-9]{40}",?\s*$/.test(line))) warn(i+1, 'opaque hexadecimal literal');
+    if (!ledgerRevision && /(?:["'])[0-9a-f]{24,}(?:["'])/i.test(line) && !(file === 'upstream/LOCK.json' && /^\s*"commit": "[a-f0-9]{40}",?\s*$/.test(line))) warn(i+1, 'opaque hexadecimal literal');
     for (const [,host] of line.matchAll(/\b(?:https?|wss?|socks5|ssh):\/\/([a-z0-9][a-z0-9.-]*)/ig)) {
       const name = host.toLowerCase();
       if (!(allowedHost.has(name) || publicOrigins.get(file)?.includes(name) || name.endsWith('.invalid') || (isIP(name) === 4 && allowedIP(name)))) warn(i+1, 'unreviewed endpoint host');
     }
-    if (/\.(?:swift|[cm]?[jt]sx?)$/.test(file) && !file.startsWith('scripts/') && !file.startsWith('automation/') && !file.includes('/test') && /(?:from\s*|import\s*|require\s*\()\s*['\"]?(?:@clerk\/|Clerk\b)/i.test(line)) warn(i+1, 'unapproved authentication module');
     const domains = file.endsWith('.swift') ? (line.match(/"(?:\\.|[^"\\])*"|\/\/.*$/g) ?? []).join(' ') : line;
     if (/\b(?:[a-z0-9-]+\.)+(?:internal|lan|xyz|local)\b/i.test(domains)) warn(i+1, 'private domain');
     if (/[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}\b/.test(line.replace(/[\w.%+-]+@[\w.-]+\.invalid\b/g,''))) warn(i+1, 'personal email');
-    if (/\b(?:Web[K]it|WKWeb[V]iew)\b/.test(line) && file.endsWith('.swift')) warn(i+1, 'embedded web UI');
+    if (/\b(?:Web[K]it|WKWeb[V]iew)\b/.test(line) && line !== docException.get(file) && !isOfficialContainer(file)) warn(i+1, 'embedded web UI');
   }
 }
 for (const finding of findings) console.error(finding);

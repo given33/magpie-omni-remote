@@ -53,4 +53,11 @@ extension T3PinnedTransport {
     let (r, _) = try await request(UnpairResponse.self, Wire.unpair, "POST", token: node.token)
     guard r.value.ok else { throw T3LinkError.response }
   }
+  /// The bearer token stays in the pinned native request; the page receives only its scoped cookie.
+  func webSession(_ node: PairedHost) async throws -> BrowserSession {
+    _ = try await hello(node.host)
+    let (result, response) = try await request(WebSessionResponse.self, Wire.webSession, "POST", token: node.token)
+    try result.value.verify(node.host)
+    return try BrowserSession(node: node, endpoint: policy.endpoint, meta: result.value, response: response)
+  }
 }

@@ -48,7 +48,7 @@ def lint(path):
             if 'run' in step:
                 require('${{' not in step['run'], f'{label}: use env for expressions in shell steps')
             if 'uses' in step:
-                require(re.fullmatch(r'(?:actions/[\w-]+|ruby/setup-ruby|pnpm/action-setup)@[a-f0-9]{40}', step['uses']), f'{label}: unpinned action')
+                require(re.fullmatch(r'actions/[\w-]+@[a-f0-9]{40}', step['uses']), f'{label}: unpinned action')
                 if step['uses'].startswith('actions/checkout@'):
                     require(step.get('with', {}).get('persist-credentials') == 'false', f'{label}: checkout credentials')
     if path.name == 'ci.yml':
@@ -58,11 +58,11 @@ def lint(path):
         require(flow['on']['schedule']==[{'cron':'15 2 * * 0'}] and set(flow['on']['push'])=={'tags'}, 'weekly IPA without branch builds')
         require(flow['on']['push'].get('tags') == ['v*'] and jobs['build']['runs-on'] == 'macos-26', 'iOS triggers/runner')
         commands = '\n'.join(step.get('run', '') for step in jobs['build']['steps'])
-        require('-workspace MagpieOmni.xcworkspace' in commands and '-project MagpieOmni.xcodeproj' not in commands, 'RN CocoaPods workspace required')
-        require('IPHONEOS_DEPLOYMENT_TARGET=18.0' in commands and 'IPHONEOS_DEPLOYMENT_TARGET=17.0' not in commands, 'iOS 18 required')
-        require('bundle exec pod install' in commands and 'scripts/prepare-t3-rn.mjs' in commands, 'RN preparation and Pods required')
-        lock = __import__('json').loads((ROOT / 'scripts/t3-rn-lock.json').read_text('utf-8'))
-        require(re.fullmatch(r'[a-f0-9]{40}', lock['commit']) is not None, 'RN source must use a fixed SHA')
+        require('-project MagpieOmni.xcodeproj' in commands and '-workspace MagpieOmni.xcworkspace' not in commands, 'WebView uses the Apple-only project')
+        require('IPHONEOS_DEPLOYMENT_TARGET=18.0' in commands, 'iOS 18 required')
+        require('pod install' not in commands and 'prepare-t3-rn' not in commands, 'embedded RN build must remain removed')
+        for artifact in ('main.jsbundle', 'Frameworks/React.framework', 'Frameworks/hermesvm.framework'):
+            require('test ! -e Payload/MagpieOmni.app/' + artifact in commands, 'archive must reject embedded RN artifacts')
         switch = flow['on']['workflow_dispatch']['inputs']['publish_release']
         require(switch.get('type') == 'boolean' and switch.get('default') == 'false', 'release opt-in')
         condition = ("(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || "

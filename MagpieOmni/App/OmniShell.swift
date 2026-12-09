@@ -137,7 +137,7 @@ struct OmniShell: View {
         }
         .task(id: BrowserKey(binding: t3.bindingKey, foreground: scene == .active)) {
             guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-            await t3.observeReactNative()
+            await t3.observeBrowser()
         }
         .task(id: MonitorKey(nodes: inventory, revisions: connections.map(\.configurationRevision), foreground: scene == .active)) {
             fleet.replaceNodes(inventory)
