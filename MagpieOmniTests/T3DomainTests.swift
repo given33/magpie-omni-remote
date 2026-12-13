@@ -30,9 +30,9 @@ final class T3DomainTests: XCTestCase {
         let suite = "T3DomainTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = T3DomainStore(defaults: defaults, loadPairs: { [node] }, loadGrants: { [:] }) { _ in
+        let store = T3DomainStore(defaults: defaults, loadPairs: { [node] }, loadGrants: { [:] }, measure: { _ in
             await counter.sample(endpoint: endpoint, started: started)
-        }
+        })
         let first = Task { await store.refresh(node, force: true) }
         await fulfillment(of: [started], timeout: 2)
         let second = Task { @MainActor in
@@ -149,9 +149,9 @@ final class T3DomainTests: XCTestCase {
         let (desk, localSync) = try fixture(.local, .cloud, independent: true)
         let (cloud, cloudSync) = try fixture(.cloud, .local, independent: true)
         let endpoint = try T3MobileCore.Endpoint("peer.invalid")
-        let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, cloud] }, loadGrants: { [:] }) { node in
+        let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, cloud] }, loadGrants: { [:] }, measure: { node in
             T3Health(probe: Probe(endpoint: endpoint, latencyMs: 5, upstreamOk: true), sync: node == desk ? localSync : cloudSync, lost: false)
-        }
+        })
         store.automatic = false
         store.selection = "desk-thread"
         XCTAssertEqual(store.manualStandby?.host.id, cloud.host.id)
@@ -179,11 +179,11 @@ final class T3DomainTests: XCTestCase {
         let (other, otherSync) = try fixture(.local, .cloud, independent: true, id: "backup")
         let (cloud, cloudSync) = try fixture(.cloud, .local, independent: true)
         let endpoint = try T3MobileCore.Endpoint("peer.invalid")
-        let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, other, cloud] }, loadGrants: { [:] }) { node in
+        let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, other, cloud] }, loadGrants: { [:] }, measure: { node in
             let missing = await state.missing
             if node != other && missing == node.host.role { return T3Health(probe: nil, sync: nil, lost: true) }
             return T3Health(probe: Probe(endpoint: endpoint, latencyMs: 5, upstreamOk: true), sync: node == desk ? localSync : node == cloud ? cloudSync : otherSync, lost: false)
-        }
+        })
         @MainActor func round() async -> FleetNode? {
             for node in store.nodes { _ = await store.refresh(node, force: true) }
             return store.automaticTarget()
@@ -214,9 +214,9 @@ final class T3DomainTests: XCTestCase {
             let key = "t3.rnPreview." + Fingerprint.digest(Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
             defaults.set(Data(#"{"version":1,"hostId":"local","environmentId":"local","hostLabel":"Fixture","httpBaseUrl":"https://local.invalid/","wsUrl":"wss://local.invalid/ws","permissions":{"readOnly":false,"actions":true,"terminal":false}}"#.utf8), forKey: key)
             let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in throw MagpieBridgeError.unavailable })
-            let store = T3DomainStore(defaults: defaults, loadPairs: { [desk] }, loadGrants: { [:] }, bridgeCoordinator: coordinator) { _ in
+            let store = T3DomainStore(defaults: defaults, loadPairs: { [desk] }, loadGrants: { [:] }, bridgeCoordinator: coordinator, measure: { _ in
                 T3Health(probe: nil, sync: nil, lost: lost)
-            }
+            })
             XCTAssertNotNil(store.rnInitialProps)
             let observer = Task { await store.observeReactNative() }
             for _ in 0..<100 where store.problem == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -243,9 +243,9 @@ final class T3DomainTests: XCTestCase {
             let domain = "T3DomainTests." + UUID().uuidString
             let defaults = try XCTUnwrap(UserDefaults(suiteName: domain)); defer { defaults.removePersistentDomain(forName: domain) }
             let relay = Relay(valid ? "/env/continued" : "/foreign/continued")
-            let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, cloud] }, loadGrants: { [:] }, handoffTransport: { _, _ in relay }) { node in
+            let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, cloud] }, loadGrants: { [:] }, handoffTransport: { _, _ in relay }, measure: { node in
                 T3Health(probe: Probe(endpoint: endpoint, latencyMs: 5, upstreamOk: true), sync: node == desk ? localSync : cloudSync, lost: false)
-            }
+            })
             _ = await store.refresh(desk); store.selection = "original"
             await store.armCheckpoint()
             let switched = await store.activate(cloud, automatic: false)
@@ -262,9 +262,9 @@ final class T3DomainTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain)); defer { defaults.removePersistentDomain(forName: domain) }
         let (desk, _) = try fixture(.local, .cloud), (cloud, sync) = try fixture(.cloud, .local)
         let endpoint = try T3MobileCore.Endpoint("peer.invalid")
-        let store = T3DomainStore(defaults: defaults, loadPairs: { [desk] }, loadGrants: { [desk.host.id: cloud] }) { node in
+        let store = T3DomainStore(defaults: defaults, loadPairs: { [desk] }, loadGrants: { [desk.host.id: cloud] }, measure: { node in
             node.host.role == .local ? T3Health(probe: nil, sync: nil, lost: true) : T3Health(probe: Probe(endpoint: endpoint, latencyMs: 5, upstreamOk: true), sync: sync, lost: false)
-        }
+        })
         store.automatic = true
         let fleet = UnifiedFleetStore(defaults: defaults), adapter = T3FleetAdapter(store: store, automatic: true)
         fleet.replaceNodes(store.fleetNodes); await fleet.refresh(using: adapter)
