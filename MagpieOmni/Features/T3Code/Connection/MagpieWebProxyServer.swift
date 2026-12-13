@@ -2,6 +2,47 @@ import Foundation
 import Network
 import CryptoKit
 import Security
+import OSLog
+
+struct MagpieWebDiagnostic: Sendable, Equatable {
+  enum Route: String, Sendable, CaseIterable {
+    case bootstrap, index, immutableAsset, authSession, websocket, other
+    static func classify(_ target: String) -> Self {
+      guard target.hasPrefix("/"), !target.hasPrefix("//"),
+        let url = URLComponents(string: target), url.host == nil,
+        MagpieNativeSessionAdapter.canonicalPath(url.percentEncodedPath) else { return .other }
+      let path = url.percentEncodedPath
+      if path.hasPrefix("/__magpie_enter/") { return .bootstrap }
+      if MagpieWebAssetCache.immutablePath(path) { return .immutableAsset }
+      if path == "/api/auth/session" { return .authSession }
+      if path == "/ws" { return .websocket }
+      if MagpieWebProxyServer.isSPANavigation(path, method: "GET") { return .index }
+      return .other
+    }
+  }
+  enum Phase: String, Sendable, CaseIterable { case localResponse, localReject, upstream, upstreamFailure, cacheHit }
+  enum Source: String, Sendable, CaseIterable { case none, upstream, memory, disk }
+  let requestID: UUID
+  let generation: Int
+  let route: Route
+  let phase: Phase
+  let source: Source
+  private(set) var status: Int?
+  init(requestID: UUID, generation: Int, route: Route, phase: Phase, source: Source, status: Int?) {
+    self.requestID = requestID; self.generation = generation; self.route = route
+    self.phase = phase; self.source = source
+    self.status = status.flatMap { (100...599).contains($0) ? $0 : nil }
+  }
+  var summary: String {
+    "request=\(requestID.uuidString) generation=\(generation) route=\(route.rawValue) phase=\(phase.rawValue) source=\(source.rawValue) status=\(status.map(String.init) ?? "none")"
+  }
+  private static let enabled = ProcessInfo.processInfo.environment["MAGPIE_WEB_DIAGNOSTICS"] == "1"
+  private static let log = Logger(subsystem: "app.magpieomni.remote", category: "web-surface")
+  static func record(_ event: Self) {
+    guard enabled else { return }
+    log.debug("\(event.summary, privacy: .public)")
+  }
+}
 
 struct MagpieProxyHTTPResponse: Sendable {
   let status: Int
@@ -100,6 +141,7 @@ actor MagpieWebProxyServer {
   private let assetNamespace: String
   private let httpForward: HTTPForward
   private let socketForward: SocketForward
+  private let diagnostics: @Sendable (MagpieWebDiagnostic) -> Void
   private let makeListener: @Sendable (NWParameters) throws -> NWListener
   private var listener: NWListener?
   private var startup: Task<UInt16, Error>?
@@ -111,11 +153,12 @@ actor MagpieWebProxyServer {
   static let maximumPayload = 16 * 1024 * 1024
 
   init(environmentId: String, generation: Int, assetNamespace: String? = nil, assetCache: MagpieWebAssetCache = .shared,
+       diagnostics: @escaping @Sendable (MagpieWebDiagnostic) -> Void = { MagpieWebDiagnostic.record($0) },
        makeListener: @escaping @Sendable (NWParameters) throws -> NWListener = { try NWListener(using: $0) }, http: @escaping HTTPForward, socket: @escaping SocketForward) {
     self.environmentId = environmentId; self.generation = generation
     self.assetNamespace = assetNamespace ?? environmentId; self.assetCache = assetCache
     self.makeListener = makeListener
-    httpForward = http; socketForward = socket
+    httpForward = http; socketForward = socket; self.diagnostics = diagnostics
   }
   nonisolated func stop() {
     lifetime.stop()
@@ -342,15 +385,24 @@ actor MagpieWebProxyServer {
     return !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
   }
   nonisolated var cachedAssetBytes: Int { lifetime.cachedAssetBytes }
-  private func forwardHTTP(_ request: Request, spa: Bool) async throws -> MagpieProxyHTTPResponse {
+  private func diagnose(_ id: UUID, target: String, phase: MagpieWebDiagnostic.Phase, source: MagpieWebDiagnostic.Source = .none, status: Int? = nil) {
+    diagnostics(MagpieWebDiagnostic(requestID: id, generation: generation, route: .classify(target), phase: phase, source: source, status: status))
+  }
+  private func forwardHTTP(_ request: Request, spa: Bool, id: UUID) async throws -> MagpieProxyHTTPResponse {
     guard request.method == "GET", MagpieWebAssetCache.immutablePath(request.target), request.body.isEmpty,
       request.headers["range"] == nil, request.headers["authorization"] == nil,
       request.headers["proxy-authorization"] == nil else {
-      return try await httpForward(spa ? "/" : request.target, request.method, request.headers, request.body)
+      let response = try await httpForward(spa ? "/" : request.target, request.method, request.headers, request.body)
+      diagnose(id, target: request.target, phase: .upstream, source: .upstream, status: response.status)
+      return response
     }
-    if let cached = lifetime.asset(request.target) { return cached }
+    if let cached = lifetime.asset(request.target) {
+      diagnose(id, target: request.target, phase: .cacheHit, source: .memory, status: cached.status)
+      return cached
+    }
     if let cached = await assetCache.read(namespace: assetNamespace, path: request.target) {
       guard lifetime.isActive else { throw MagpieBridgeError.staleGeneration }
+      diagnose(id, target: request.target, phase: .cacheHit, source: .disk, status: cached.status)
       return cached
     }
     let forward = httpForward
@@ -359,6 +411,7 @@ actor MagpieWebProxyServer {
     }
     do {
       let response = try await pending.task.value
+      diagnose(id, target: request.target, phase: .upstream, source: .upstream, status: response.status)
       let cacheable = MagpieWebAssetCache.permits(response)
       lifetime.finishAsset(request.target, id: pending.id, response: cacheable ? response : nil)
       guard lifetime.isActive else { throw MagpieBridgeError.staleGeneration }
@@ -373,12 +426,16 @@ actor MagpieWebProxyServer {
   private func serve(_ connection: NWConnection, id: UUID) async {
     defer { lifetime.remove(id) }
     var buffered = Data()
+    var requestID = UUID(), target = ""
     do {
       while lifetime.isActive && !Task.isCancelled {
+        target = ""
         let (request, remainder) = try await Self.readRequest(connection, initial: buffered)
         buffered = remainder
+        requestID = UUID(); target = request.target
         let clientClose = request.headers["connection", default: ""].lowercased().split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "close" }
         if let local = try authorize(request) {
+          diagnose(requestID, target: target, phase: local.status >= 400 ? .localReject : .localResponse, status: local.status)
           let keepAlive = !clientClose && local.status < 400
           try await reply(local, request: request, keepAlive: keepAlive, to: connection)
           if keepAlive { continue }
@@ -386,10 +443,10 @@ actor MagpieWebProxyServer {
         }
         let path = request.target.components(separatedBy: "?")[0]
         if path == "/ws", request.headers["upgrade"]?.lowercased() == "websocket" {
-          try await relaySocket(request, initial: remainder, connection: connection, id: id); return
+          try await relaySocket(request, initial: remainder, connection: connection, id: id, requestID: requestID); return
         }
         let spa = Self.isSPANavigation(path, method: request.method)
-        var response = try await forwardHTTP(request, spa: spa)
+        var response = try await forwardHTTP(request, spa: spa, id: requestID)
         guard lifetime.isActive else { return }
         if spa, response.status == 200, response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value.lowercased().contains("text/html") == true {
           response = MagpieProxyHTTPResponse(status: 200, headers: response.headers, body: Self.stripLegacyShell(response.body))
@@ -399,6 +456,10 @@ actor MagpieWebProxyServer {
         if !keepAlive { return }
       }
     } catch {
+      let upstreamFailure = [MagpieBridgeError.transportFailed, .redirectRejected, .pinRejected].contains(error as? MagpieBridgeError ?? .invalidRequest)
+      if !target.isEmpty || (error as? MagpieBridgeError) != .transportFailed {
+        diagnose(requestID, target: target, phase: upstreamFailure ? .upstreamFailure : .localReject, status: upstreamFailure ? nil : 403)
+      }
       if lifetime.isActive {
         try? await Self.send(Self.responseBytes(Self.forbidden, method: "GET"), to: connection)
       }
@@ -410,7 +471,16 @@ actor MagpieWebProxyServer {
   static func responseBytes(_ response: MagpieProxyHTTPResponse, method: String, target: String = "/", keepAlive: Bool = false) -> Data {
     let hasBody = response.status != 204 && response.status != 304
     let reason = [200: "OK", 201: "Created", 204: "No Content", 206: "Partial Content", 302: "Found", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error"][response.status] ?? "Response"
-    let cacheControl = response.status == 200 && ["GET", "HEAD"].contains(method) && isStaticAsset(target) ? "private, max-age=3600, immutable" : "no-store"
+    let upstreamCacheControl = response.headers.first { $0.key.lowercased() == "cache-control" }?.value
+    let cacheControl: String
+    if response.status != 200 || !["GET", "HEAD"].contains(method) || !isStaticAsset(target) {
+      cacheControl = "no-store"
+    } else if let upstreamCacheControl,
+      upstreamCacheControl.lowercased().contains("no-store") || upstreamCacheControl.lowercased().contains("private") {
+      cacheControl = upstreamCacheControl.contains("\r") || upstreamCacheControl.contains("\n") ? "no-store" : upstreamCacheControl
+    } else {
+      cacheControl = "private, max-age=3600, immutable"
+    }
     let connection = keepAlive && response.status >= 200 && response.status < 400 ? "keep-alive" : "close"
     var head = "HTTP/1.1 \(response.status) \(reason)\r\nConnection: \(connection)\r\nCache-Control: \(cacheControl)\r\n"
     for (key, value) in response.headers where !["content-length", "connection", "transfer-encoding", "cache-control", "keep-alive"].contains(key.lowercased()) {
@@ -480,7 +550,7 @@ actor MagpieWebProxyServer {
       opcode = nil; bytes = Data(); return result
     }
   }
-  private func relaySocket(_ request: Request, initial: Data, connection: NWConnection, id: UUID) async throws {
+  private func relaySocket(_ request: Request, initial: Data, connection: NWConnection, id: UUID, requestID: UUID) async throws {
     guard request.method == "GET", request.headers["connection", default: ""].lowercased().split(separator: ",").contains(where: { $0.trimmingCharacters(in: .whitespaces) == "upgrade" }),
       request.headers["sec-websocket-version"] == "13", let key = request.headers["sec-websocket-key"],
       let url = URLComponents(string: request.target),
@@ -488,6 +558,7 @@ actor MagpieWebProxyServer {
     let accept = try Self.acceptKey(key)
     let protocols = request.headers["sec-websocket-protocol", default: ""].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
     let socket = try await socketForward(protocols, request.target)
+    diagnose(requestID, target: request.target, phase: .upstream, source: .upstream, status: 101)
     guard lifetime.add(socket.task, id: id) else { return }
     var header = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n"
     if let selected = socket.negotiatedProtocol {

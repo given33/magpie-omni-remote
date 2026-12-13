@@ -342,13 +342,13 @@ actor MagpieNativeSessionAdapter {
     }
     guard !path.hasPrefix("/mobile/"), !path.hasPrefix("/api/auth/websocket-ticket") else { throw MagpieBridgeError.permissionDenied }
     let safe = headers.filter { Self.allowedHeaders.contains($0.key.lowercased()) }
-    let publicAsset = method == "GET" && MagpieWebAssetCache.immutablePath(target)
-    let request = try makeRequest(url: url, method: method, headers: safe, body: body.isEmpty ? nil : body,
-                                  authenticated: !publicAsset)
+    let cacheCandidate = method == "GET" && MagpieWebAssetCache.immutablePath(target)
+    // The paired host authenticates static assets too; cache eligibility never grants anonymous access.
+    let request = try makeRequest(url: url, method: method, headers: safe, body: body.isEmpty ? nil : body)
     let result = try await data(request, id: "web-" + UUID().uuidString, generation: handle.generation)
     // URLSession transparently decodes compression. Never forward its old byte length/encoding,
     // upstream cookies, authority or authentication response headers to the loopback origin.
-    let allowed = Set(["content-type", "content-range", "accept-ranges", "content-disposition", "content-security-policy", "x-content-type-options", "x-frame-options", "referrer-policy"])
+    let allowed = Set(["content-type", "content-range", "accept-ranges", "content-disposition", "content-security-policy", "x-content-type-options", "x-frame-options", "referrer-policy", "cache-control"])
     var responseHeaders: [String: String] = [:]
     for (key, value) in result.1.allHeaderFields {
       guard let key = key as? String, let value = value as? String, allowed.contains(key.lowercased()) || (method == "HEAD" && key.lowercased() == "content-length") else { continue }
@@ -360,7 +360,7 @@ actor MagpieNativeSessionAdapter {
     }
     let upstream = MagpieProxyHTTPResponse(status: result.1.statusCode, headers: upstreamHeaders, body: result.0)
     return MagpieProxyHTTPResponse(status: result.1.statusCode, headers: responseHeaders, body: result.0,
-                                  cacheAllowed: publicAsset && MagpieWebAssetCache.permits(upstream))
+                                  cacheAllowed: cacheCandidate && MagpieWebAssetCache.permits(upstream))
   }
   private func openWebSocket(protocols: [String], target: String, handle: MagpieWebSurfaceRequest) async throws -> MagpieProxySocket {
     let current = try ensure(handle.hostId, handle.generation)

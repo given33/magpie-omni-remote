@@ -33,6 +33,12 @@ private final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
     client?.urlProtocol(self, didLoad: Data(value.utf8)); client?.urlProtocolDidFinishLoading(self)
   }
 }
+private final class RNBridgeDiagnostics: @unchecked Sendable {
+  private let lock = NSLock()
+  private var events: [MagpieWebDiagnostic] = []
+  func append(_ event: MagpieWebDiagnostic) { lock.withLock { events.append(event) } }
+  var snapshot: [MagpieWebDiagnostic] { lock.withLock { events } }
+}
 private final class RNBridgeHandshakeBarrier: @unchecked Sendable {
   private let lock = NSLock()
   private var requests: [RNBridgeURLProtocol] = []
@@ -880,6 +886,157 @@ extension T3RNBridgeTests {
     do { _ = try await proxy.authorize(request); XCTFail("stopped generation accepted") } catch {}
     do { _ = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 3); XCTFail("stopped generation restarted") } catch {}
   }
+  func testWebSurfaceHashedAssetsAuthenticateThroughEntryCookieAcrossBasePrefixes() async throws {
+    for prefix in ["", "/t3-local"] {
+      let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+      let assets = ["/assets/r109-" + suffix + ".js", "/assets/r109-" + suffix + ".css"]
+      let upstream = expectation(description: "authenticated index and uncached hashed assets")
+      upstream.expectedFulfillmentCount = 5
+      let network = adapter { request in
+        let url = request.request.url!
+        let path = URLComponents(url: url, resolvingAgainstBaseURL: false)!.percentEncodedPath
+        let local = String(path.dropFirst(prefix.count))
+        if local == "/" || assets.contains(local) {
+          upstream.fulfill()
+          XCTAssertEqual(url.scheme, "https")
+          XCTAssertEqual(url.host, "host.invalid")
+          XCTAssertEqual(path, prefix + local)
+          XCTAssertNil(request.request.value(forHTTPHeaderField: "Cookie"))
+          // Model the plugin's device gate before looking up any static resource.
+          guard request.request.value(forHTTPHeaderField: "Authorization") == "Bearer " + String(repeating: "s", count: 43) else {
+            request.reply("unauthorized", status: 401)
+            return
+          }
+          let type = local == "/" ? "text/html" : local.hasSuffix(".js") ? "application/javascript" : "text/css"
+          request.replyBytes(Data((local == "/" ? "<html>fixture</html>" : "fixture-asset").utf8),
+            headers: ["content-type": type, "cache-control": local.hasSuffix(".css") ? "private, max-age=3600" : "no-store"])
+        } else { Self.bootstrap(request) }
+      }
+      let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid" + prefix, environmentId: "env")
+      let surface = try await network.prepareWebSurface(.init(hostId: "host", generation: state.generation, routePath: "/env/thread"))
+      XCTAssertFalse(surface.url.contains(node().token))
+      let entry = try XCTUnwrap(URL(string: surface.url))
+      let config = URLSessionConfiguration.ephemeral
+      config.httpCookieStorage = nil; config.httpShouldSetCookies = false; config.urlCache = nil
+      let client = URLSession(configuration: config, delegate: MagpieLoopbackNoRedirect(), delegateQueue: nil)
+      defer { client.invalidateAndCancel() }
+      let (_, entryResponse) = try await client.data(from: entry)
+      let entered = try XCTUnwrap(entryResponse as? HTTPURLResponse)
+      XCTAssertEqual(entered.statusCode, 302)
+      let cookie = String(try XCTUnwrap(entered.value(forHTTPHeaderField: "Set-Cookie")).split(separator: ";")[0])
+      let origin = "http://127.0.0.1:\(entry.port!)"
+      let (_, deniedResponse) = try await client.data(from: URL(string: origin + assets[0])!)
+      XCTAssertEqual((deniedResponse as? HTTPURLResponse)?.statusCode, 403)
+      for path in ["/env/thread"] + assets + assets {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: origin + path)))
+        request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        let (bytes, response) = try await client.data(for: request)
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 200, "authenticated hash asset must pass the upstream device gate")
+        XCTAssertNil(http.value(forHTTPHeaderField: "Set-Cookie"))
+        XCTAssertNil(http.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(http.value(forHTTPHeaderField: "WWW-Authenticate"))
+        XCTAssertEqual(http.value(forHTTPHeaderField: "Cache-Control"), path.hasSuffix(".css") ? "private, max-age=3600" : "no-store")
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(node().token))
+        XCTAssertEqual(String(decoding: bytes, as: UTF8.self), path.hasPrefix("/assets/") ? "fixture-asset" : "<html>fixture</html>")
+      }
+      await fulfillment(of: [upstream], timeout: 3)
+      // Neither upstream no-store nor private responses may enter the native LRU.
+      await network.deactivate()
+      do {
+        _ = try await client.data(from: URL(string: origin + assets[0])!)
+        XCTFail("revoked hash asset listener stayed open")
+      } catch {}
+    }
+  }
+  func testWebSurfaceHashedAssetFailuresStayDeniedAndUncached() async throws {
+    let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    let denied = "/assets/denied-" + suffix + ".js", redirect = "/assets/redirect-" + suffix + ".css"
+    let upstream = expectation(description: "each denial reaches the authenticated fixed upstream")
+    upstream.expectedFulfillmentCount = 4
+    let network = adapter { request in
+      let url = request.request.url!
+      if url.path == denied || url.path == redirect {
+        XCTAssertEqual(url.host, "host.invalid")
+        XCTAssertEqual(request.request.value(forHTTPHeaderField: "Authorization"), "Bearer " + String(repeating: "s", count: 43))
+        upstream.fulfill()
+        if url.path == denied { request.reply("unauthorized", status: 401) }
+        else {
+          let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": "https://other.invalid/assets/redirect.js"])!
+          request.client?.urlProtocol(request, didReceive: response, cacheStoragePolicy: .notAllowed)
+          request.client?.urlProtocolDidFinishLoading(request)
+        }
+      } else { Self.bootstrap(request) }
+    }
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env")
+    let surface = try await network.prepareWebSurface(.init(hostId: "host", generation: state.generation, routePath: "/env/thread"))
+    let entry = URL(string: surface.url)!
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil; config.httpShouldSetCookies = false; config.urlCache = nil
+    let client = URLSession(configuration: config, delegate: MagpieLoopbackNoRedirect(), delegateQueue: nil)
+    defer { client.invalidateAndCancel() }
+    let (_, entryResponse) = try await client.data(from: entry)
+    let cookie = String(try XCTUnwrap((entryResponse as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie")).split(separator: ";")[0])
+    for path in [denied, redirect, denied, redirect] {
+      var request = URLRequest(url: URL(string: "http://127.0.0.1:\(entry.port!)" + path)!)
+      request.setValue(cookie, forHTTPHeaderField: "Cookie")
+      let (bytes, response) = try await client.data(for: request)
+      let http = try XCTUnwrap(response as? HTTPURLResponse)
+      XCTAssertEqual(http.statusCode, path == denied ? 401 : 403)
+      XCTAssertEqual(http.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+      XCTAssertNil(http.value(forHTTPHeaderField: "Location"))
+      XCTAssertNil(http.value(forHTTPHeaderField: "Authorization"))
+      XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(node().token))
+    }
+    await fulfillment(of: [upstream], timeout: 3)
+    await network.deactivate()
+  }
+  func testWebSurfaceCacheRestrictionsAndSensitiveResponsesStayUncacheable() {
+    for control in ["no-store", "private, max-age=3600"] {
+      let response = MagpieProxyHTTPResponse(status: 200, headers: ["content-type": "application/javascript", "cache-control": control], body: Data("fixture".utf8))
+      XCTAssertFalse(MagpieWebAssetCache.permits(response))
+      let wire = String(decoding: MagpieWebProxyServer.responseBytes(response, method: "GET", target: "/assets/app-Abcd1234.js"), as: UTF8.self)
+      XCTAssertTrue(wire.contains("Cache-Control: " + control + "\r\n"))
+    }
+    for target in ["/", "/api/auth/session", "/api/projects"] {
+      let response = MagpieProxyHTTPResponse(status: 200, headers: ["cache-control": "private, max-age=3600"], body: Data("fixture".utf8))
+      let wire = String(decoding: MagpieWebProxyServer.responseBytes(response, method: "GET", target: target), as: UTF8.self)
+      XCTAssertTrue(wire.contains("Cache-Control: no-store\r\n"))
+    }
+    for headers in [
+      ["content-type": "text/html"], ["content-type": "application/json"],
+      ["content-type": "application/javascript", "set-cookie": "test-cookie-placeholder"],
+      ["content-type": "text/css", "vary": "Authorization"],
+      ["content-type": "text/css", "vary": "Cookie"],
+      ["content-type": "text/css", "authorization": "test-header-placeholder"]
+    ] {
+      XCTAssertFalse(MagpieWebAssetCache.permits(.init(status: 200, headers: headers, body: Data("fixture".utf8))))
+    }
+  }
+  func testWebDiagnosticFieldsCannotExposeRoutesOrArbitraryStrings() {
+    let samples: [(String, MagpieWebDiagnostic.Route)] = [
+      ("/__magpie_enter/sensitive?to=/private/thread", .bootstrap),
+      ("/private/thread?token=test-redaction-placeholder", .index),
+      ("/assets/sensitive-Abcd1234.js?token=test-redaction-placeholder", .immutableAsset),
+      ("/api/auth/session?cookie=test-redaction-placeholder", .authSession),
+      ("/ws?ticket=test-redaction-placeholder", .websocket),
+      ("https://private.invalid/assets/sensitive-Abcd1234.js", .other),
+      ("/assets/%2e%2e/private", .other), ("/api/private", .other)
+    ]
+    for (target, expected) in samples {
+      let route = MagpieWebDiagnostic.Route.classify(target)
+      XCTAssertEqual(route, expected)
+      let event = MagpieWebDiagnostic(requestID: UUID(), generation: 7, route: route, phase: .upstream, source: .upstream, status: 401)
+      XCTAssertTrue(event.summary.contains("status=401"))
+      XCTAssertFalse(event.summary.contains(target))
+      for secret in ["sensitive", "test-redaction-placeholder", "private", "token", "cookie", "ticket", "https:", "/"] {
+        XCTAssertFalse(event.summary.contains(secret))
+      }
+    }
+    let invalid = MagpieWebDiagnostic(requestID: UUID(), generation: 7, route: .other, phase: .localReject, source: .none, status: -1000)
+    XCTAssertNil(invalid.status)
+    XCTAssertTrue(invalid.summary.hasSuffix("status=none"))
+  }
   func testWebSurfacePinnedHTTPPreservesBodiesStripsShellAndNeverExportsCredentials() async throws {
     let upstream = expectation(description: "SPA root, asset and API forwarded")
     upstream.expectedFulfillmentCount = 3
@@ -1040,6 +1197,45 @@ extension T3RNBridgeTests {
   }
   private func proxyRequest(_ target: String, port: UInt16, cookie: String, close: Bool = false) -> String {
     "GET \(target) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nCookie: \(cookie)\r\n" + (close ? "Connection: close\r\n" : "") + "\r\n"
+  }
+  func testWebDiagnosticsDistinguishLocalDenialUpstream401AndCacheSources() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let events = RNBridgeDiagnostics(), namespace = UUID().uuidString
+    let asset = "/assets/probe-Abcd1234.js"
+    for _ in 0..<2 {
+      let proxy = MagpieWebProxyServer(environmentId: "env", generation: 7, assetNamespace: namespace,
+        assetCache: MagpieWebAssetCache(directory: directory), diagnostics: { events.append($0) },
+        http: { target, _, _, _ in
+          .init(status: target == "/api/auth/session" ? 401 : 200,
+                headers: ["content-type": "application/javascript"], body: Data("fixture".utf8))
+        }, socket: { _, _ in throw MagpieBridgeError.permissionDenied })
+      let entry = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 7)
+      let client = MagpieLoopbackHTTPClient(port: UInt16(entry.port!))
+      let parts = URLComponents(url: entry, resolvingAgainstBaseURL: false)!
+      try await client.send(proxyRequest(parts.percentEncodedPath + "?" + parts.percentEncodedQuery!, port: UInt16(entry.port!), cookie: ""))
+      let entered = try await client.response()
+      let cookieLine = try XCTUnwrap(entered.head.components(separatedBy: "\r\n").first { $0.hasPrefix("Set-Cookie:") })
+      let cookie = cookieLine.dropFirst("Set-Cookie: ".count).split(separator: ";")[0]
+      for target in [asset, asset, "/api/auth/session"] {
+        try await client.send(proxyRequest(target, port: UInt16(entry.port!), cookie: String(cookie)))
+        _ = try await client.response()
+      }
+      await client.close()
+      let denied = MagpieLoopbackHTTPClient(port: UInt16(entry.port!))
+      try await denied.send(proxyRequest(asset, port: UInt16(entry.port!), cookie: "invalid"))
+      _ = try await denied.response()
+      await denied.close(); proxy.stop()
+    }
+    let captured = events.snapshot
+    XCTAssertEqual(captured.filter { $0.phase == .localResponse && $0.route == .bootstrap && $0.status == 302 }.count, 2)
+    XCTAssertEqual(captured.filter { $0.phase == .localReject && $0.status == 403 }.count, 2)
+    XCTAssertEqual(captured.filter { $0.phase == .upstream && $0.route == .authSession && $0.status == 401 }.count, 2)
+    XCTAssertEqual(captured.filter { $0.phase == .upstream && $0.route == .immutableAsset && $0.status == 200 }.count, 1)
+    XCTAssertEqual(captured.filter { $0.phase == .cacheHit && $0.source == .memory }.count, 1)
+    XCTAssertEqual(captured.filter { $0.phase == .cacheHit && $0.source == .disk }.count, 2)
+    XCTAssertEqual(Set(captured.map(\.requestID)).count, captured.count)
+    XCTAssertTrue(captured.allSatisfy { $0.generation == 7 })
   }
   func testProxyRebuildsCancelledReadyListenerAndCoalescesConcurrentPreparation() async throws {
     let listeners = MagpieTestListeners()
