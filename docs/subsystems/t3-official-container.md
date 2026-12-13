@@ -2,6 +2,14 @@
 
 The sessions tab mounts the official `T3Sessions` React Native application inside the existing SwiftUI navigation hierarchy. The former external browser and cookie-session container have been removed. Magpie/DSH/Loop presentation, native four-tab defaults, five-slot configuration, SwiftData connections, Keychain pairing, TaskIsland and native RPC/failover/handoff remain separate responsibilities.
 
+## Environment and host selection
+
+The official mobile registry manages additional directly paired HTTPS/WSS environments in its own secure storage. Only the active native host uses the pinned Magpie bridge. Selecting a direct environment does not change native pairing, bridge permissions or the eleven initial properties.
+
+On cold launch, a previously authenticated, pin-scoped read-only preview may remain visible after confirmed network loss. When the initial bridge snapshot is empty, the preview can mount a direct-only registry without a native registration, native requests, dictation or route callbacks. Revocation removes the preview. Recovery requires fresh native verification and a new generation.
+
+Fleet, Settings and the connection screen can select an independently paired T3 host. Activation rechecks the pinned endpoint and opens the destination's own workspace. A reciprocal relay with a matching checkpoint takes precedence. Once handoff starts, a validated receipt is required. A family grant alone never authorizes an independent switch. With automatic switching enabled, two distinct confirmed losses permit an online standby, preferring a ready relay, then the last manually selected cloud and other clouds. The 30-second cooldown applies after a switch. Revocation and uncertain probes do not count as loss.
+
 ## Integration status for R99
 
 Live provider registration now uses the Podfile-generated `MagpieAutolinkedModulesProvider` and the host's `ExpoModulesProvider` subclass. `OmniShell` observes the React Native store, and Settings reads its permission and first-paint state. The lifecycle below describes the integrated contract. Windows repository gates do not prove CocoaPods generation, Xcode compilation or runtime module registration; those still require the pinned Apple-host workflow and device verification.

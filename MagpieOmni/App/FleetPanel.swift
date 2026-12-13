@@ -45,7 +45,7 @@ struct FleetPanel: View {
                 }
                 if domain == .t3code {
                     Section(String(localized: "T3 Code 接力")) {
-                        Toggle(String(localized: "断线后自动接力"), isOn: Binding(get: { t3.automatic }, set: { t3.automatic = $0 }))
+                        Toggle(String(localized: "断线后自动切换"), isOn: Binding(get: { t3.automatic }, set: { t3.automatic = $0 }))
                         Button(String(localized: "配对 T3 Code 宿主")) { pendingPairing = true; dismiss() }
                         if let problem = t3.problem { Text(problem).foregroundStyle(MagpieTheme.amber) }
                     }

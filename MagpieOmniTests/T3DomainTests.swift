@@ -128,18 +128,138 @@ final class T3DomainTests: XCTestCase {
         XCTAssertFalse(round(true, 1)); XCTAssertFalse(round(false, 2)); XCTAssertFalse(round(true, 3)); XCTAssertTrue(round(true, 4))
         policy.switched(at: 4); XCTAssertFalse(round(true, 5)); XCTAssertFalse(round(true, 6)); XCTAssertTrue(round(true, 34))
     }
+    private func fixture(_ role: HostRole, _ peer: HostRole, independent: Bool = false, id: String? = nil) throws -> (PairedHost, SyncResponse) {
+        let pin = Fingerprint.encode(Data(repeating: 9, count: 32)), token = String(repeating: "x", count: 43)
+        let host: T3Value = ["id": .string(id ?? role.rawValue), "role": .string(role.rawValue), "name": .string(role.rawValue)]
+        if independent {
+            let sync: T3Value = ["host": host, "actions": .bool(true), "terminal": .bool(false), "ok": .bool(true), "upstreamOk": .bool(true), "environmentId": .string(id ?? role.rawValue), "serverTimeMs": .integer(0)]
+            let node = PairedHost(host: try host.decode(HostIdentity.self), hosts: [role.rawValue + ".invalid"], fingerprint: pin, deviceId: UUID().uuidString, token: UUID().uuidString, family: nil)
+            return (node, try sync.decode(SyncResponse.self))
+        }
+        let route: T3Value = ["familyId": "family", "role": .string(role.rawValue), "peer": ["id": .string(peer.rawValue), "role": .string(peer.rawValue), "name": "Peer", "displayName": "Peer", "hosts": ["peer.invalid"], "fingerprint": .string(pin)]]
+        let relay: T3Value = ["enabled": .bool(true), "role": .string(role.rawValue), "peerRole": .string(peer.rawValue), "leaseState": "idle", "syncedWorkspaces": [], "conflicts": .integer(0)]
+        let sync: T3Value = ["host": host, "family": route, "actions": .bool(true), "terminal": .bool(false), "ok": .bool(true), "upstreamOk": .bool(true), "environmentId": "env", "serverTimeMs": .integer(0), "relay": relay]
+        let node = PairedHost(host: try host.decode(HostIdentity.self), hosts: ["peer.invalid"], fingerprint: pin, deviceId: "device", token: token, family: try route.decode(FamilyRoute.self))
+        return (node, try sync.decode(SyncResponse.self))
+    }
+
+    @MainActor func testIndependentManualSwitchOpensEachHostsOwnWorkspace() async throws {
+        let domain = "T3DomainTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain)); defer { defaults.removePersistentDomain(forName: domain) }
+        let (desk, localSync) = try fixture(.local, .cloud, independent: true)
+        let (cloud, cloudSync) = try fixture(.cloud, .local, independent: true)
+        let endpoint = try T3MobileCore.Endpoint("peer.invalid")
+        let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, cloud] }, loadGrants: { [:] }) { node in
+            T3Health(probe: Probe(endpoint: endpoint, latencyMs: 5, upstreamOk: true), sync: node == desk ? localSync : cloudSync, lost: false)
+        }
+        store.automatic = false
+        store.selection = "desk-thread"
+        XCTAssertEqual(store.manualStandby?.host.id, cloud.host.id)
+        let fleet = UnifiedFleetStore(defaults: defaults), adapter = T3FleetAdapter(store: store)
+        fleet.replaceNodes(store.fleetNodes)
+        let cloudNode = try XCTUnwrap(store.fleetNodes.first { $0.role == .cloud })
+        await fleet.select(cloudNode, using: adapter)
+        XCTAssertEqual(store.activeHostID, cloud.host.id); XCTAssertEqual(store.anchorID, cloud.host.id)
+        XCTAssertNil(store.selection)
+        store.selection = "cloud-thread"
+        let report = await fleet.switchAll(to: .desktop, adapters: [adapter])
+        XCTAssertEqual(report.results[.t3code], .switched)
+        XCTAssertEqual(store.activeHostID, desk.host.id); XCTAssertNil(store.selection)
+        XCTAssertEqual(defaults.string(forKey: "t3.selected"), desk.host.id)
+    }
+
+    @MainActor func testIndependentCloudRequiresDistinctLossRoundsAndHonorsCooldown() async throws {
+        actor ProbeState {
+            var missing: HostRole? = .local
+            func offline(_ role: HostRole?) { missing = role }
+        }
+        let state = ProbeState(), domain = "T3DomainTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain)); defer { defaults.removePersistentDomain(forName: domain) }
+        let (desk, localSync) = try fixture(.local, .cloud, independent: true)
+        let (other, otherSync) = try fixture(.local, .cloud, independent: true, id: "backup")
+        let (cloud, cloudSync) = try fixture(.cloud, .local, independent: true)
+        let endpoint = try T3MobileCore.Endpoint("peer.invalid")
+        let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, other, cloud] }, loadGrants: { [:] }) { node in
+            let missing = await state.missing
+            if node != other && missing == node.host.role { return T3Health(probe: nil, sync: nil, lost: true) }
+            return T3Health(probe: Probe(endpoint: endpoint, latencyMs: 5, upstreamOk: true), sync: node == desk ? localSync : node == cloud ? cloudSync : otherSync, lost: false)
+        }
+        @MainActor func round() async -> FleetNode? {
+            for node in store.nodes { _ = await store.refresh(node, force: true) }
+            return store.automaticTarget()
+        }
+        store.selection = "local-thread"
+        store.automatic = false
+        let disabled = await round(); XCTAssertNil(disabled)
+        store.automatic = true
+        let first = await round(); XCTAssertNil(first); XCTAssertNil(store.automaticTarget())
+        await state.offline(nil)
+        let recovered = await round(); XCTAssertNil(recovered)
+        await state.offline(.local)
+        let once = await round(); XCTAssertNil(once)
+        let twice = await round(); XCTAssertEqual(twice?.id, T3DomainStore.fleetID(cloud.host.id))
+        let activated = await store.activate(cloud, automatic: true)
+        XCTAssertTrue(activated); XCTAssertEqual(store.activeHostID, cloud.host.id); XCTAssertNil(store.selection)
+        await state.offline(.cloud)
+        let next = await round(), repeatLoss = await round()
+        XCTAssertNil(next); XCTAssertNil(repeatLoss); XCTAssertEqual(store.activeHostID, cloud.host.id)
+    }
+
+    @MainActor func testColdPreviewSurvivesOnlyConfirmedLossWithoutNativeAuthority() async throws {
+        let (desk, _) = try fixture(.local, .cloud, independent: true)
+        for lost in [false, true] {
+            let domain = "T3DomainTests." + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: domain)); defer { defaults.removePersistentDomain(forName: domain) }
+            let identity = desk.host.id + "|" + desk.fingerprint + "|" + desk.deviceId
+            let key = "t3.rnPreview." + Fingerprint.digest(Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+            defaults.set(Data(#"{"version":1,"hostId":"local","environmentId":"local","hostLabel":"Fixture","httpBaseUrl":"https://local.invalid/","wsUrl":"wss://local.invalid/ws","permissions":{"readOnly":false,"actions":true,"terminal":false}}"#.utf8), forKey: key)
+            let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in throw MagpieBridgeError.unavailable })
+            let store = T3DomainStore(defaults: defaults, loadPairs: { [desk] }, loadGrants: { [:] }, bridgeCoordinator: coordinator) { _ in
+                T3Health(probe: nil, sync: nil, lost: lost)
+            }
+            XCTAssertNotNil(store.rnInitialProps)
+            let observer = Task { await store.observeReactNative() }
+            for _ in 0..<100 where store.problem == nil { try await Task.sleep(for: .milliseconds(10)) }
+            observer.cancel(); await observer.value
+            XCTAssertNotNil(store.problem); XCTAssertFalse(store.ready); XCTAssertNil(coordinator.getHostState())
+            XCTAssertEqual(store.directOnly, lost); XCTAssertEqual(store.rnInitialProps != nil, lost)
+            if lost { XCTAssertEqual(store.rnInitialProps?.permissions, .init(readOnly: true, actions: false, terminal: false)) }
+        }
+    }
+
+    @MainActor func testRelayUsesMatchingCheckpointAndNeverFallsBackAfterInvalidClaim() async throws {
+        actor Relay: T3HandoffTransport {
+            var calls: [String] = []
+            let path: String
+            init(_ path: String) { self.path = path }
+            func checkpoint(_ node: PairedHost, _ value: HandoffRequest) async throws { calls.append(value.handoffId) }
+            func handoff(_ node: PairedHost, _ value: HandoffRequest) async throws -> String { calls.append(value.handoffId); return path }
+            func claimedRoute(_ node: PairedHost, _ value: HandoffRequest) async throws -> String { calls.append(value.handoffId); return path }
+            nonisolated func close() {}
+        }
+        let (desk, localSync) = try fixture(.local, .cloud), (cloud, cloudSync) = try fixture(.cloud, .local)
+        let endpoint = try T3MobileCore.Endpoint("peer.invalid")
+        for valid in [false, true] {
+            let domain = "T3DomainTests." + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: domain)); defer { defaults.removePersistentDomain(forName: domain) }
+            let relay = Relay(valid ? "/env/continued" : "/foreign/continued")
+            let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, cloud] }, loadGrants: { [:] }, handoffTransport: { _, _ in relay }) { node in
+                T3Health(probe: Probe(endpoint: endpoint, latencyMs: 5, upstreamOk: true), sync: node == desk ? localSync : cloudSync, lost: false)
+            }
+            _ = await store.refresh(desk); store.selection = "original"
+            await store.armCheckpoint()
+            let switched = await store.activate(cloud, automatic: false)
+            let calls = await relay.calls
+            XCTAssertEqual(calls.count, 3); XCTAssertEqual(Set(calls).count, 1)
+            XCTAssertEqual(switched, valid); XCTAssertEqual(store.anchorID, desk.host.id)
+            XCTAssertEqual(store.activeHostID, valid ? cloud.host.id : desk.host.id)
+            XCTAssertEqual(store.selection, valid ? "continued" : "original")
+        }
+    }
+
     @MainActor func testUnifiedFleetOnlyFollowsVerifiedReadyPeerAfterTwoRounds() async throws {
         let domain = "T3DomainTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain)); defer { defaults.removePersistentDomain(forName: domain) }
-        let pin = Fingerprint.encode(Data(repeating: 9, count: 32)), token = String(repeating: "x", count: 43)
-        func fixture(_ role: HostRole, _ peer: HostRole) throws -> (PairedHost, SyncResponse) {
-            let host: T3Value = ["id": .string(role.rawValue), "role": .string(role.rawValue), "name": .string(role.rawValue)]
-            let route: T3Value = ["familyId": "family", "role": .string(role.rawValue), "peer": ["id": .string(peer.rawValue), "role": .string(peer.rawValue), "name": "Peer", "displayName": "Peer", "hosts": ["peer.invalid"], "fingerprint": .string(pin)]]
-            let relay: T3Value = ["enabled": .bool(true), "role": .string(role.rawValue), "peerRole": .string(peer.rawValue), "leaseState": "idle", "syncedWorkspaces": [], "conflicts": .integer(0)]
-            let sync: T3Value = ["host": host, "family": route, "actions": .bool(true), "terminal": .bool(false), "ok": .bool(true), "upstreamOk": .bool(true), "environmentId": "env", "serverTimeMs": .integer(0), "relay": relay]
-            let node = PairedHost(host: try host.decode(HostIdentity.self), hosts: ["peer.invalid"], fingerprint: pin, deviceId: "device", token: token, family: try route.decode(FamilyRoute.self))
-            return (node, try sync.decode(SyncResponse.self))
-        }
         let (desk, _) = try fixture(.local, .cloud), (cloud, sync) = try fixture(.cloud, .local)
         let endpoint = try T3MobileCore.Endpoint("peer.invalid")
         let store = T3DomainStore(defaults: defaults, loadPairs: { [desk] }, loadGrants: { [desk.host.id: cloud] }) { node in

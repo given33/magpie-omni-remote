@@ -8,7 +8,9 @@ struct T3HandoffSheet: View {
     var body: some View {
         @Bindable var store = store
         NavigationStack { List {
-            Toggle("断线后自动接力", isOn: $store.automatic)
+            Toggle("断线后自动切换", isOn: $store.automatic)
+            Text("支持接力时继续当前会话，否则打开目标节点自己的工作区。")
+                .font(.footnote).foregroundStyle(.secondary)
             ForEach(store.nodes, id: \.host.id) { node in
                 let h = store.health[node.host.id]
                 VStack(alignment: .leading, spacing: 8) {
@@ -21,9 +23,9 @@ struct T3HandoffSheet: View {
                     }
                     if node.host.id == store.activeHostID { Label("当前节点", systemImage: "checkmark").font(.footnote).foregroundStyle(MagpieTheme.green) }
                     else if let target = fleet.nodes.first(where: { $0.service == .t3code && $0.id == T3DomainStore.fleetID(node.host.id) }) {
-                        Button("切换并接力") { Task { await fleet.select(target, using: T3FleetAdapter(store: store)); if store.activeHostID == node.host.id { dismiss() } } }
+                        Button("切换到 \(node.host.name)") { Task { await fleet.select(target, using: T3FleetAdapter(store: store)); if store.activeHostID == node.host.id { dismiss() } } }
                             .buttonStyle(MagpiePressableStyle())
-                            .disabled(h?.probe?.upstreamOk != true || store.switching)
+                            .disabled(store.switching)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -34,7 +36,7 @@ struct T3HandoffSheet: View {
                 Label(e, systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(MagpieTheme.red)
             }
-        }.scrollContentBackground(.hidden).magpiePageBackground().navigationTitle("Family 接力")
+        }.scrollContentBackground(.hidden).magpiePageBackground().navigationTitle("T3 节点与接力")
         .toolbar { Button("关闭") { dismiss() } } }
     }
 }

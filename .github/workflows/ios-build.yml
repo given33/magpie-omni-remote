@@ -163,6 +163,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Optional IPA readiness notification
+        continue-on-error: true
         env:
           OMNI_BARK_URL: ${{ secrets.BARK_BASE_URL }}
           OMNI_BARK_KEY: ${{ secrets.BARK_DEVICE_KEY }}

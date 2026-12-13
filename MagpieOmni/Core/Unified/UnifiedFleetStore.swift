@@ -95,6 +95,7 @@ extension T3FleetAdapter: FleetSwitchAdapter {
         guard let host = store.nodes.first(where: { T3DomainStore.fleetID($0.host.id) == node.id }),
               let sync = store.health[host.host.id]?.sync else { return result }
         let degraded = ProbeResult(health: .degraded, latencyMs: result.latencyMs)
+        if store.pairs.contains(host), sync.upstreamOk { return result }
         guard sync.upstreamOk, (sync.relay?.conflicts ?? 0) == 0,
               sync.relay?.leaseState != "fenced" else { return degraded }
         if let source = store.active, source.host.id != host.host.id {
@@ -175,11 +176,14 @@ final class UnifiedFleetStore {
         let inventory = nodes.filter { $0.service == adapter.domain }
         let source = inventory.first { $0.id == id }
         guard id == nil || source != nil else { return .failed("当前节点已变更") }
-        let candidates = inventory.filter { node in
+        var candidates = inventory.filter { node in
             guard node.role == role else { return false }
             guard let source else { return true }
             if source.role == role { return node.id == source.id }
             return source.familyID != nil && source.familyID == node.familyID
+        }
+        if candidates.isEmpty, adapter.domain == .t3code, source?.role != role {
+            candidates = inventory.filter { $0.role == role }
         }
         guard candidates.count == 1, let target = candidates.first else {
             return .failed(candidates.isEmpty ? "没有匹配的目标节点" : "多个候选，请按域选择")

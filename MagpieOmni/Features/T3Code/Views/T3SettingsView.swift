@@ -31,7 +31,7 @@ struct T3SettingsView: View {
                         .foregroundStyle(probeOK == true ? MagpieTheme.green : MagpieTheme.red)
                 }
             }
-            Section("Family") { Toggle("断线后自动接力", isOn: $store.automatic); Button("查看租约与节点") { handoff = true } }
+            Section("T3 节点") { Toggle("断线后自动切换", isOn: $store.automatic); Button("切换节点与查看租约") { handoff = true } }
             Button("撤销配对", role: .destructive) { revoke = true }
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
