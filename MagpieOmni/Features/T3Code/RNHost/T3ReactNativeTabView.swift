@@ -71,23 +71,29 @@ final class T3ReactNativeContainerView: UIView {
         guard let window else { return }
         let rootFrame = convert(bounds, to: window)
         let tabBar = host.surfaceViewController.tabBarController?.tabBar
-        var inset: CGFloat = 0
+        let barFrame: CGRect?
         if let tabBar, !tabBar.isHidden, tabBar.alpha > 0, tabBar.window === window {
-            let barFrame = tabBar.convert(tabBar.bounds, to: window)
-            if rootFrame.intersects(barFrame) {
-                // Includes space below a floating bar, only when it overlaps this surface.
-                inset = max(0, rootFrame.maxY - max(rootFrame.minY, barFrame.minY))
-            }
+            barFrame = tabBar.convert(tabBar.bounds, to: window)
         } else {
-            // UIKit already measures safe-area reservations in the actual responder hierarchy.
-            inset = max(0, safeAreaInsets.bottom)
+            barFrame = nil
         }
         let scale = window.screen.scale
-        inset = ceil(inset * scale) / scale
+        let overlap = Self.bottomOverlap(root: rootFrame, window: window.bounds,
+                                         windowSafeBottom: window.safeAreaInsets.bottom, tabBar: barFrame)
+        let inset = ceil(overlap * scale) / scale
         if inset != measuredBottomTabInset {
             measuredBottomTabInset = inset
             host.updateLayout(bottomTabInset: inset)
         }
+    }
+
+    static func bottomOverlap(root: CGRect, window: CGRect, windowSafeBottom: CGFloat, tabBar: CGRect?) -> CGFloat {
+        let safeEdge = window.maxY - windowSafeBottom
+        var top = safeEdge
+        if let tabBar, tabBar.maxY >= safeEdge, tabBar.minY < window.maxY, root.intersects(tabBar) {
+            top = min(top, tabBar.minY)
+        }
+        return max(0, min(root.maxY, window.maxY) - max(root.minY, top))
     }
 
     override func safeAreaInsetsDidChange() {

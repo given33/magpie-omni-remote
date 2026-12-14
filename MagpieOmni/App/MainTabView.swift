@@ -126,7 +126,7 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
     var destination: some View {
         switch self {
         case .agents: MagpiePageGate { AgentsView() }
-        case .sessions: T3RootView()
+        case .sessions: T3RootView().ignoresSafeArea(.keyboard, edges: .bottom)
         case .library: MagpiePageGate { LibraryView() }
         case .providers: MagpiePageGate { ProvidersView() }
         case .loop: LoopCenterView()
@@ -216,6 +216,17 @@ final class TabStore {
         AppPage.allCases.filter { $0 != .more && !pinnedTabs.contains($0) }
     }
 
+    func restoredSelection(environment: [String: String] = ProcessInfo.processInfo.environment) -> AppPage {
+        #if DEBUG
+        if let raw = environment["MAGPIE_DEV_TAB"], let page = AppPage(rawValue: raw) { return page }
+        #endif
+        return defaults.string(forKey: "magpie.selectedTab").flatMap(AppPage.init(rawValue:)) ?? .agents
+    }
+
+    func saveSelection(_ page: AppPage) {
+        defaults.set(page.rawValue, forKey: "magpie.selectedTab")
+    }
+
     func pinTab(_ page: AppPage) {
         guard page != .more else { return }
         guard !pinnedTabs.contains(page) else { return }
@@ -246,12 +257,7 @@ final class TabStore {
 struct MainTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var store = TabStore.shared
-    @State private var selection: AppPage = {
-        #if DEBUG
-        if let raw = ProcessInfo.processInfo.environment["MAGPIE_DEV_TAB"], let page = AppPage(rawValue: raw) { return page }
-        #endif
-        return .agents
-    }()
+    @State private var selection = TabStore.shared.restoredSelection()
 
     var body: some View {
         Group {
@@ -284,6 +290,8 @@ struct MainTabView: View {
                 }
             }
         }
+        .ignoresSafeArea(selection == .sessions ? .keyboard : [], edges: .bottom)
+        .onChange(of: selection) { _, page in store.saveSelection(page) }
         .tint(MagpieTheme.accent)
     }
 
@@ -297,7 +305,7 @@ struct MainTabView: View {
                     MoreView()
                 }
             }
-            .tabBarMinimizeBehavior(.onScrollDown)
+            .tabBarMinimizeBehavior(selection == .sessions ? .never : .onScrollDown)
         } else {
             TabView(selection: compactSelection) {
                 ForEach(store.pinnedTabs) { page in
@@ -326,6 +334,7 @@ struct MainTabView: View {
 // MARK: - 底部栏自定义配置 Sheet
 struct TabBarCustomizationSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var store = TabStore.shared
 
     var body: some View {
@@ -365,7 +374,7 @@ struct TabBarCustomizationSheet: View {
                             if store.pinnedTabs.count > TabStore.minPinned {
                                 Button {
                                     MagpieHaptics.light()
-                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
                                         store.unpinTab(page)
                                     }
                                 } label: {
@@ -410,7 +419,7 @@ struct TabBarCustomizationSheet: View {
                                 if store.pinnedTabs.count < TabStore.maxPinned {
                                     Button {
                                         MagpieHaptics.light()
-                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
                                             store.pinTab(page)
                                         }
                                     } label: {
@@ -438,7 +447,7 @@ struct TabBarCustomizationSheet: View {
                 Section {
                     Button(role: .destructive) {
                         MagpieHaptics.medium()
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
                             store.resetToDefault()
                         }
                     } label: {

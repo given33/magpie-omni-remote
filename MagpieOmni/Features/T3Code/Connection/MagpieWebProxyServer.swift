@@ -15,7 +15,7 @@ struct MagpieWebDiagnostic: Sendable, Equatable {
       if path.hasPrefix("/__magpie_enter/") { return .bootstrap }
       if MagpieWebAssetCache.immutablePath(path) { return .immutableAsset }
       if path == "/api/auth/session" { return .authSession }
-      if path == "/ws" { return .websocket }
+      if path == "/ws" || path == MagpieWebProxyServer.previewSocket { return .websocket }
       if MagpieWebProxyServer.isSPANavigation(path, method: "GET") { return .index }
       return .other
     }
@@ -151,6 +151,8 @@ actor MagpieWebProxyServer {
   private var entries: [String: Entry] = [:]
   private let queue = DispatchQueue(label: "app.magpieomni.web-loopback")
   static let maximumPayload = 16 * 1024 * 1024
+  static let previewSurface = "/__magpie_preview_stream"
+  static let previewSocket = "/api/preview-stream/ws"
 
   init(environmentId: String, generation: Int, assetNamespace: String? = nil, assetCache: MagpieWebAssetCache = .shared,
        diagnostics: @escaping @Sendable (MagpieWebDiagnostic) -> Void = { MagpieWebDiagnostic.record($0) },
@@ -170,6 +172,7 @@ actor MagpieWebProxyServer {
     lifetime.clearAssets()
   }
   static func validateRoute(_ route: String, environmentId: String) throws {
+    if route == previewSurface { return }
     guard route.hasPrefix("/"), !route.contains("?"), !route.contains("#"), !route.contains("\\"),
       !route.unicodeScalars.contains(where: { $0.value <= 32 || $0.value == 127 }) else { throw MagpieBridgeError.invalidRequest }
     let segments = route.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
@@ -365,6 +368,12 @@ actor MagpieWebProxyServer {
     }
     let cookies = request.headers["cookie", default: ""].split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("__magpie_sid=") }
     guard cookies.count == 1, let cookie = sessionCookie, Self.constantTimeEqual(String(cookies[0].dropFirst("__magpie_sid=".count)), cookie) else { return Self.forbidden }
+    if url.percentEncodedPath == Self.previewSurface {
+      guard request.method == "GET", url.query == nil else { return Self.forbidden }
+      return MagpieProxyHTTPResponse(status: 200, headers: ["Content-Type": "text/html; charset=utf-8", "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws://\(authority); img-src blob: data:; media-src blob:; frame-ancestors 'none'"],
+        body: Data("<!doctype html><html><body></body></html>".utf8))
+    }
     return nil
   }
   private static var forbidden: MagpieProxyHTTPResponse { MagpieProxyHTTPResponse(status: 403, headers: [:], body: Data("Forbidden".utf8)) }
@@ -442,7 +451,8 @@ actor MagpieWebProxyServer {
           return
         }
         let path = request.target.components(separatedBy: "?")[0]
-        if path == "/ws", request.headers["upgrade"]?.lowercased() == "websocket" {
+        if request.headers["upgrade"]?.lowercased() == "websocket" {
+          guard path == "/ws" || path == Self.previewSocket else { throw MagpieBridgeError.invalidRequest }
           try await relaySocket(request, initial: remainder, connection: connection, id: id, requestID: requestID); return
         }
         let spa = Self.isSPANavigation(path, method: request.method)
@@ -550,6 +560,16 @@ actor MagpieWebProxyServer {
       opcode = nil; bytes = Data(); return result
     }
   }
+  static func previewMessage(_ frame: Frame, permissions: MagpieHostPermissions) throws -> URLSessionWebSocketTask.Message {
+    if permissions.readOnly || !permissions.actions {
+      guard frame.opcode == 1, frame.payload.count <= 1024,
+        let object = try JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
+        let type = object["type"] as? String, ["ack", "pause", "resume", "frameCap"].contains(type) else { throw MagpieBridgeError.permissionDenied }
+    }
+    if frame.opcode == 2 { return .data(frame.payload) }
+    guard frame.opcode == 1, let text = String(data: frame.payload, encoding: .utf8) else { throw MagpieBridgeError.invalidRequest }
+    return .string(text)
+  }
   private func relaySocket(_ request: Request, initial: Data, connection: NWConnection, id: UUID, requestID: UUID) async throws {
     guard request.method == "GET", request.headers["connection", default: ""].lowercased().split(separator: ",").contains(where: { $0.trimmingCharacters(in: .whitespaces) == "upgrade" }),
       request.headers["sec-websocket-version"] == "13", let key = request.headers["sec-websocket-key"],
@@ -579,7 +599,15 @@ actor MagpieWebProxyServer {
           guard frame.payload.count <= Self.maximumPayload else { throw MagpieBridgeError.invalidRequest }
           try await Self.send(Self.encodeFrame(frame), to: connection)
         }
-      } catch { lifetime.remove(id) }
+      } catch {
+        let code = socket.task.closeCode.rawValue
+        if url.percentEncodedPath == Self.previewSocket, (4000...4999).contains(code), lifetime.isActive {
+          var payload = Data([UInt8(code >> 8), UInt8(code & 255)])
+          if let reason = socket.task.closeReason, reason.count <= 123 { payload.append(reason) }
+          try? await Self.send(Self.encodeFrame(Frame(fin: true, opcode: 8, payload: payload)), to: connection)
+        }
+        lifetime.remove(id)
+      }
     }
     defer { receiver.cancel(); socket.task.cancel(with: .goingAway, reason: nil) }
     var buffer = initial, assembler = MessageAssembler()
@@ -597,6 +625,10 @@ actor MagpieWebProxyServer {
       }
       if frame.opcode == 9 { try await Self.send(Self.encodeFrame(Frame(fin: true, opcode: 10, payload: frame.payload)), to: connection); continue }
       if frame.opcode == 10 { continue }
+      if url.percentEncodedPath == Self.previewSocket {
+        try await socket.task.send(Self.previewMessage(frame, permissions: socket.permissions))
+        continue
+      }
       let filtered = try MagpieNativeSessionAdapter.filterSocketPayload(frame.opcode == 2 ? frame.payload.base64EncodedString() : String(decoding: frame.payload, as: UTF8.self), isBinary: frame.opcode == 2, permissions: socket.permissions)
       for denied in filtered.deniedResponses { try await Self.send(Self.encodeFrame(Frame(fin: true, opcode: 1, payload: Data(denied.utf8))), to: connection) }
       if let forward = filtered.forward {

@@ -109,6 +109,13 @@ final class T3DomainTests: XCTestCase {
         XCTAssertFalse(T3Method.terminalOpen.permitted(actions: true, terminal: false))
         XCTAssertEqual(T3Method(rawValue: "projects.readFile"), .projectsReadFile)
         XCTAssertTrue(T3Method.projectsReadFile.permitted(actions: false, terminal: false))
+        for method in [T3Method.threadHandoffOptions, .peerLinksThreadHistoryPage] {
+            XCTAssertTrue(method.permitted(actions: false, terminal: false))
+        }
+        for method in [T3Method.threadHandoffStart, .threadHandoffCancel, .threadHandoffAdopt] {
+            XCTAssertFalse(method.permitted(actions: false, terminal: true))
+            XCTAssertTrue(method.permitted(actions: true, terminal: false))
+        }
         XCTAssertNil(T3Method(rawValue: "server.updateSettings"))
         XCTAssertNil(T3Method(rawValue: "secrets.answerRequest"))
         XCTAssertEqual(Wire.handoffRoute("/env/thread-a", environment: "env"), "/env/thread-a")

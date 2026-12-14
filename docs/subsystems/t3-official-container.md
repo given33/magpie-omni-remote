@@ -10,6 +10,12 @@ On cold launch, a previously authenticated, pin-scoped read-only preview may rem
 
 Fleet, Settings and the connection screen can select an independently paired T3 host. Activation rechecks the pinned endpoint and opens the destination's own workspace. A reciprocal relay with a matching checkpoint takes precedence. Once handoff starts, a validated receipt is required. A family grant alone never authorizes an independent switch. With automatic switching enabled, two distinct confirmed losses permit an online standby, preferring a ready relay, then the last manually selected cloud and other clouds. The 30-second cooldown applies after a switch. Revocation and uncertain probes do not count as loss.
 
+## File transfers
+
+The pinned bridge uses a separate ephemeral session for file transfers. A HEAD probe enables two to six parallel byte ranges for assets of at least 4 MiB. The workers validate the response range, length and available validators before accepting the file. A failed probe or incompatible range response falls back to a single download task. Uploads stream directly from an app-owned file. Each `transferProgress` event carries request, host and generation identifiers, direction, byte counts and bytes per second. Quick Look and the Files picker receive local URLs. This event requires no new initial property or RPC.
+
+The link host forwards lengths and validators. Active asset downloads and attachment uploads have a 60-second inactivity timeout. Other routes retain a 30-second deadline. Run `npm --prefix hosts/t3-mobile-link test` for proxy coverage and `T3RNBridgeTests` on Apple hardware for the native session.
+
 ## Integration status for R99
 
 Live provider registration now uses the Podfile-generated `MagpieAutolinkedModulesProvider` and the host's `ExpoModulesProvider` subclass. `OmniShell` observes the React Native store, and Settings reads its permission and first-paint state. The lifecycle below describes the integrated contract. Windows repository gates do not prove CocoaPods generation, Xcode compilation or runtime module registration; those still require the pinned Apple-host workflow and device verification.

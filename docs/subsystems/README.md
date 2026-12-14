@@ -4,7 +4,7 @@
 |---|---|---|
 | Magpie | `MagpieOmni/Features/`、`deploy/cloud/magpie/` 负责网关管理、路由与脱敏策略交换 | `python -m unittest discover -s deploy/tests -v` |
 | DSH | `Packages/DSHCore/`、`hosts/dsh-mobile-link/` 负责任务、宿主身份与转移 | `npm --prefix hosts/dsh-mobile-link test` |
-| T3 Code | `Features/T3Code/` 官方前端容器、`Packages/T3MobileCore/` 协议、`hosts/t3-mobile-link/` 宿主，详见 [容器边界](t3-official-container.md) | `npm --prefix hosts/t3-mobile-link test` |
+| T3 Code | `Features/T3Code/` 官方前端容器、`Packages/T3MobileCore/` 协议、`hosts/t3-mobile-link/` 宿主，详见 [容器边界](t3-official-container.md) 和 [原生文件传输](t3-official-container.md#file-transfers) | `npm --prefix hosts/t3-mobile-link test`、`T3RNBridgeTests` |
 | Unified Fleet | `MagpieOmni/Core/`、`MagpieOmni/App/`、`Packages/` 组合域适配器、节点状态和设备选择 | `python scripts/check-omni-project.py`、`node scripts/check-ios-compat.mjs`，Apple 主机执行 XCTest |
 | Cloud Deployment | `deploy/cloud/`、`automation/omni-loop/deployment.py` 负责隔离、滚动激活、冒烟和反向回滚 | `python deploy/cloud/verify-omni-stack.py --self-test`、`python -m unittest discover -s deploy/tests -v` |
 | Auto-Loop | `automation/omni-loop/`、`.github/workflows/upstream-sync.yml` 负责独立候选、审查、状态镜像和夜间复盘 | `python -m unittest discover -s automation/tests -v`、`python scripts/check-workflows.py` |

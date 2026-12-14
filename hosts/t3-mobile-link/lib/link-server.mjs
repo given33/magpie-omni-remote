@@ -10,7 +10,7 @@ import { endpoint, hosts, Limit, PairCode } from "./pair-link.mjs";
 import { familyRoute } from "./family.mjs";
 import { probePeer } from "./pinned.mjs";
 import { HttpError, readState, writeState } from "./state.mjs";
-import { Proxy, checkOrigin, requestUrl } from "./t3-proxy.mjs";
+import { Proxy, checkOrigin, requestUrl, transferIdleMs, transferRoute } from "./t3-proxy.mjs";
 import { shellJs, shellCss } from "./mobile-shell.mjs";
 const appVersion = createRequire(import.meta.url)("../package.json").version;
 const defaults = {
@@ -154,7 +154,7 @@ export class LinkServer {
         cert: this.ident.cert,
         minVersion: "TLSv1.2",
         headersTimeout: 10000,
-        requestTimeout: 30000,
+        requestTimeout: 0,
       },
       (req, res) => {
         this.handle(req, res).catch((e) => {
@@ -177,22 +177,18 @@ export class LinkServer {
           checkOrigin(req);
           const cfg = this.cfg;
           const ticketOnly = !req.headers.authorization && !req.headers.cookie;
-          let d;
-          if (ticketOnly) {
-            const value = url.searchParams.get("wsTicket");
-            const issued = [...this.tickets].find(([, ticket]) => ticket.value === value && ticket.until > Date.now());
-            d = issued && this.devices.all().find((device) => device.id === issued[0]);
-            if (!d) throw new HttpError(401, "Mobile socket authentication required");
-          } else d = this.devices.auth(req.headers);
-          if (url.searchParams.has("wsTicket")) {
-            const ticket = this.tickets.get(d.id);
-            this.tickets.delete(d.id);
-            if (
-              !ticket ||
-              ticket.value !== url.searchParams.get("wsTicket") ||
-              ticket.until <= Date.now()
-            )
-              throw new HttpError(401, "Invalid mobile socket ticket");
+          let d = ticketOnly ? null : this.devices.auth(req.headers);
+          if (ticketOnly || url.searchParams.has("wsTicket")) {
+            const use = url.pathname === "/ws" ? "rpc" :
+              ["/ws/voice", "/api/preview-stream/ws"].includes(url.pathname) ? "media" : null;
+            const values = url.searchParams.getAll("wsTicket");
+            if (!use || values.length !== 1) throw new HttpError(401, "Invalid mobile socket ticket");
+            const value = values[0];
+            if (!d) d = this.devices.all().find(device => this.tickets.get(device.id)?.[use].has(value));
+            const bucket = d && this.tickets.get(d.id)?.[use];
+            const until = bucket?.get(value);
+            if (!until || until <= Date.now()) throw new HttpError(401, "Invalid mobile socket ticket");
+            bucket.delete(value);
           }
           return this.proxy.upgrade(req, socket, head, url, cfg, d.id, () => {
             if (!ticketOnly) return this.validate(req, d, cfg);
@@ -290,6 +286,12 @@ export class LinkServer {
     const path = url.pathname,
       m = req.method,
       address = req.socket.remoteAddress;
+    if (transferRoute(path, m)) {
+      res.setTimeout(transferIdleMs, () => res.destroy());
+    } else {
+      const deadline = setTimeout(() => res.destroy(), 30_000).unref();
+      res.once("close", () => clearTimeout(deadline));
+    }
     if (m === "GET" && path === "/mobile/v1/hello") {
       this.helloLimit.take(address);
       const authenticated = Boolean(req.headers.authorization || req.headers.cookie);
@@ -407,13 +409,18 @@ export class LinkServer {
     // release a real T3 ticket: /ws independently authenticates the mobile cookie.
     if (
       m === "POST" &&
-      ["/api/auth/websocket-ticket", "/api/auth/websocket-ticket/rpc"].includes(
+      ["/api/auth/websocket-ticket", "/api/auth/websocket-ticket/rpc", "/api/auth/websocket-ticket/media"].includes(
         path,
       )
     ) {
       const value = randomBytes(24).toString("base64url"),
         until = Date.now() + 30000;
-      this.tickets.set(d.id, { value, until });
+      const buckets = this.tickets.get(d.id) ?? { rpc: new Map(), media: new Map() };
+      const bucket = path.endsWith("/media") ? buckets.media : buckets.rpc;
+      for (const [key, expires] of bucket) if (expires <= Date.now()) bucket.delete(key);
+      if (bucket.size >= 8) bucket.delete(bucket.keys().next().value);
+      bucket.set(value, until);
+      this.tickets.set(d.id, buckets);
       return send(res, 200, {
         ticket: value,
         expiresAt: new Date(until).toISOString(),

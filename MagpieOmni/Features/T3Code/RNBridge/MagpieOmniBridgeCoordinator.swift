@@ -132,7 +132,7 @@ private func magpieDecode<T: Decodable>(_ type: T.Type, _ value: [String: Any]) 
 final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
   func definition() -> ModuleDefinition {
     Name("MagpieOmniBridge")
-    Events("hostStateChanged", "wsOpen", "wsMessage", "wsClose", "wsError", "dictationEvent")
+    Events("hostStateChanged", "wsOpen", "wsMessage", "wsClose", "wsError", "dictationEvent", "transferProgress")
     OnCreate { [weak self] in
       Task { @MainActor [weak self] in
         MagpieOmniBridgeCoordinator.shared.dictionaryEventSink = { [weak self] name, body in

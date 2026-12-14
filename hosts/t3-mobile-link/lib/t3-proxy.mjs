@@ -4,12 +4,34 @@ import { WebSocket, WebSocketServer } from "ws";
 import { HttpError } from "./state.mjs";
 import { injectShell } from "./mobile-shell.mjs";
 const read = (method) => method === "GET" || method === "HEAD";
+export const transferRoute = (path, method) =>
+  (read(method) && path.startsWith("/api/assets/")) ||
+  (method === "POST" && path.startsWith("/api/attachments/upload/"));
+export const transferIdleMs = 60_000;
 const allowedReadHttp = new Set(["/api/voice/status", "/api/voice/models", "/api/voice/cloud/keys", "/api/voice/cloud/openrouter/models"]);
 const allowedReadPost = new Set(["/api/pull-requests/diff"]);
+const previewSocket = "/api/preview-stream/ws";
+function validatePreviewQuery(params) {
+  const seen = new Set();
+  for (const [key, value] of params) {
+    const valid = key === "threadId" || key === "tabId"
+      ? value.length <= 4096 && value.trim() && !/[\x00-\x1f\x7f]/.test(value)
+      : key === "interactive" || key === "paused" ? ["true", "false"].includes(value)
+      : key === "maxWidth" || key === "maxHeight" ? /^[1-9]\d{0,5}$/.test(value)
+      : key === "wsTicket" && /^[A-Za-z0-9_-]{32}$/.test(value);
+    if (!valid || seen.has(key)) throw new HttpError(400, "Invalid preview socket query");
+    seen.add(key);
+  }
+  if (!seen.has("threadId") || !seen.has("tabId")) throw new HttpError(400, "Missing preview target");
+}
 function checkHttp(path, method, actions) {
   // Only grant the mobile origin the native UI's data plane. Never forward host
   // administration, OAuth, credential minting, extension panels or alternate tunnels.
   if (path.startsWith("/api/")) {
+    if (/^\/api\/preview-stream(?:\/|$)/.test(path)) {
+      if (read(method) || (method === "POST" && actions && ["/api/preview-stream", "/api/preview-stream/upload"].includes(path))) return;
+      throw new HttpError(403, "Preview request denied");
+    }
     if (
       !(read(method) && allowedReadHttp.has(path)) &&
       !/^\/api\/(?:auth\/session$|orchestration(?:\/|$)|projects(?:\/|$)|pull-requests\/diff$|attachments(?:\/|$)|assets(?:\/|$)|voice\/(?:transcribe|post-process)$)/.test(
@@ -99,11 +121,19 @@ const passHeaders = [
   "accept",
   "accept-language",
   "content-type",
+  "content-length",
+  "cf-ray",
   "range",
+  "if-range",
+  "if-none-match",
+  "if-modified-since",
   "x-t3-orchestration-protocol",
 ];
 const replyHeaders = [
   "content-type",
+  "content-length",
+  "etag",
+  "last-modified",
   "content-range",
   "accept-ranges",
   "content-disposition",
@@ -181,6 +211,8 @@ const readRpc = new Set([
   "workflows.getDefinition",
   "peerLinks.names",
   "peerLinks.list",
+  "peerLinks.threadHistoryPage",
+  "threadHandoff.options",
   "pullRequests.list",
   "pullRequests.listStats",
   "pullRequests.filterOptions",
@@ -211,6 +243,9 @@ const readRpc = new Set([
   "issueTrackers.list",
 ]);
 const writeRpc = new Set([
+  "threadHandoff.start",
+  "threadHandoff.cancel",
+  "threadHandoff.adopt",
   "vcs.switchRef",
   "vcs.createRef",
   "vcs.pull",
@@ -312,7 +347,7 @@ export class Proxy {
     this.ctx = ctx;
     this.epoch = 0;
     this.links = new Set();
-    this.agent = new http.Agent({ keepAlive: true, maxSockets: 32, timeout: 15000 });
+    this.agent = new http.Agent({ keepAlive: true, maxSockets: 128, maxFreeSockets: 24, timeout: transferIdleMs });
     this.servers = new WeakSet();
     this.wss = new WebSocketServer({
       noServer: true,
@@ -410,6 +445,8 @@ export class Proxy {
       throw new HttpError(409, "Source fenced");
     const { cookie } = await this.session(cfg.actions);
     valid();
+    if (req.aborted || res.destroyed) return;
+    const transfer = transferRoute(url.pathname, req.method);
     const server = req.socket.server;
     if (server && !this.servers.has(server)) {
       this.servers.add(server);
@@ -421,16 +458,16 @@ export class Proxy {
         host: origin.host,
         origin: origin.origin,
         cookie,
-        "accept-encoding": documentRoute ? "identity" : (req.headers["accept-encoding"] ?? "identity"),
+        "accept-encoding": documentRoute || transfer ? "identity" : (req.headers["accept-encoding"] ?? "identity"),
       };
     for (const key of passHeaders)
-      if (req.headers[key]) headers[key] = req.headers[key];
+      if (req.headers[key] !== undefined) headers[key] = req.headers[key];
     const upstream = http.request(origin, {
       agent: this.agent,
       path: upstreamPath(url),
       method: req.method,
       headers,
-      timeout: 30000,
+      timeout: transfer ? transferIdleMs : 30_000,
     });
     const link = {
       id,
@@ -440,8 +477,12 @@ export class Proxy {
       },
     };
     this.links.add(link);
+    req.once("aborted", link.abort);
+    req.once("error", link.abort);
     res.once("close", () => {
       this.links.delete(link);
+      req.off("aborted", link.abort);
+      req.off("error", link.abort);
       if (!res.writableFinished) upstream.destroy();
     });
     upstream.on("timeout", () => upstream.destroy(Error("Host timed out")));
@@ -451,7 +492,7 @@ export class Proxy {
     req.pipe(upstream);
     const response = await result;
     try {
-      if (response.statusCode >= 300 && response.statusCode < 400)
+      if (response.statusCode >= 300 && response.statusCode < 400 && response.statusCode !== 304)
         throw new HttpError(502, "Upstream redirect refused");
       const h = {
         "cache-control": "no-store",
@@ -459,6 +500,11 @@ export class Proxy {
       };
       for (const k of replyHeaders)
         if (response.headers[k]) h[k] = response.headers[k];
+      if (documentRoute && /^text\/html\b/i.test(h["content-type"] ?? "")) {
+        delete h["content-length"];
+        delete h.etag;
+        delete h["last-modified"];
+      }
       // Assets/attachments may be untrusted HTML: never install a native bridge there.
       const doc =
         read(req.method) &&
@@ -489,19 +535,27 @@ export class Proxy {
     }
   }
   async upgrade(req, socket, head, url, cfg, id, valid) {
-    if (url.pathname !== "/ws") throw new HttpError(404, "Unknown socket");
+    const preview = url.pathname === previewSocket;
+    const voice = url.pathname === "/ws/voice";
+    if (!preview && !voice && url.pathname !== "/ws") throw new HttpError(404, "Unknown socket");
+    if (voice && (!cfg.actions || !url.searchParams.has("wsTicket"))) throw new HttpError(403, "Voice denied");
+    if (preview) {
+      validatePreviewQuery(url.searchParams);
+      if (!cfg.actions || !this.mayWrite(url.searchParams.get("threadId"))) url.searchParams.set("interactive", "false");
+    }
     const session = await this.session(cfg.actions);
     valid();
     url.searchParams.delete("wsTicket");
     url.searchParams.delete("dpop");
     const origin = this.origin();
-    const dest = new URL("/ws" + url.search, origin);
+    const dest = new URL(url.pathname + url.search, origin);
     dest.protocol = "ws:";
     const protocols = req.headers["sec-websocket-protocol"]
       ?.split(",")
       .map((x) => x.trim());
     const upstream = new WebSocket(dest, protocols, {
-      headers: { cookie: session.cookie, origin: origin.origin },
+      headers: { cookie: session.cookie, origin: origin.origin,
+        ...(req.headers["cf-ray"] !== undefined ? { "cf-ray": req.headers["cf-ray"] } : {}) },
       perMessageDeflate: false,
       handshakeTimeout: 5000,
       maxPayload: 16 << 20,
@@ -525,9 +579,11 @@ export class Proxy {
         socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
       else client?.terminate();
     });
-    upstream.on("close", () =>
-      client ? client.close(1001, "Host disconnected") : socket.end(),
-    );
+    upstream.on("close", (code, reason) => {
+      if (!client) socket.end();
+      else if (preview && code >= 4000 && code < 5000) client.close(code, reason);
+      else client.close(1001, "Host disconnected");
+    });
     upstream.once("open", () => {
       try {
         valid();
@@ -552,7 +608,12 @@ export class Proxy {
               valid();
               if (Date.now() >= session.until) throw Error();
               if (upstream.bufferedAmount > 16 << 20) throw Error();
-              forwardRpc(data, binary, ws, upstream, cfg, this.mayWrite);
+              if (preview || voice) {
+                if (preview && (!cfg.actions || !this.mayWrite(url.searchParams.get("threadId")))) {
+                  if (binary || data.length > 1024 || !["ack", "pause", "resume", "frameCap"].includes(JSON.parse(data).type)) throw Error();
+                }
+                upstream.send(data, { binary });
+              } else forwardRpc(data, binary, ws, upstream, cfg, this.mayWrite);
             } catch {
               ws.close(1008, "Mobile policy");
             }

@@ -22,8 +22,8 @@ private final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
   override func startLoading() { Self.handler()?(self) }
   override func stopLoading() { Self.stopped.fulfill() }
   nonisolated(unsafe) static var stopped = XCTestExpectation(description: "request cancelled")
-  func replyBytes(_ bytes: Data, headers: [String: String]) {
-    let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+  func replyBytes(_ bytes: Data, headers: [String: String], status: Int = 200) {
+    let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: bytes); client?.urlProtocolDidFinishLoading(self)
   }
@@ -32,6 +32,10 @@ private final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: Data(value.utf8)); client?.urlProtocolDidFinishLoading(self)
   }
+}
+private actor RNTransferEvents {
+  private(set) var values: [MagpieBridgeTransferProgress] = []
+  func append(_ event: MagpieBridgeTransferProgress) { values.append(event) }
 }
 private final class RNBridgeDiagnostics: @unchecked Sendable {
   private let lock = NSLock()
@@ -89,12 +93,16 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     PairedHost(host: HostIdentity(id: "host", name: "Fixture", role: .local), hosts: ["host.invalid"],
       fingerprint: Fingerprint.encode(Data(repeating: 7, count: 32)), deviceId: "device", token: String(repeating: "s", count: 43), family: nil)
   }
-  private func adapter(_ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) -> MagpieNativeSessionAdapter {
+  private func adapter(events: RNTransferEvents? = nil, _ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) -> MagpieNativeSessionAdapter {
     RNBridgeURLProtocol.install(handler)
     let host = node()
     return MagpieNativeSessionAdapter(credentials: { _ in host }, sessionFactory: { config, delegate in
       config.protocolClasses = [RNBridgeURLProtocol.self]
       return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }, directEmit: { name, payload in
+      if name == "transferProgress", let progress = payload as? MagpieBridgeTransferProgress {
+        await events?.append(progress)
+      }
     })
   }
   private static func bootstrap(_ request: RNBridgeURLProtocol) {
@@ -108,6 +116,133 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
       request.reply("{\"host\":{\"id\":\"host\",\"name\":\"Fixture\",\"role\":\"local\"},\"actions\":true,\"terminal\":false,\"ok\":true,\"upstreamOk\":true,\"environmentId\":\"env\",\"serverTimeMs\":0}")
     } else { request.reply("{}") }
   }
+  func testLargeTransferMetadataAndFileUpload() async throws {
+    let config = MagpieNativeSessionAdapter.transferConfiguration()
+    XCTAssertEqual(config.httpMaximumConnectionsPerHost, 24)
+    XCTAssertEqual(config.timeoutIntervalForRequest, 60)
+    XCTAssertEqual(config.timeoutIntervalForResource, 86_400)
+    XCTAssertEqual(config.networkServiceType, .responsiveData)
+    XCTAssertNil(config.urlCache); XCTAssertNil(config.httpCookieStorage)
+    let size: Int64 = 5 * 1024 * 1024 * 1024 + 13
+    let parts = MagpieNativeSessionAdapter.downloadParts(size)
+    XCTAssertEqual(parts.count, 6); XCTAssertEqual(parts.first?.lowerBound, 0)
+    XCTAssertEqual(parts.last?.upperBound, size)
+    for (left, right) in zip(parts, parts.dropFirst()) { XCTAssertEqual(left.upperBound, right.lowerBound) }
+    XCTAssertTrue(MagpieNativeSessionAdapter.downloadParts(4 * 1024 * 1024 - 1).isEmpty)
+    XCTAssertEqual(MagpieNativeSessionAdapter.transferFilename("../../.."), "attachment")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data().write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let file = try FileHandle(forWritingTo: url)
+    let uploadBytes: Int64 = 129 * 1024 * 1024 + 1
+    try file.truncate(atOffset: UInt64(uploadBytes)); try file.close()
+    let events = RNTransferEvents()
+    let network = adapter(events: events) { request in
+      guard request.request.url?.path.hasPrefix("/api/attachments/upload/") == true else { return Self.bootstrap(request) }
+      XCTAssertEqual(request.request.value(forHTTPHeaderField: "Content-Length"), String(uploadBytes))
+      request.replyBytes(Data(), headers: [:], status: 204)
+    }
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env")
+    let result = try await network.uploadFromFile(.init(requestId: "upload", hostId: "host", generation: state.generation,
+      url: "https://host.invalid/api/attachments/upload/fixture", fileUri: url.absoluteString))
+    XCTAssertEqual(result.status, 204)
+    let progress = await events.values.last
+    XCTAssertEqual(progress?.direction, .upload); XCTAssertEqual(progress?.bytesTransferred, uploadBytes)
+    XCTAssertEqual(progress?.totalBytes, uploadBytes)
+    await network.deactivate()
+  }
+
+  func testConcurrentRangesWriteByOffsetAndReportProgress() async throws {
+    let size = 4 * 1024 * 1024
+    let started = expectation(description: "both ranges started before either completes")
+    started.expectedFulfillmentCount = 2
+    let barrier = RNBridgeHandshakeBarrier(started)
+    let events = RNTransferEvents()
+    let network = adapter(events: events) { request in
+      guard request.request.url?.lastPathComponent == "parallel" else { return Self.bootstrap(request) }
+      if request.request.httpMethod == "HEAD" {
+        request.replyBytes(Data(), headers: ["Content-Length": String(size), "Accept-Ranges": "bytes", "ETag": "\"stable\""])
+      } else { barrier.accept(request) }
+    }
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env")
+    let work = Task { try await network.downloadToTempFile(.init(requestId: "download", hostId: "host", generation: state.generation,
+      url: "https://host.invalid/api/assets/parallel", suggestedFilename: "../Package.ipa")) }
+    await fulfillment(of: [started], timeout: 4)
+    let requests = barrier.take()
+    guard requests.count == 2 else { work.cancel(); await network.deactivate(); return XCTFail("no concurrent ranges") }
+    for request in requests {
+      let range = try XCTUnwrap(request.request.value(forHTTPHeaderField: "Range"))
+      let first = range.hasPrefix("bytes=0-")
+      XCTAssertEqual(range, first ? "bytes=0-2097151" : "bytes=2097152-4194303")
+      XCTAssertEqual(request.request.value(forHTTPHeaderField: "If-Range"), "\"stable\"")
+      request.replyBytes(Data(repeating: first ? 11 : 23, count: size / 2), headers: [
+        "Content-Length": String(size / 2), "ETag": "\"stable\"",
+        "Content-Range": range.replacingOccurrences(of: "=", with: " ") + "/\(size)"], status: 206)
+    }
+    let result = try await work.value
+    XCTAssertEqual(result.byteLength, size)
+    let url = try XCTUnwrap(URL(string: result.fileUri))
+    XCTAssertEqual(url.lastPathComponent, "Package.ipa")
+    let file = try FileHandle(forReadingFrom: url)
+    XCTAssertEqual(try file.read(upToCount: 1), Data([11]))
+    try file.seek(toOffset: UInt64(size / 2)); XCTAssertEqual(try file.read(upToCount: 1), Data([23]))
+    try file.close()
+    let progress = await events.values.last
+    XCTAssertEqual(progress?.bytesTransferred, Int64(size)); XCTAssertEqual(progress?.totalBytes, Int64(size))
+    XCTAssertEqual(progress?.direction, .download); XCTAssertGreaterThan(progress?.bytesPerSecond ?? 0, 0)
+    await network.deactivate()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+  }
+
+  func testRefusedOrChangedRangesFallBackToSingleDownload() async throws {
+    for status in [200, 206] {
+      let network = adapter { request in
+        guard request.request.url?.lastPathComponent == "fallback" else { return Self.bootstrap(request) }
+        if request.request.httpMethod == "HEAD" {
+          request.replyBytes(Data(), headers: ["Content-Length": "4194304", "Accept-Ranges": "bytes", "ETag": "\"old\""])
+        } else if let range = request.request.value(forHTTPHeaderField: "Range") {
+          request.replyBytes(Data(), headers: ["ETag": "\"new\"", "Content-Range": range.replacingOccurrences(of: "=", with: " ") + "/4194304"], status: status)
+        } else { request.replyBytes(Data([7, 8, 9]), headers: ["Content-Length": "3"]) }
+      }
+      let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env")
+      let result = try await network.downloadToTempFile(.init(requestId: "fallback", hostId: "host", generation: state.generation,
+        url: "https://host.invalid/api/assets/fallback", suggestedFilename: "file.pdf"))
+      XCTAssertEqual(result.byteLength, 3)
+      let url = try XCTUnwrap(URL(string: result.fileUri))
+      XCTAssertEqual(try Data(contentsOf: url), Data([7, 8, 9]))
+      await network.deactivate()
+    }
+  }
+
+  func testCancelParallelDownloadRemovesPartialDirectory() async throws {
+    let length: Int64 = 5 * 1024 * 1024 * 1024 + 13
+    let started = expectation(description: "six active workers for a multi-GB file")
+    started.expectedFulfillmentCount = 6
+    let barrier = RNBridgeHandshakeBarrier(started)
+    let network = adapter { request in
+      guard request.request.url?.lastPathComponent == "cancel" else { return Self.bootstrap(request) }
+      if request.request.httpMethod == "HEAD" {
+        request.replyBytes(Data(), headers: ["Content-Length": String(length), "Accept-Ranges": "bytes"])
+      } else { barrier.accept(request) }
+    }
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env")
+    let marker = UUID().uuidString + ".bin"
+    let work = Task { try await network.downloadToTempFile(.init(requestId: "cancel", hostId: "host", generation: state.generation,
+      url: "https://host.invalid/api/assets/cancel", suggestedFilename: marker)) }
+    await fulfillment(of: [started], timeout: 4)
+    let ranges = barrier.take().compactMap { $0.request.value(forHTTPHeaderField: "Range") }
+    XCTAssertEqual(Set(ranges).count, 6)
+    XCTAssertTrue(ranges.contains { $0.hasPrefix("bytes=0-") })
+    XCTAssertTrue(ranges.contains { $0.hasSuffix("-\(length - 1)") })
+    let root = await network.temporaryDirectory
+    let directories = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+    let partial = try XCTUnwrap(directories.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent(marker).path) })
+    await network.cancelFetch("cancel")
+    do { _ = try await work.value; XCTFail("cancelled transfer succeeded") } catch {}
+    XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+    await network.deactivate()
+  }
+
   func testFetchUsesUTF8TextAndPreservesBinaryOrInvalidUTF8() async throws {
     let network = adapter { request in
       switch request.request.url!.lastPathComponent {
@@ -576,6 +711,10 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     try coordinator.notifyRouteChanged(.init(hostId: "host", generation: props.generation, threadId: "thread-a", route: "/env/thread-a"))
     XCTAssertEqual(store.selection, "thread-a")
     XCTAssertThrowsError(try coordinator.notifyRouteChanged(.init(hostId: "host", generation: props.generation, threadId: "thread-a", route: "/other/thread-a")))
+    try coordinator.requestHostAction(.init(kind: .openHostSettings))
+    XCTAssertTrue(store.hostSettings)
+    XCTAssertFalse(store.pairing)
+    store.hostSettings = false
     try coordinator.requestHostAction(.init(kind: .openPairing))
     XCTAssertTrue(store.pairing)
     observer.cancel(); await observer.value
@@ -704,6 +843,16 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
   }
   func testReadOnlyAndTerminalPermissionGates() throws {
     let read = MagpieHostPermissions(readOnly: true, actions: false, terminal: false)
+    for tag in ["threadHandoff.options", "peerLinks.threadHistoryPage", "threadHandoff.start", "threadHandoff.cancel", "threadHandoff.adopt"] {
+      let message = #"{"_tag":"Request","tag":"\#(tag)"}"#
+      let writable = MagpieHostPermissions(readOnly: false, actions: true, terminal: false)
+      XCTAssertNoThrow(try MagpieNativeSessionAdapter.checkSocketPayload(message, isBinary: false, permissions: writable))
+      if tag == "threadHandoff.options" || tag == "peerLinks.threadHistoryPage" {
+        XCTAssertNoThrow(try MagpieNativeSessionAdapter.checkSocketPayload(message, isBinary: false, permissions: read))
+      } else {
+        XCTAssertThrowsError(try MagpieNativeSessionAdapter.checkSocketPayload(message, isBinary: false, permissions: read))
+      }
+    }
     XCTAssertNoThrow(try MagpieNativeSessionAdapter.checkSocketPayload("{\"_tag\":\"Request\",\"tag\":\"orchestration.subscribeShell\"}", isBinary: false, permissions: read))
     XCTAssertThrowsError(try MagpieNativeSessionAdapter.checkSocketPayload("{\"_tag\":\"Request\",\"tag\":\"orchestration.dispatchCommand\"}", isBinary: false, permissions: read))
     XCTAssertThrowsError(try MagpieNativeSessionAdapter.checkSocketPayload("{\"_tag\":\"Request\",\"tag\":\"terminal.open\"}", isBinary: false,
@@ -852,6 +1001,83 @@ extension T3RNBridgeTests {
     bytes[1] |= 0x80
     let mask: [UInt8] = [1, 7, 13, 29]
     return Data(Array(bytes[..<offset]) + mask + frame.payload.enumerated().map { $0.element ^ mask[$0.offset % 4] })
+  }
+  func testPreviewHTTPPermissionAndTicketIsolation() async throws {
+    for actions in [false, true] {
+      let network = adapter { request in
+        if !actions && request.request.url!.path.hasSuffix("/mobile/v1/sync") {
+          request.reply(#"{"host":{"id":"host","name":"Fixture","role":"local"},"actions":false,"terminal":false,"ok":true,"upstreamOk":true,"environmentId":"env","serverTimeMs":0}"#)
+        } else { Self.bootstrap(request) }
+      }
+      let base = "https://host.invalid/t3-local"
+      let state = try await network.activateHost(hostId: "host", httpBaseUrl: base, environmentId: "env")
+      let reads = [("GET", "/api/preview-stream"), ("HEAD", "/api/preview-stream/download?threadId=t&tabId=a&id=f")]
+      let upload = ("POST", "/api/preview-stream/upload?threadId=t&tabId=a&chooser=f")
+      for (method, path) in reads + (actions ? [upload] : []) {
+        let response = try await network.fetch(.init(requestId: UUID().uuidString, hostId: "host", generation: state.generation, url: base + path, method: method))
+        XCTAssertEqual(response.status, 200)
+      }
+      let denied = [("POST", "/api/auth/websocket-ticket/media"), ("GET", "/api/preview-stream-other"), ("DELETE", "/api/preview-stream/upload")]
+      for (method, path) in denied + (actions ? [] : [upload]) {
+        do {
+          _ = try await network.fetch(.init(requestId: UUID().uuidString, hostId: "host", generation: state.generation, url: base + path, method: method))
+          XCTFail("unauthorized preview request was forwarded")
+        } catch { XCTAssertEqual(error as? MagpieBridgeError, .permissionDenied) }
+      }
+      await network.deactivate()
+    }
+  }
+  func testPreviewSocketScopeQueryAndFrameTypes() throws {
+    XCTAssertEqual(MagpieNativeSessionAdapter.hostLabel("T3 Code", reported: "Desk", fallback: "env"), "Desk")
+    XCTAssertEqual(MagpieNativeSessionAdapter.hostLabel("Custom", reported: "Desk", fallback: "env"), "Custom")
+    XCTAssertEqual(MagpieNativeSessionAdapter.hostLabel(" ", reported: nil, fallback: "env"), "env")
+    let writable = MagpieHostPermissions(readOnly: false, actions: true, terminal: false)
+    let read = MagpieHostPermissions(readOnly: true, actions: false, terminal: false)
+    let base = try MagpieNativeSessionAdapter.normalizedBase("https://host.invalid/t3-local/")
+    let target = "/api/preview-stream/ws?threadId=thread%3A1&tabId=tab&maxWidth=640&maxHeight=480&paused=false&interactive=true"
+    let url = try MagpieNativeSessionAdapter.webSocketURL(base: base, target: target, permissions: writable)
+    XCTAssertEqual(url.absoluteString, "wss://host.invalid/t3-local" + target)
+    let passive = try MagpieNativeSessionAdapter.webSocketURL(base: base, target: target, permissions: read)
+    XCTAssertTrue(passive.absoluteString.hasSuffix("interactive=false"))
+    for bad in [target + "&tabId=other", target + "&wsTicket=injected", target + "&extra=true", "/api/preview-stream/ws?threadId=t", "/api/preview-stream/ws/other", "/ws/voice"] {
+      XCTAssertThrowsError(try MagpieNativeSessionAdapter.webSocketURL(base: base, target: bad, permissions: writable))
+    }
+    let jpeg = Data([255, 216, 128, 0, 255, 217])
+    let binary = MagpieWebProxyServer.Frame(fin: true, opcode: 2, payload: jpeg)
+    XCTAssertEqual(MagpieWebProxyServer.encodeFrame(binary), Data([0x82, 6]) + jpeg)
+    guard case .data(let data) = try MagpieWebProxyServer.previewMessage(binary, permissions: writable) else { return XCTFail("binary frame lost") }
+    XCTAssertEqual(data, jpeg)
+    XCTAssertThrowsError(try MagpieWebProxyServer.previewMessage(binary, permissions: read))
+    let ack = MagpieWebProxyServer.Frame(fin: true, opcode: 1, payload: Data(#"{"type":"ack"}"#.utf8))
+    guard case .string(let text) = try MagpieWebProxyServer.previewMessage(ack, permissions: read) else { return XCTFail("text frame lost") }
+    XCTAssertEqual(text, #"{"type":"ack"}"#)
+    let input = MagpieWebProxyServer.Frame(fin: true, opcode: 1, payload: Data(#"{"type":"takeControl"}"#.utf8))
+    XCTAssertThrowsError(try MagpieWebProxyServer.previewMessage(input, permissions: read))
+  }
+  func testPreviewSurfaceOnlyAcceptsCurrentGenerationAndAuthorizedShell() async throws {
+    let proxy = MagpieWebProxyServer(environmentId: "env", generation: 3,
+      http: { _, _, _, _ in throw MagpieBridgeError.permissionDenied }, socket: { _, _ in throw MagpieBridgeError.permissionDenied })
+    defer { proxy.stop() }
+    let route = MagpieWebProxyServer.previewSurface
+    do { _ = try await proxy.prepareSurface(routePath: route, environmentId: "env", generation: 2); XCTFail("stale preview") }
+    catch { XCTAssertEqual(error as? MagpieBridgeError, .staleGeneration) }
+    let entry = try await proxy.prepareSurface(routePath: route, environmentId: "env", generation: 3)
+    let parts = try XCTUnwrap(URLComponents(url: entry, resolvingAgainstBaseURL: false))
+    let authority = "127.0.0.1:\(entry.port!)"
+    let request = MagpieWebProxyServer.Request(method: "GET", target: parts.percentEncodedPath + "?" + parts.percentEncodedQuery!, headers: ["host": authority], body: Data())
+    let bootstrap = try await proxy.authorize(request)
+    XCTAssertEqual(bootstrap?.headers["Location"], route)
+    let cookie = String(try XCTUnwrap(bootstrap?.headers["Set-Cookie"]).split(separator: ";")[0])
+    let headers = ["host": authority, "cookie": cookie, "origin": "http://" + authority]
+    let shell = try await proxy.authorize(.init(method: "GET", target: route, headers: headers, body: Data()))
+    XCTAssertEqual(shell?.status, 200)
+    XCTAssertFalse(String(decoding: try XCTUnwrap(shell?.body), as: UTF8.self).contains(cookie))
+    let socket = MagpieWebProxyServer.Request(method: "GET", target: "/api/preview-stream/ws?threadId=t&tabId=a", headers: headers, body: Data())
+    let authorized = try await proxy.authorize(socket)
+    XCTAssertNil(authorized)
+    proxy.stop()
+    do { _ = try await proxy.authorize(socket); XCTFail("retired preview accepted") }
+    catch { XCTAssertEqual(error as? MagpieBridgeError, .staleGeneration) }
   }
   func testWebSurfaceEntryIsSingleUseAndHostOriginCookieAreRequired() async throws {
     let proxy = MagpieWebProxyServer(environmentId: "env", generation: 3,
@@ -1079,7 +1305,7 @@ extension T3RNBridgeTests {
       if path.hasPrefix("/env/") { XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("/mobile/v1/shell.")) }
     }
     await fulfillment(of: [upstream], timeout: 3)
-    for path in ["/api/auth/websocket-ticket/rpc", "/mobile/v1/sync", "/api/settings"] {
+    for path in ["/api/auth/websocket-ticket/rpc", "/api/auth/websocket-ticket/media", "/mobile/v1/sync", "/api/settings"] {
       var request = URLRequest(url: URL(string: origin + path)!)
       request.setValue(cookie, forHTTPHeaderField: "Cookie")
       let (_, response) = try await client.data(for: request)

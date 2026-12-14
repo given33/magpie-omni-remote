@@ -113,6 +113,7 @@ struct T3Health: Sendable {
     var selection: String? { didSet { if oldValue != selection { threadCursor = .init(); projection = nil; children = []; checkpoint = nil } } }
     var problem: String?
     var pairing = false
+    var hostSettings = false
     var pairText = ""
     var automatic: Bool { didSet {
         defaults.set(automatic, forKey: "t3.automatic")
@@ -158,6 +159,11 @@ struct T3Health: Sendable {
         return all
     }
     var active: PairedHost? { nodes.first { $0.host.id == activeHostID } }
+    func displayName(_ node: PairedHost) -> String {
+        let current = rnInitialProps.flatMap { $0.hostId == node.host.id ? $0 : nil }
+        return MagpieNativeSessionAdapter.hostLabel(node.host.name, reported: current?.hostLabel ?? cachedPreview(node)?.hostLabel,
+            fallback: health[node.host.id]?.sync?.environmentId ?? node.hosts.first ?? node.host.id)
+    }
     var sample: T3Health? { activeHostID.flatMap { health[$0] } }
     var writable: Bool { connected != nil && sample?.probe?.upstreamOk == true && sample?.sync?.actions == true && !switching }
     var terminalAllowed: Bool { writable && sample?.sync?.terminal == true }
@@ -488,10 +494,14 @@ struct T3Health: Sendable {
             permissions: state.permissions, initialThreadId: state.initialThreadId)
         if let bytes = try? JSONEncoder().encode(snapshot) { defaults.set(bytes, forKey: rnSnapshotKey(node)) }
     }
-    private func restoreReactNativePreview() {
-        guard let node = active, let bytes = defaults.data(forKey: rnSnapshotKey(node)), bytes.count <= 16 * 1024,
+    private func cachedPreview(_ node: PairedHost) -> RNPreview? {
+        guard let bytes = defaults.data(forKey: rnSnapshotKey(node)), bytes.count <= 16 * 1024,
               let cached = try? JSONDecoder().decode(RNPreview.self, from: bytes), cached.version == 1,
-              cached.hostId == node.host.id, !cached.environmentId.isEmpty,
+              cached.hostId == node.host.id, !cached.environmentId.isEmpty else { return nil }
+        return cached
+    }
+    private func restoreReactNativePreview() {
+        guard let node = active, let cached = cachedPreview(node),
               let base = try? MagpieNativeSessionAdapter.normalizedBase(cached.httpBaseUrl),
               let endpoint = try? T3MobileCore.Endpoint(base.scheme! + "://" + base.host! + (base.port.map { ":" + String($0) } ?? "")),
               node.hosts.contains(where: { (try? T3MobileCore.Endpoint($0)) == endpoint }) else { return }
@@ -504,7 +514,7 @@ struct T3Health: Sendable {
         }
         // The preview starts Hermes immediately; only the authenticated bridge can grant access.
         let previewProps = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: cached.hostId,
-            environmentId: cached.environmentId, hostLabel: node.host.name, httpBaseUrl: base.absoluteString,
+            environmentId: cached.environmentId, hostLabel: MagpieNativeSessionAdapter.hostLabel(node.host.name, reported: cached.hostLabel, fallback: cached.environmentId), httpBaseUrl: base.absoluteString,
             wsUrl: cached.wsUrl, generation: 1, permissions: .init(readOnly: true, actions: false, terminal: false),
             initialThreadId: Wire.threadID(saved, environment: cached.environmentId) ?? cachedThread,
             bottomTabInset: 0, colorScheme: nil)
@@ -574,7 +584,8 @@ struct T3Health: Sendable {
     }
     private func hostAction(_ kind: MagpieHostAction.Kind) {
         switch kind {
-        case .openPairing, .openHostSettings: presentPairing()
+        case .openPairing: presentPairing()
+        case .openHostSettings: hostSettings = true
         case .retryConnection: Task { await retryConnection() }
         case .handoff: Task { await armCheckpoint() }
         }

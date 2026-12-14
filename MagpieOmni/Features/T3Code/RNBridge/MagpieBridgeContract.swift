@@ -57,6 +57,21 @@ struct MagpieBridgeDownloadResponse: Codable, Sendable {
   let mimeType: String?
   let byteLength: Int
 }
+struct MagpieBridgeTransferProgress: Codable, MagpieBridgeEventPayload {
+  enum Direction: String, Codable, Sendable { case download, upload }
+  let requestId: String
+  let hostId: String
+  let generation: Int
+  let direction: Direction
+  let bytesTransferred: Int64
+  let totalBytes: Int64
+  let bytesPerSecond: Double
+  var dictionary: [String: Any] {
+    ["requestId": requestId, "hostId": hostId, "generation": generation,
+     "direction": direction.rawValue, "bytesTransferred": Double(bytesTransferred),
+     "totalBytes": Double(totalBytes), "bytesPerSecond": bytesPerSecond]
+  }
+}
 struct MagpieBridgeUploadRequest: Codable, Sendable {
   let requestId: String
   let hostId: String

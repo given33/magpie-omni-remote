@@ -11,7 +11,9 @@ import { temp, port, mobile, openWs, deadline } from "./helpers.mjs";
 const reads = ["vcs.refreshStatus","vcs.refreshBranch","vcs.listRefs","review.getBranchCommits","review.getDiffPreview","review.getDiffFileContents","projects.readFile","projects.listIgnoredFiles","projects.searchContents","workspace.taskFolder","workspace.listFolders","filesystem.getMetadata","server.discoverSourceControl","server.reportClientActivity","preview.list","subscribePreviewEvents","subscribeDiscoveredLocalServers","device.list","device.detail","subscribeDeviceState","scheduledTasks.subscribe", "server.getUsageSummary", "server.getNpmRelease", "server.getProviderRuntimeModeLimits", "server.getStorageCleanupReport", "server.getDatabaseStorage", "server.getHostResources", "server.getProcessResourceHistory", "server.getResourceTelemetryHistory", "subscribeResourceTelemetry", "workflows.subscribe", "workflows.counts", "workflows.get", "workflows.about", "workflows.getDefinition", "peerLinks.names", "peerLinks.list", "pullRequests.list", "pullRequests.listStats", "pullRequests.filterOptions", "pullRequests.summary", "pullRequests.routing", "pullRequests.routingIdentity", "pullRequests.stack", "pullRequests.linkedThreads", "pullRequests.detail", "pullRequests.preview", "pullRequests.checks", "pullRequests.activity", "pullRequests.reviewGuide", "pullRequests.threadComments", "pullRequests.diffFileContents", "pullRequests.filesViewed", "pullRequests.changeBreakdown", "pullRequests.subscribeRefreshes", "pullRequests.subscribeLinkedThreadRefreshes", "pullRequests.reviewerCandidates", "pullRequests.labelCandidates", "issues.list", "issues.detail", "issues.comments", "issues.templates", "issues.candidates", "issues.linkedThreads", "issueTrackers.list"];
 const writes = ["vcs.switchRef","vcs.createRef","vcs.pull","vcs.init","vcs.createWorktree","vcs.removeWorktree","worktreeSetup.cancel","git.runStackedAction","git.resolvePullRequest","git.preparePullRequestThread","pullRequests.comment","pullRequests.replyToThread","pullRequests.setThreadResolution","pullRequests.setFilesViewed","pullRequests.runAction","pullRequests.generateReviewGuide","pullRequests.invalidate","issues.comment","issues.setState","preview.open","preview.close","preview.resize","scheduledTasks.upsert", "scheduledTasks.setEnabled", "scheduledTasks.delete", "scheduledTasks.runNow"];
 const denied = ["scheduledTasks.rotateWebhookToken", "scheduledTasks.listWebhookDeliveries", "scheduledTasks.getWebhookDelivery", "server.updateSettings", "server.updateProvider", "server.updateServer", "server.signalProcess", "server.runStorageCleanup", "provider.auth.start", "provider.auth.subscribe", "provider.install.start", "secrets.answerRequest", "peerLinks.link", "issueTrackers.connect", "issues.create", "pullRequests.update", "workflows.saveDefinition", "unknown.futureMethod"];
-test("RPC/HTTP page audit: exact read methods work with actions on/off, schedule writes require actions, administration stays denied", async t => {
+reads.push("threadHandoff.options", "peerLinks.threadHistoryPage");
+writes.push("threadHandoff.start", "threadHandoff.cancel", "threadHandoff.adopt");
+test("RPC/HTTP page audit: exact read methods work with actions on/off, schedule and handoff writes require actions, administration stays denied", async t => {
   const h = temp(); t.after(h.clean);
   const upstream = http.createServer((req, res) => res.end("{}"));
   const wss = new WebSocketServer({ server: upstream });
@@ -41,6 +43,15 @@ test("RPC/HTTP page audit: exact read methods work with actions on/off, schedule
       assert.equal((await req(path, "POST")).status, 403, path);
     }
     assert.equal((await req("/api/plugins")).status, 403);
+    for (const method of ["GET", "HEAD"]) {
+      for (const path of ["/api/preview-stream", "/api/preview-stream/download?threadId=thread&tabId=tab"]) {
+        assert.equal((await req(path, method)).status, 200);
+      }
+    }
+    assert.equal((await req("/api/preview-stream/upload", "POST")).status, actions ? 200 : 403);
+    assert.equal((await req("/api/preview-stream/upload", "DELETE")).status, 403);
+    assert.equal((await req("/api/preview-stream-other")).status, 403);
+    assert.equal((await req("/api/preview-stream/%2e%2e/plugins")).status, 400);
     for (const path of ["/api/plugins", "/api/plugin-ext/fixture/panel", "/api/voice/cloud/openai/key", "/api/voice/models/download", "/api/auth/logout", "/api/plugins/install"]) assert.equal((await req(path, "POST")).status, 403, path);
   }
 });
