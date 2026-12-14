@@ -36,7 +36,7 @@ final class MagpieSWRCache: @unchecked Sendable {
         return object
     }
     private static func pick(_ object: [String: Any], _ keys: [String]) -> [String: Any] {
-        Dictionary(uniqueKeysWithValues: keys.compactMap { key in object[key].map { (key, $0) } })
+        Dictionary(keys.compactMap { key in object[key].map { (key, $0) } }, uniquingKeysWith: { _, latest in latest })
     }
     static func data(binding: String, state: StateDTO, providers: ProvidersResponseDTO?, usage30d: UsageDTO?, groups: GroupsResponseDTO?) throws -> Data {
         let stateObject = object(state)

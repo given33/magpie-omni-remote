@@ -5,6 +5,26 @@ import XCTest
 @testable import MagpieOmni
 
 final class T3DomainTests: XCTestCase {
+    @MainActor func testImmediateRecoveryWithoutCheckpointAndNoSwitchOnSecurityErrors() async throws {
+        let (desk, _) = try fixture(.local, .cloud), (cloud, sync) = try fixture(.cloud, .local)
+        let endpoint = try T3MobileCore.Endpoint("peer.invalid")
+        let failures: [Error] = [T3LinkError.status(502), URLError(.timedOut), T3LinkError.status(401),
+                                 T3LinkError.pinRejected("fixture", 1), PairError.identity]
+        for (index, error) in failures.enumerated() {
+            let domain = "T3DomainTests." + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: domain)); defer { defaults.removePersistentDomain(forName: domain) }
+            let failure = T3Health.failure(error)
+            let store = T3DomainStore(defaults: defaults, loadPairs: { [desk] }, loadGrants: { [desk.host.id: cloud] },
+                bridgeCoordinator: MagpieOmniBridgeCoordinator(), measure: { node in
+                    node == desk ? failure : T3Health(probe: Probe(endpoint: endpoint, latencyMs: 5, upstreamOk: true), sync: sync, lost: false)
+                })
+            store.automatic = true; store.selection = "local-thread"
+            _ = await store.refresh(desk); await store.recoverUnavailableHost()
+            XCTAssertEqual(store.activeHostID, index < 2 ? cloud.host.id : desk.host.id)
+            XCTAssertEqual(failure.revoked, index == 2)
+            if index < 2 { XCTAssertNil(store.selection) }
+        }
+    }
     @MainActor func testConcurrentRefreshSharesTheProbeAndReusesItsFreshSuccess() async throws {
         actor Measurement {
             var calls = 0

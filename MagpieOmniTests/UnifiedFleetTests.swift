@@ -97,7 +97,8 @@ final class UnifiedFleetTests: XCTestCase {
 
     func testTopologyUsesSelectedNodesAndUniqueHealthyFamilyPeers() {
         let desktops = OmniDomain.allCases.map { node(.desktop, .online, family: family, service: $0) }
-        let ids = Dictionary(uniqueKeysWithValues: desktops.map { ($0.service, $0.id) })
+        let ids = Dictionary(desktops.map { ($0.service, $0.id) }, uniquingKeysWith: { _, latest in latest })
+        XCTAssertEqual(ids.count, desktops.count)
         let peers = [node(.cloud, .online, family: family), node(.cloud, .degraded, family: family, service: .dsh),
                      node(.cloud, .online, family: UUID(), service: .t3code)]
         let summary = OmniTopologySummary(nodes: desktops + peers, activeIDs: ids)

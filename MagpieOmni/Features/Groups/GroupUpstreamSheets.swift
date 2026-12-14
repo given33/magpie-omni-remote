@@ -177,11 +177,11 @@ struct RoutingSavingsSummaryCard: View {
     }
 
     private func dailySavingsSparkline(_ days: [DaySavedDTO]) -> some View {
-        let slice = Array(days.suffix(14))
+        let slice = days.suffix(14).filter { $0.saved.isFinite }
         let maxVal = max(slice.map(\.saved).max() ?? 0, 0.001)
         return HStack(alignment: .bottom, spacing: 3) {
             ForEach(slice) { d in
-                let ratio = CGFloat(d.saved / maxVal)
+                let ratio = CGFloat(max(0, d.saved) / maxVal)
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .fill(d.saved > 0 ? MagpieTheme.green.opacity(0.75) : MagpieTheme.pill)
                     .frame(maxWidth: .infinity)
@@ -303,7 +303,7 @@ struct GroupMiniTokenChart: View {
     let series: [Int64]
 
     private var last7Total: Int64 {
-        series.suffix(7).reduce(0, +)
+        series.suffix(7).reduce(0) { total, value in total + min(max(0, value), Int64.max - total) }
     }
 
     var body: some View {

@@ -73,7 +73,7 @@ struct AgentModelsView: View {
     }
 
     private var orderedModels: [AgentModelDTO] {
-        let byID = Dictionary(uniqueKeysWithValues: filteredModels.map { ($0.id, $0) })
+        let byID = Dictionary(filteredModels.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let order = viewModel.orderedList(visibleIDs: [])
         return order.compactMap { byID[$0] }
     }

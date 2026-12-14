@@ -103,7 +103,7 @@ public struct Transcript: Equatable, Sendable {
         }
     }
     public mutating func merge(_ records: [JSON]) {
-        var map = Dictionary(uniqueKeysWithValues: events.map { ($0.id, $0) })
+        var map = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         for record in records where record["type"].string == "event" {
             let event = TimelineEvent(record["event"]); map[event.id] = event
         }

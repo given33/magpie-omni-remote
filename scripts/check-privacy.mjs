@@ -16,6 +16,8 @@ const publicOrigins = new Map([
   ['hosts/dsh-mobile-link/test/deployment-ref.test.mjs', ['api.github.com']],
   ['hosts/dsh-mobile-link/test/mobile-office.test.mjs', ['schemas.openxmlformats.org', 'schemas.microsoft.com']],
   ['hosts/dsh-mobile-link/test/relay/relay.mjs', ['api.push.apple.com', 'api.sandbox.push.apple.com']],
+  ['hosts/t3-mobile-link/lib/task-bark.mjs', ['api.day.app']],
+  ['hosts/t3-mobile-link/test/task-bark.test.mjs', ['api.day.app']],
 ]);
 const allowedIP = ip => ['127.0.0.1', '0.0.0.0'].includes(ip) || /^(?:192\.0\.2|198\.51\.100|203\.0\.113)\./.test(ip);
 const findings = new Set(auditBrownfield());

@@ -60,6 +60,7 @@ struct T3SettingsView: View {
                         .foregroundStyle(probeOK == true ? MagpieTheme.green : MagpieTheme.red)
                 }
             }
+            if let host = store.activeHostID { T3BarkSection().id(host) }
             Section("T3 节点") { Toggle("断线后自动切换", isOn: $store.automatic); Button("切换节点与查看租约") { handoff = true } }
             Button("撤销配对", role: .destructive) { revoke = true }
             if let problem {
@@ -75,5 +76,48 @@ struct T3SettingsView: View {
                 catch { if !Task.isCancelled { problem = error.localizedDescription } }
             } }
         } }
+    }
+}
+
+private struct T3BarkSection: View {
+    @Environment(T3DomainStore.self) private var store
+    @State private var server = ""
+    @State private var deviceKey = ""
+    @State private var status: T3NotificationStatus?
+    @State private var busy = false
+    @State private var message: String?
+
+    var body: some View {
+        Section {
+            TextField("Bark 服务器（留空使用官方服务）", text: $server)
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            SecureField("Device Key", text: $deviceKey)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("保存并启用") { Task { await update("save") } }
+            Button("发送测试通知") { Task { await update("test") } }.disabled(status?.enabled != true)
+            Button("停用", role: .destructive) { Task { await update("disable") } }.disabled(status?.enabled != true)
+            if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+        } header: { Text("任务完成 Bark 通知") } footer: {
+            Text("仅发送任务状态，不发送会话内容。更换服务器时需重新输入 Device Key。")
+        }
+        .disabled(busy || store.switching)
+        .task { await update(nil) }
+    }
+
+    private func update(_ operation: String?) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await store.taskNotifications(operation: operation,
+                server: operation == "save" ? server.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+                deviceKey: operation == "save" ? deviceKey.trimmingCharacters(in: .whitespacesAndNewlines) : "")
+            status = result; server = result.barkServer; deviceKey = ""
+            if operation == "test" { message = "测试通知已发送" }
+            else if result.enabled {
+                message = result.deliveryFailed ? "上次发送失败，请检查配置" : result.listening ? "已启用" : "已启用，正在连接任务服务"
+            } else { message = result.legacyAvailable ? "可留空保存以沿用此宿主已有的通知配置" : "未启用" }
+        } catch is CancellationError { return }
+        catch { message = "操作失败，请检查宿主插件、权限和 Bark 配置" }
     }
 }

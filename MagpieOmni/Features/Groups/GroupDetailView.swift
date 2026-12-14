@@ -436,7 +436,7 @@ struct GroupDetailView: View {
     // MARK: - 成员
     private func membersSection(_ group: GroupDTO) -> some View {
         let orderedIDs = group.orderedMembers
-        let infoByID = Dictionary(uniqueKeysWithValues: (group.memberInfo ?? []).map { ($0.id, $0) })
+        let infoByID = Dictionary((group.memberInfo ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let matchedSet = Set(group.matched ?? [])
         let resolvedMembers: [GroupMemberDTO] = orderedIDs.map { id in
             if let info = infoByID[id] {

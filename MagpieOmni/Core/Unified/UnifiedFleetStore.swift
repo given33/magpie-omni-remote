@@ -70,7 +70,7 @@ struct OmniTopologySummary {
     }
     init(nodes: [FleetNode], activeIDs: [OmniDomain: UUID]) {
         let current = nodes.filter { activeIDs[$0.service] == $0.id }
-        active = Dictionary(uniqueKeysWithValues: current.map { ($0.service, $0) })
+        active = Dictionary(current.map { ($0.service, $0) }, uniquingKeysWith: { _, latest in latest })
         readyDomains = Set(current.filter { source in
             guard let family = source.familyID else { return false }
             let peers = nodes.filter { $0.service == source.service && $0.familyID == family && $0.role != source.role }

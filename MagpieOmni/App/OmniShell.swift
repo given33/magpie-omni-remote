@@ -130,6 +130,7 @@ struct OmniShell: View {
             guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
                   let node = t3.active else { return }
             _ = await t3.refresh(node)
+            await t3.recoverUnavailableHost()
         }
         .task(id: SyncKey(nodes: t3.nodes, foreground: scene == .active)) {
             guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
@@ -155,7 +156,7 @@ struct OmniShell: View {
                 async let t3Refresh: Void = fleet.refresh(using: t3Adapter)
                 await fleet.refresh(using: peerAdapter)
                 await t3Refresh
-                if !Task.isCancelled, let next = t3.automaticTarget() { await fleet.select(next, using: t3Adapter, manual: false) }
+                if !Task.isCancelled { await t3.recoverUnavailableHost() }
                 await magpieRefresh
                 if !Task.isCancelled, dshID == dsh.activeID, dsh.automatic {
                     await fleet.considerHandoff(from: dshID, onLAN: false, userSelected: nil, using: peerAdapter,

@@ -8,12 +8,16 @@ struct T3ReactNativeTabView: UIViewRepresentable {
     var host: T3ReactNativeHost = .shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.magpieFloatingBarHeight) private var floatingBarHeight
 
     func makeUIView(context: Context) -> T3ReactNativeContainerView {
-        T3ReactNativeContainerView(host: host, initialProps: initialProps)
+        T3ReactNativeContainerView(host: host, initialProps: initialProps, floatingBarHeight: floatingBarHeight)
     }
 
     func updateUIView(_ uiView: T3ReactNativeContainerView, context: Context) {
+        let floatingBarChanged = uiView.floatingBarHeight != floatingBarHeight
+        uiView.floatingBarHeight = floatingBarHeight
+        if uiView.window != nil && (floatingBarChanged || floatingBarHeight > 0) { uiView.layoutIfNeeded() }
         let scheme = colorScheme == .dark ? "dark" : "light"
         let props = initialProps.updating(bottomTabInset: uiView.measuredBottomTabInset, colorScheme: scheme)
         host.update(initialProps: props)
@@ -30,9 +34,15 @@ struct T3ReactNativeTabView: UIViewRepresentable {
 final class T3ReactNativeContainerView: UIView {
     private let host: T3ReactNativeHost
     private(set) var measuredBottomTabInset: CGFloat = 0
+    var floatingBarHeight: CGFloat {
+        didSet {
+            if oldValue != floatingBarHeight { setNeedsLayout() }
+        }
+    }
 
-    init(host: T3ReactNativeHost, initialProps: T3ReactNativeHost.InitialProps) {
+    init(host: T3ReactNativeHost, initialProps: T3ReactNativeHost.InitialProps, floatingBarHeight: CGFloat = 0) {
         self.host = host
+        self.floatingBarHeight = floatingBarHeight
         if let existing = host.initialProps,
            existing.hostId == initialProps.hostId,
            existing.generation == initialProps.generation {
@@ -68,8 +78,13 @@ final class T3ReactNativeContainerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if window != nil && host.activeContainer !== self { attach() }
-        guard let window else { return }
-        let rootFrame = convert(bounds, to: window)
+        guard let window, host.activeContainer === self else { return }
+        let frame = convert(bounds, to: window)
+        let bottomWindowGap = max(0, window.bounds.maxY - frame.maxY)
+        let surface = host.surfaceViewController.view!
+        let target = CGRect(origin: bounds.origin, size: CGSize(width: bounds.width, height: bounds.height + bottomWindowGap))
+        if surface.frame != target { surface.frame = target }
+        let rootFrame = surface.convert(surface.bounds, to: window)
         let tabBar = host.surfaceViewController.tabBarController?.tabBar
         let barFrame: CGRect?
         if let tabBar, !tabBar.isHidden, tabBar.alpha > 0, tabBar.window === window {
@@ -80,7 +95,7 @@ final class T3ReactNativeContainerView: UIView {
         let scale = window.screen.scale
         let overlap = Self.bottomOverlap(root: rootFrame, window: window.bounds,
                                          windowSafeBottom: window.safeAreaInsets.bottom, tabBar: barFrame)
-        let inset = ceil(overlap * scale) / scale
+        let inset = ceil(max(overlap, floatingBarHeight + window.safeAreaInsets.bottom) * scale) / scale
         if inset != measuredBottomTabInset {
             measuredBottomTabInset = inset
             host.updateLayout(bottomTabInset: inset)

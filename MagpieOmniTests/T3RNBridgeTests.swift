@@ -293,8 +293,7 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
       ("environment", #"{"environmentId":"env","orchestrationProtocolVersion":1}"#),
       ("sync", sync.replacingOccurrences(of: #""id":"host""#, with: #""id":"foreign""#)),
       ("sync", sync.replacingOccurrences(of: #""environmentId":"env""#, with: #""environmentId":"foreign""#)),
-      ("sync", sync.replacingOccurrences(of: #""ok":true"#, with: #""ok":false"#)),
-      ("sync", sync.replacingOccurrences(of: #""upstreamOk":true"#, with: #""upstreamOk":false"#))
+      ("sync", sync.replacingOccurrences(of: #""ok":true"#, with: #""ok":false"#))
     ]
     for (rejected, response) in rejectedResponses {
       let network = adapter { request in
@@ -304,6 +303,16 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
       do { _ = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env"); XCTFail("invalid identity accepted") }
       catch { XCTAssertEqual(error as? MagpieBridgeError, .identityRejected) }
       let state = await network.getHostState(); XCTAssertNil(state); await network.deactivate()
+    }
+    for status in [0, 200, 401, 502] {
+      let network = adapter { request in
+        guard request.request.url?.lastPathComponent == "sync" else { Self.bootstrap(request); return }
+        if status == 0 { request.client?.urlProtocol(request, didFailWithError: URLError(.timedOut)) }
+        else { request.reply(sync.replacingOccurrences(of: #""upstreamOk":true"#, with: #""upstreamOk":false"#), status: status) }
+      }
+      do { _ = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env"); XCTFail("accepted unhealthy host") }
+      catch { XCTAssertEqual(error as? MagpieBridgeError, status == 200 ? .unavailable : status == 401 ? .permissionDenied : .transportFailed) }
+      await network.deactivate()
     }
     let started = expectation(description: "generation pending"); started.expectedFulfillmentCount = 3
     let barrier = RNBridgeHandshakeBarrier(started); let network = adapter { barrier.accept($0) }
@@ -633,7 +642,7 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let key = "t3.rnPreview." + Fingerprint.digest(Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
     let bytes = Data(#"{"version":1,"hostId":"host","environmentId":"env","hostLabel":"Fixture","httpBaseUrl":"https://host.invalid/","wsUrl":"wss://host.invalid/ws","permissions":{"readOnly":false,"actions":true,"terminal":false},"initialThreadId":"thread-a"}"#.utf8)
     defaults.set(bytes, forKey: key)
-    let started = expectation(description: "background authentication requests started without a probe")
+    let started = expectation(description: "background authentication uses the winning route")
     started.expectedFulfillmentCount = 3
     let barrier = RNBridgeHandshakeBarrier(started)
     RNBridgeURLProtocol.install { request in barrier.accept(request) }
@@ -641,9 +650,15 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
       config.protocolClasses = [RNBridgeURLProtocol.self]
       return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     })
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let permissions = RNBridgePermissionState()
     let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
-      bridgeCoordinator: coordinator, measure: { _ in .unknown })
+      bridgeCoordinator: coordinator, measure: { _ in permissions.health(endpoint: endpoint) })
     let preview = try XCTUnwrap(store.rnInitialProps)
+    XCTAssertThrowsError(try coordinator.notifyFirstPaint(.init(hostId: "foreign", generation: 1)))
+    try coordinator.notifyFirstPaint(.init(hostId: host.host.id, generation: 1))
+    XCTAssertTrue(store.painted); XCTAssertNil(coordinator.getHostState())
+    coordinator.eventSink = { name, data in if name == "hostStateChanged" { XCTAssertNotEqual(data, Data("null".utf8)) } }
     XCTAssertEqual(preview.initialThreadId, "thread-a")
     XCTAssertEqual(preview.permissions, .init(readOnly: true, actions: false, terminal: false))
     XCTAssertFalse(store.ready); XCTAssertNil(store.sample)
@@ -664,6 +679,8 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let verified = try XCTUnwrap(store.rnInitialProps)
     XCTAssertTrue(store.ready); XCTAssertTrue(verified.permissions.actions)
     XCTAssertGreaterThan(verified.generation, preview.generation)
+    XCTAssertTrue(store.painted); XCTAssertEqual(verified.initialThreadId, "thread-a")
+    XCTAssertThrowsError(try coordinator.notifyFirstPaint(.init(hostId: host.host.id, generation: 1)))
     XCTAssertEqual(coordinator.getHostState(), verified)
     let disk = try XCTUnwrap(defaults.data(forKey: key))
     let text = String(decoding: disk, as: UTF8.self).lowercased()

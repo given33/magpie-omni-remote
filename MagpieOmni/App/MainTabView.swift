@@ -126,7 +126,7 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
     var destination: some View {
         switch self {
         case .agents: MagpiePageGate { AgentsView() }
-        case .sessions: T3RootView().ignoresSafeArea(.keyboard, edges: .bottom)
+        case .sessions: T3RootView()
         case .library: MagpiePageGate { LibraryView() }
         case .providers: MagpiePageGate { ProvidersView() }
         case .loop: LoopCenterView()
@@ -136,7 +136,7 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
         case .usage: MagpiePageGate { UsageView() }
         case .masking: MagpiePageGate { MaskingView() }
         case .plugins: MagpiePageGate { PluginsView() }
-        case .settings: SettingsView()
+        case .settings: ServerNavigationRoot { SettingsView() }
         case .about: AboutView()
         case .more: MoreView()
         }
@@ -154,7 +154,7 @@ private struct MagpiePageGate<Content: View>: View {
 
     var body: some View {
         if app.state != nil {
-            content().id(app.activeID)
+            ServerNavigationRoot { content() }
         } else if app.phase == .loading || app.activationInFlight {
             VStack(spacing: 12) {
                 ProgressView()
@@ -167,6 +167,34 @@ private struct MagpiePageGate<Content: View>: View {
             ConnectionListView()
         }
     }
+}
+
+private struct ServerNavigationRoot<Content: View>: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.magpieEmbeddedNavigation) private var embedded
+    @State private var navPath = NavigationPath()
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if embedded {
+            content()
+        } else {
+            NavigationStack(path: $navPath) {
+                content()
+                    .environment(\.magpieEmbeddedNavigation, true)
+                    .id(app.activeID)
+            }
+            .onChange(of: app.activeID) { _, _ in
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { navPath = NavigationPath() }
+            }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var magpieFloatingBarHeight: CGFloat = 0
 }
 
 // MARK: - 底部 TabBar 自定义存储中心
@@ -256,6 +284,9 @@ final class TabStore {
 // Each destination owns its NavigationStack. Keep pinned stacks mounted when changing tabs.
 struct MainTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var keyboardVisible = false
+    @ScaledMetric(relativeTo: .caption2) private var barHeight: CGFloat = 58
     @State private var store = TabStore.shared
     @State private var selection = TabStore.shared.restoredSelection()
 
@@ -290,7 +321,6 @@ struct MainTabView: View {
                 }
             }
         }
-        .ignoresSafeArea(selection == .sessions ? .keyboard : [], edges: .bottom)
         .onChange(of: selection) { _, page in store.saveSelection(page) }
         .tint(MagpieTheme.accent)
     }
@@ -308,12 +338,59 @@ struct MainTabView: View {
             .tabBarMinimizeBehavior(selection == .sessions ? .never : .onScrollDown)
         } else {
             TabView(selection: compactSelection) {
-                ForEach(store.pinnedTabs) { page in
-                    page.destination.tabItem { Label(page.shortTitle, systemImage: page.icon) }.tag(page)
+                ForEach(store.pinnedTabs + [.more]) { page in
+                    page.destination
+                        .safeAreaPadding(.bottom, page == .sessions || keyboardVisible ? 0 : barHeight + 12)
+                        .environment(\.magpieFloatingBarHeight, barHeight + 6)
+                        .toolbar(.hidden, for: .tabBar)
+                        .tag(page)
                 }
-                MoreView().tabItem { Label(AppPage.more.shortTitle, systemImage: AppPage.more.icon) }.tag(AppPage.more)
+            }
+            .overlay(alignment: .bottom) {
+                if !keyboardVisible {
+                    floatingBar.padding(.bottom, 6).transition(.opacity)
+                }
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                let screen = UIScreen.main
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    keyboardVisible = frame.minY < screen.bounds.maxY && frame.height > 0
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+        }
+    }
+
+    private var floatingBar: some View {
+        HStack(spacing: 0) {
+            ForEach(store.pinnedTabs + [.more]) { page in
+                let selected = compactSelection.wrappedValue == page
+                Button {
+                    guard !selected else { return }
+                    MagpieHaptics.selection()
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { selection = page }
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: page.icon).font(.title3.weight(.medium))
+                        Text(page.shortTitle).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .foregroundStyle(selected ? MagpieTheme.accent : MagpieTheme.textPrimary)
+                    .background(MagpieTheme.accent.opacity(selected ? 0.13 : 0), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .padding(4)
+        .frame(maxWidth: 460, minHeight: barHeight, maxHeight: barHeight)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.38), lineWidth: 0.7))
+        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+        .padding(.horizontal, 14)
     }
 
     private var compactSelection: Binding<AppPage> {

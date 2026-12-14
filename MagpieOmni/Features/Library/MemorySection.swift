@@ -31,7 +31,7 @@ struct MemorySection: View {
         }
         // 语义排序优先；否则固定在前、最近更新在前。
         if !viewModel.rankedIDs.isEmpty {
-            let order = Dictionary(uniqueKeysWithValues: viewModel.rankedIDs.enumerated().map { ($1, $0) })
+            let order = Dictionary(viewModel.rankedIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
             list.sort { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
         } else {
             list.sort {

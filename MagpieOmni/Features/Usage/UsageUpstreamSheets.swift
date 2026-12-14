@@ -186,7 +186,9 @@ private struct QuotaHistorySeriesRow: View {
         guard let arr = raw.objectValue?["points"]?.arrayValue else { return [] }
         return arr.enumerated().compactMap { idx, item in
             let used = item.double("used") ?? 0
+            guard used.isFinite else { return nil }
             let pct = used <= 1.0 ? (1.0 - used) * 100.0 : max(0, 100.0 - used)
+            guard pct.isFinite else { return nil }
             return (idx, max(0, min(100, pct)))
         }
     }

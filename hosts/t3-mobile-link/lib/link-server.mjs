@@ -1,5 +1,6 @@
 import { magpieConfig, magpiePayload } from "./magpie.mjs";
 import { Relay } from "./sync/handoff.mjs";
+import { TaskBark } from "./task-bark.mjs";
 import { injectShell } from "./mobile-shell.mjs";
 import https from "node:https";
 import { createRequire } from "node:module";
@@ -94,6 +95,7 @@ export class LinkServer {
     this.devices = new Devices(this.dir);
     this.relay = new Relay(ctx, initial.taskSync, undefined, () => this.cfg.enabled && this.cfg.actions);
     this.proxy = new Proxy(ctx, (threadId) => this.relay.mayWrite(threadId));
+    this.bark = new TaskBark(this);
     this.pair = new PairCode();
     this.helloLimit = new Limit(90, 60000);
     this.pairLimit = new Limit(100, 60000);
@@ -221,6 +223,7 @@ export class LinkServer {
     }, 24 * 60 * 60 * 1000).unref();
     s.once("close", () => clearInterval(renew));
     this.server = s;
+    this.bark.start();
     this.pair.refresh();
   }
   validate(req, d, cfg) {
@@ -246,6 +249,7 @@ export class LinkServer {
       const before = this.cfg,
         next = config({ ...before, ...patch });
       this.cfg = next;
+      this.bark.stop();
       this.proxy.invalidate();
       try {
         if (next.enabled) await this.start();
@@ -257,6 +261,8 @@ export class LinkServer {
         if (!before.enabled) await this.stop();
         else await this.start();
         throw e;
+      } finally {
+        this.bark.start();
       }
     });
     this.queue = run.catch(() => {});
@@ -264,10 +270,12 @@ export class LinkServer {
   }
   revoke(id) {
     this.devices.revoke(id);
+    this.bark.remove(id);
     this.tickets.delete(id);
     this.proxy.invalidate(id);
   }
   async stop() {
+    this.bark.stop();
     this.proxy.invalidate();
     this.pair.code = null;
     this.devices.cookies.clear();
@@ -318,7 +326,17 @@ export class LinkServer {
         ...this.devices.add(b.name ?? b.deviceName),
       });
     }
-    const d = this.devices.auth(req.headers, path === "/mobile/v1/web-session");
+    const notifications = path === "/mobile/v1/task-notifications";
+    const d = this.devices.auth(req.headers, notifications || path === "/mobile/v1/web-session");
+    if (notifications) {
+      if (!this.cfg.actions) throw new HttpError(403, "Device authorization required");
+      if (m === "GET") return send(res, 200, this.bark.status(d.id));
+      if (m !== "POST") throw new HttpError(405, "Method not allowed");
+      const cfg = this.cfg;
+      const input = await body(req);
+      this.validate(req, d, cfg);
+      return send(res, 200, await this.bark.configure(d.id, input));
+    }
     if (path === "/mobile/v1/magpie" && m === "GET") {
       this.magpieLimit.take(d.id);
       if (!this.cfg.actions) throw new HttpError(403, "Read-only device");

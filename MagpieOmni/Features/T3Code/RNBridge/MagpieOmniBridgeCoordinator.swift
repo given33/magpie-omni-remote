@@ -12,6 +12,12 @@ import T3MobileCore
   private let sessionFactory: MagpieNativeSessionAdapter.SessionFactory
   private let dictation: MagpieDictationBridgeAdapter
   private var activeState: MagpieHostInitialProps?
+  private var preview: MagpieSessionHandle?
+  func preparePreview(_ props: MagpieHostInitialProps) {
+    guard activeState == nil, props.generation == 1, props.permissions.readOnly,
+          !props.permissions.actions, !props.permissions.terminal else { return }
+    preview = MagpieSessionHandle(hostId: props.hostId, generation: props.generation)
+  }
   private(set) var paintedSession: MagpieSessionHandle?
   private var activationRevision = 0
   private lazy var network = MagpieNativeSessionAdapter(credentials: credentialProvider, sessionFactory: sessionFactory,
@@ -44,17 +50,19 @@ import T3MobileCore
       initialThreadId: String? = nil, bottomTabInset: Double = 0, colorScheme: String? = nil) async throws -> MagpieHostInitialProps {
     activationRevision += 1
     let revision = activationRevision
-    activeState = nil; dictation.cancelAll(); paintedSession = nil
-    emitHostState(nil)
+    let upgrading = preview?.hostId == hostId && activeState == nil
+    activeState = nil; dictation.cancelAll()
+    if !upgrading { preview = nil; paintedSession = nil; emitHostState(nil) }
     let state = try await network.activateHost(hostId: hostId, httpBaseUrl: httpBaseUrl, environmentId: environmentId,
       initialThreadId: initialThreadId, bottomTabInset: bottomTabInset, colorScheme: colorScheme)
-    guard activationRevision == revision else { throw MagpieBridgeError.staleGeneration }
+    guard activationRevision == revision, !Task.isCancelled else { throw MagpieBridgeError.staleGeneration }
+    preview = nil
     activeState = state
     emitHostState(state)
     return state
   }
   func deactivate() async {
-    activationRevision += 1; activeState = nil; dictation.cancelAll(); paintedSession = nil
+    activationRevision += 1; activeState = nil; preview = nil; dictation.cancelAll(); paintedSession = nil
     emitHostState(nil)
     await network.deactivate()
   }
@@ -110,7 +118,8 @@ import T3MobileCore
     onRouteChanged?(request)
   }
   func notifyFirstPaint(_ request: MagpieSessionHandle) throws {
-    guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+    guard matches(request.hostId, request.generation) ||
+      (preview?.hostId == request.hostId && preview?.generation == request.generation) else { throw MagpieBridgeError.staleGeneration }
     paintedSession = request
     onFirstPaint?(request)
   }

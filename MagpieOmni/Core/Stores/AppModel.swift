@@ -205,7 +205,7 @@ final class AppModel {
     func applyAgentOrder(_ order: [String], from source: MagpieAPIClient? = nil) {
         if let source, source !== client { return }
         guard var current = state?.agents, !current.isEmpty else { return }
-        let byID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
+        let byID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         var seen = Set<String>()
         var sorted: [AgentDTO] = []
         for id in order where seen.insert(id).inserted {

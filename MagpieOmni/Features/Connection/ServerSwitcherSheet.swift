@@ -11,14 +11,15 @@ struct ServerSwitcherSheet: View {
     @State private var showingAdd = false
     @State private var editing: Connection?
     @State private var switchingID: UUID?
+    @State private var presentedActiveID: UUID?
     @State private var errorMessage: String?
 
     private var activeConnection: Connection? {
-        connections.first { $0.id == app.activeID }
+        connections.first { $0.id == presentedActiveID }
     }
 
     private var others: [Connection] {
-        connections.filter { $0.id != app.activeID }
+        connections.filter { $0.id != presentedActiveID }
     }
 
     var body: some View {
@@ -40,7 +41,7 @@ struct ServerSwitcherSheet: View {
                             } label: {
                                 serverRow(connection, active: false)
                             }
-                            .buttonStyle(MagpiePressableStyle())
+                            .buttonStyle(.plain)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
                                     delete(connection)
@@ -69,7 +70,7 @@ struct ServerSwitcherSheet: View {
                             .font(.subheadline.weight(.medium))
                             .frame(minHeight: 44)
                     }
-                    .buttonStyle(MagpiePressableStyle())
+                    .buttonStyle(.plain)
                     .foregroundStyle(MagpieTheme.accent)
                 }
 
@@ -111,6 +112,9 @@ struct ServerSwitcherSheet: View {
             }
         }
         .interactiveDismissDisabled(switchingID != nil)
+        .onChange(of: app.activeID, initial: true) { _, id in
+            if switchingID == nil { presentedActiveID = id }
+        }
     }
 
     private func serverRow(_ connection: Connection, active: Bool) -> some View {
@@ -177,10 +181,11 @@ struct ServerSwitcherSheet: View {
             let switched = await app.activate(
                 id: id, name: name, urlString: urlString, fingerprint: fingerprint
             )
-            switchingID = nil
             if switched {
                 dismiss()
             } else {
+                switchingID = nil
+                presentedActiveID = app.activeID
                 errorMessage = app.errorMessage ?? String(localized: "无法连接到这个服务器。")
             }
         }

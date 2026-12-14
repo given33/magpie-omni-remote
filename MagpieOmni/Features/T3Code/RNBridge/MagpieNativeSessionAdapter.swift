@@ -8,6 +8,8 @@ import T3MobileCore
 final class MagpiePinnedSessionDelegate: NSObject, URLSessionWebSocketDelegate, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
   let policy: T3PinPolicy
   private let workerLock = NSLock()
+  private var rejectedTrust = false
+  var trustFailed: Bool { workerLock.withLock { rejectedTrust } }
   private var workers: [ObjectIdentifier: FileTransferWorker] = [:]
   fileprivate func register(_ worker: FileTransferWorker, for task: URLSessionTask) {
     workerLock.withLock { workers[ObjectIdentifier(task)] = worker }
@@ -43,11 +45,13 @@ final class MagpiePinnedSessionDelegate: NSObject, URLSessionWebSocketDelegate, 
   func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                   completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
     let decision = policy.decision(for: challenge)
+    if decision.0 == .cancelAuthenticationChallenge { workerLock.withLock { rejectedTrust = true } }
     completionHandler(decision.0, decision.1)
   }
   func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
                   completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
     let decision = policy.decision(for: challenge)
+    if decision.0 == .cancelAuthenticationChallenge { workerLock.withLock { rejectedTrust = true } }
     completionHandler(decision.0, decision.1)
   }
   func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -239,7 +243,7 @@ actor MagpieNativeSessionAdapter {
   private let emit: EventSink
   private let directEmit: DirectEventSink?
   private var webProxy: MagpieWebProxyServer?
-  private var generation = 0
+  private var generation = 1
   private var state: MagpieHostInitialProps?
   private var selectedHost: PairedHost?
   private var base: URL?
@@ -398,7 +402,8 @@ actor MagpieNativeSessionAdapter {
       try hello.verify(node.host, pin: node.fingerprint)
       guard descriptor.environmentId == environmentId, descriptor.orchestrationProtocolVersion == 2 else { throw MagpieBridgeError.identityRejected }
       try sync.verify(node.host)
-      guard sync.ok, sync.upstreamOk, sync.environmentId == environmentId, generation == active else { throw MagpieBridgeError.identityRejected }
+      guard sync.ok, sync.environmentId == environmentId, generation == active else { throw MagpieBridgeError.identityRejected }
+      guard sync.upstreamOk else { throw MagpieBridgeError.unavailable }
       serverClock = (Double(sync.serverTimeMs), ProcessInfo.processInfo.systemUptime)
       let permissions = MagpieHostPermissions(readOnly: !sync.actions, actions: sync.actions, terminal: sync.actions && sync.terminal)
       var ws = URLComponents(url: try Self.endpointURL(scopedBase, "/ws"), resolvingAgainstBaseURL: false)!
@@ -412,7 +417,13 @@ actor MagpieNativeSessionAdapter {
       await send("hostStateChanged", props)
       return props
     } catch {
-      if generation == active { cancelCurrent() }
+      guard generation == active else { throw MagpieBridgeError.staleGeneration }
+      let rejected = delegate?.trustFailed == true
+      cancelCurrent()
+      if Task.isCancelled { throw MagpieBridgeError.cancelled }
+      if rejected { throw MagpieBridgeError.identityRejected }
+      if let failure = error as? MagpieBridgeError, [.transportFailed, .unavailable, .permissionDenied].contains(failure) { throw failure }
+      if T3Health.failure(error).lost { throw MagpieBridgeError.transportFailed }
       throw MagpieBridgeError.identityRejected
     }
   }
@@ -502,7 +513,7 @@ actor MagpieNativeSessionAdapter {
     let pair: (Data, URLResponse) = try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         let completion: @Sendable (Data?, URLResponse?, Error?) -> Void = { bytes, response, error in
-          if error != nil { continuation.resume(throwing: MagpieBridgeError.transportFailed) }
+          if let error { continuation.resume(throwing: error) }
           else if let response { continuation.resume(returning: (bytes ?? Data(), response)) }
           else { continuation.resume(throwing: MagpieBridgeError.transportFailed) }
         }
@@ -515,11 +526,11 @@ actor MagpieNativeSessionAdapter {
   }
   private func decode<T: Decodable & Sendable>(path: String, method: String, authenticated: Bool, generation: Int) async throws -> T {
     guard let base else { throw MagpieBridgeError.unavailable }
-    let request = try makeRequest(url: Self.endpointURL(base, path), method: method, headers: nil, authenticated: authenticated)
+    let request = try makeRequest(url: Self.endpointURL(base, path), method: method, headers: nil, authenticated: authenticated, timeoutMs: 5_000)
     let result = try await data(request, id: UUID().uuidString, generation: generation)
-    guard result.1.statusCode == 200 else { throw MagpieBridgeError.transportFailed }
-    do { return try JSONDecoder().decode(T.self, from: result.0) }
-    catch { throw MagpieBridgeError.transportFailed }
+    if result.1.statusCode == 401 { throw MagpieBridgeError.permissionDenied }
+    guard result.1.statusCode == 200 else { throw T3LinkError.status(result.1.statusCode) }
+    return try JSONDecoder().decode(T.self, from: result.0)
   }
   func prepareWebSurface(_ request: MagpieWebSurfaceRequest) async throws -> MagpieWebSurfaceResponse {
     let current = try ensure(request.hostId, request.generation)

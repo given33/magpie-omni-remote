@@ -29,6 +29,60 @@ final class MoreNavigationAndServerSwitchTests: XCTestCase {
         XCTAssertFalse(more.contains("magpieZoomDestination"))
         XCTAssertFalse(more.contains("magpieZoomSource"))
         XCTAssertTrue(more.contains(".onChange(of: app.activeID)"))
+        let tabs = try source("MagpieOmni/App/MainTabView.swift")
+        XCTAssertFalse(tabs.contains("content().id(app.activeID)"))
+        XCTAssertTrue(tabs.contains("NavigationStack(path: $navPath)"))
+        XCTAssertTrue(tabs.contains(".onChange(of: app.activeID)"))
+        let switcher = try source("MagpieOmni/Features/Connection/ServerSwitcherSheet.swift")
+        XCTAssertTrue(switcher.contains("presentedActiveID"))
+        XCTAssertFalse(switcher.contains("MagpiePressableStyle()"))
+    }
+
+    func testHostedTabsSurvivePresentedServerSwitchAndReturn() async throws {
+        let suite = "hosted-switch-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try ModelContainer(for: Connection.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let first = Connection(name: "First", urlString: "https://first.invalid")
+        let second = Connection(name: "Second", urlString: "https://second.invalid", sortOrder: 1)
+        container.mainContext.insert(first); container.mainContext.insert(second); try container.mainContext.save()
+        let state = try JSONDecoder().decode(StateDTO.self, from: Data(#"{"agents":[],"served":0}"#.utf8))
+        let app = AppModel(defaults: defaults) { _, url, _ in (MagpieAPIClient(baseURL: url, key: ""), state) }
+        let initial = await app.activate(id: first.id, name: first.name, urlString: first.urlString)
+        XCTAssertTrue(initial)
+        let presented = Binding(get: { app.showingServerSwitcher }, set: { app.showingServerSwitcher = $0 })
+        let root = MainTabView().sheet(isPresented: presented) { ServerSwitcherSheet() }
+            .environment(\.horizontalSizeClass, .compact).environment(app)
+            .environment(T3DomainStore(defaults: defaults, loadPairs: { [] }, loadGrants: { [:] }))
+            .environment(DSHDomainStore(defaults: defaults, devices: [], familyOwners: [:]))
+            .environment(UnifiedFleetStore(defaults: defaults)).environment(MagpieHostSync()).modelContainer(container)
+        let host = UIHostingController(rootView: root)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.layoutIfNeeded()
+        for target in [second, first] {
+            app.showingServerSwitcher = true
+            try await waitForPresentation(host, visible: true)
+            let switched = await app.activate(id: target.id, name: target.name, urlString: target.urlString)
+            XCTAssertTrue(switched); XCTAssertEqual(app.activeID, target.id)
+            app.showingServerSwitcher = false
+            try await waitForPresentation(host, visible: false)
+            XCTAssertTrue(window.rootViewController === host); XCTAssertGreaterThan(navigationCount(host), 0)
+        }
+    }
+
+    private func waitForPresentation(_ host: UIViewController, visible: Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            host.view.layoutIfNeeded()
+            if let sheet = host.presentedViewController {
+                if visible && !sheet.isBeingPresented && sheet.view.window != nil { return }
+            } else if !visible { return }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        XCTFail("Server switch sheet transition timed out")
     }
 
     func testEveryMoreDestinationRendersEmbeddedInCompactAndRegularLayouts() throws {

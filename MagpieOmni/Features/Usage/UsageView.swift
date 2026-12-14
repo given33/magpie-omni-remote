@@ -1661,7 +1661,7 @@ struct UsageView: View {
         guard let day else { return 0 }
         switch heatMetric {
         case "tokens": return Double(day.tokens ?? 0)
-        case "cost": return day.cost ?? 0
+        case "cost": return day.cost.flatMap { $0.isFinite ? $0 : nil } ?? 0
         default: return Double(day.calls ?? 0)
         }
     }
@@ -2276,14 +2276,14 @@ private struct TokenDistributionChart: View {
         [
             TokenSlice(category: String(localized: "输入"), amount: max(usage.input ?? 0, 1), color: MagpieTheme.amber),
             TokenSlice(category: String(localized: "输出"), amount: max(usage.output ?? 0, 1), color: MagpieTheme.purple),
-            TokenSlice(category: String(localized: "缓存"), amount: max((usage.cache_read ?? 0) + (usage.cache_write ?? 0), 1), color: MagpieTheme.cyan)
+            TokenSlice(category: String(localized: "缓存"), amount: max(usage.cache_read ?? 0, 0) + min(max(usage.cache_write ?? 0, 0), Int.max - max(usage.cache_read ?? 0, 0)), color: MagpieTheme.cyan)
         ]
     }
 
     var body: some View {
         Chart(slices) { slice in
             SectorMark(
-                angle: .value("Tokens", slice.amount),
+                angle: .value("Tokens", max(1, slice.amount)),
                 innerRadius: .ratio(0.68),
                 angularInset: 2.0
             )

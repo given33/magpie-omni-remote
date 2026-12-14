@@ -225,7 +225,7 @@ settings = (root/'MagpieOmni/Features/Settings/SettingsView.swift').read_text('u
 for symbol in ('SettingsConnectionsSectionView', 'SettingsT3PreferencesSectionView', 'SettingsClientNavigationSectionView',
                'T3PairingView()', 'LoopEndpointSheet(', 'ConnectionListView()', 'T3DomainStore.self', 'UnifiedFleetStore.self'):
     assert symbol in settings, symbol
-assert 'case .settings: SettingsView()' in tabs
+assert 'case .settings: ServerNavigationRoot { SettingsView() }' in tabs
 assert 't3.rnInitialProps' in settings and 'T3SettingsView()' in settings
 assert 't3.defaultInteractionMode' not in settings and 't3.terminalColumns' not in settings
 assert 'if app.isConnected' not in root_view.split('#if DEBUG')[0]
@@ -257,4 +257,10 @@ assert 'NavigationStack {' not in (root/'MagpieOmni/Features/Providers/Providers
 assert '.sheet(isPresented: $app.showingServerSwitcher) { ServerSwitcherSheet() }' in shell
 assert '.id(app.activeID)' not in shell and 'magpieZoomDestination' not in more_page
 assert '.onChange(of: app.activeID)' in more_page
+server_root = tabs.split('private struct ServerNavigationRoot', 1)[1].split('extension EnvironmentValues', 1)[0]
+assert 'content().id(app.activeID)' not in tabs
+assert re.search(r'NavigationStack\(path: \$navPath\)\s*\{\s*content\(\)\s*\.environment\([^\n]+\)\s*\.id\(app.activeID\)\s*\}', server_root)
+assert '.onChange(of: app.activeID)' in server_root and 'navPath = NavigationPath()' in server_root
+assert 'presentedActiveID' in app_sources['ServerSwitcherSheet'] and 'MagpiePressableStyle()' not in app_sources['ServerSwitcherSheet']
+assert '.toolbar(.hidden, for: .tabBar)' in tabs and '.ultraThinMaterial, in: Capsule()' in tabs
 print('R95: embedded page roots and stable server switcher host verified')

@@ -9,16 +9,7 @@ struct T3RootView: View {
         MagpieNavigationContainer {
             Group {
                 if let initialProps = store.rnInitialProps {
-                    VStack(spacing: 0) {
-                        if !store.painted || store.sample?.lost == true {
-                            HStack {
-                                if store.directOnly || (store.paintTimedOut && !store.painted) {
-                                    Button("重试连接") { Task { await store.retryConnection() } }
-                                        .buttonStyle(.bordered)
-                                }
-                                standbyButton
-                            }
-                        }
+                    ZStack(alignment: .top) {
                         T3ReactNativeTabView(initialProps: initialProps)
                             .ignoresSafeArea(.container, edges: [.top, .bottom])
                             .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -36,6 +27,14 @@ struct T3RootView: View {
                             .task(id: "\(initialProps.hostId):\(initialProps.generation)") {
                                 await store.waitForFirstPaint(.init(hostId: initialProps.hostId, generation: initialProps.generation))
                             }
+                        if store.sample?.lost == true || (store.paintTimedOut && !store.painted) {
+                            HStack {
+                                if !store.painted && store.paintTimedOut {
+                                    Button("重试连接") { Task { await store.retryConnection() } }.buttonStyle(.bordered)
+                                }
+                                standbyButton
+                            }.padding(.top, 46)
+                        }
                     }
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.opacity)
@@ -65,6 +64,7 @@ struct T3RootView: View {
             .toolbar(store.rnInitialProps == nil ? .visible : .hidden, for: .navigationBar)
 
         }
+        .ignoresSafeArea(.container, edges: store.rnInitialProps == nil ? [] : [.top, .bottom])
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .sheet(isPresented: $store.pairing) { T3PairingView() }
         .sheet(isPresented: $store.hostSettings) { T3SettingsView() }

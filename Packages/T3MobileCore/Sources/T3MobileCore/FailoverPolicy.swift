@@ -27,13 +27,13 @@ public struct FailoverPolicy {
   /// Missing sync alone is not proof of loss: never turn a pin/auth/protocol failure into an automatic switch.
   public mutating func shouldSwitch(
     autoFailoverEnabled: Bool, current: Probe?, peer: Probe?,
-    sameFamily: Bool, independentlyPaired: Bool = false, confirmedLoss: Bool, now: TimeInterval
+    sameFamily: Bool, independentlyPaired: Bool = false, confirmedLoss: Bool, now: TimeInterval, immediate: Bool = false
   ) -> Bool {
     guard autoFailoverEnabled, confirmedLoss, current?.upstreamOk != true else {
       failures = 0
       return false
     }
     failures = min(2, failures + 1)
-    return failures >= 2 && (sameFamily || independentlyPaired) && peer?.upstreamOk == true && now >= cooldownUntil
+    return (immediate || failures >= 2) && (sameFamily || independentlyPaired) && peer?.upstreamOk == true && now >= cooldownUntil
   }
 }
