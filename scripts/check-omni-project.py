@@ -31,6 +31,7 @@ assert extension['settings']['base']['PRODUCT_BUNDLE_IDENTIFIER'] == 'app.magpie
 assert extension['info']['properties']['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension'
 info = targets['MagpieOmni']['info']['properties']
 assert info['NSSupportsLiveActivities'] is True
+assert info['UIViewControllerBasedStatusBarAppearance'] is True
 ats = info['NSAppTransportSecurity']
 assert ats == {'NSAllowsArbitraryLoads': True}, 'Magpie ATS settings'
 
@@ -53,7 +54,8 @@ for step in ('let leaf = chain.first', 'SecCertificateCopyKey(leaf)', '== kSecAt
     assert step in tls, f'DSH leaf P-256 SPKI verification: {step}'
 assert re.search(r'willPerformHTTPRedirection[^{}]+\{\s*completionHandler\(nil\)\s*\}', tls), 'reject redirects'
 assert set(info['CFBundleURLTypes'][0]['CFBundleURLSchemes']) == {'dshmobile', 't3mobile', 'magpieomni'}
-for key in ('NSLocalNetworkUsageDescription', 'NSCameraUsageDescription', 'NSPhotoLibraryUsageDescription', 'NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
+for key in ('NSLocalNetworkUsageDescription', 'NSCameraUsageDescription', 'NSPhotoLibraryUsageDescription',
+            'NSPhotoLibraryAddUsageDescription', 'NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
     assert info[key].strip()
 
 for name in ('MagpieOmni', 'MagpieOmniTests'):

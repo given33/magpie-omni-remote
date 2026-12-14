@@ -329,10 +329,30 @@ struct MainTabView: View {
         if #available(iOS 26.0, *) {
             TabView(selection: compactSelection) {
                 ForEach(store.pinnedTabs) { page in
-                    Tab(page.shortTitle, systemImage: page.icon, value: page) { page.destination }
+                    Tab(value: page) {
+                        page.destination
+                    } label: {
+                        Label {
+                            Text(page.shortTitle)
+                                .fontWeight(.regular)
+                        } icon: {
+                            Image(systemName: page.icon)
+                                .font(.system(size: 18, weight: .regular))
+                                .environment(\.symbolVariants, .none)
+                        }
+                    }
                 }
-                Tab(AppPage.more.shortTitle, systemImage: AppPage.more.icon, value: AppPage.more) {
+                Tab(value: AppPage.more) {
                     MoreView()
+                } label: {
+                    Label {
+                        Text(AppPage.more.shortTitle)
+                            .fontWeight(.regular)
+                    } icon: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 18, weight: .regular))
+                            .environment(\.symbolVariants, .none)
+                    }
                 }
             }
             .tabBarMinimizeBehavior(selection == .sessions ? .never : .onScrollDown)

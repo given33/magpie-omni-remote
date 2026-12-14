@@ -35,6 +35,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        UIViewControllerBasedStatusBarAppearance: true
         CADisableMinimumFrameDurationOnPhone: true
         ITSAppUsesNonExemptEncryption: false
         UISupportedInterfaceOrientations:
@@ -54,6 +55,7 @@ targets:
         NSLocalNetworkUsageDescription: 连接局域网中的 Magpie 网关、DSH 和 T3 电脑。
         NSCameraUsageDescription: 扫描电脑显示的 DSH 或 T3 配对码，或拍摄照片和视频上传为当前会话附件。
         NSPhotoLibraryUsageDescription: 从照片图库选择图片或视频上传到当前会话。
+        NSPhotoLibraryAddUsageDescription: 允许将下载的图片和视频保存到你的照片图库。
         NSMicrophoneUsageDescription: 录制你要转写为会话草稿的语音。
         NSSpeechRecognitionUsageDescription: 将听写结果插入当前会话。
         NSSupportsLiveActivities: true
