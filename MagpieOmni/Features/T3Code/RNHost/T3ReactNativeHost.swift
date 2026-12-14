@@ -186,12 +186,21 @@ final class T3ReactNativeHost {
     }
 
     func update(initialProps props: InitialProps) {
-        guard props != initialProps else { return }
-        initialProps = props
+        let surfaceProps: InitialProps
+        if let current = initialProps, persistentRootView != nil,
+           current.hostId == props.hostId, current.generation == props.generation,
+           current.environmentId == props.environmentId, current.permissions == props.permissions,
+           current.httpBaseUrl != props.httpBaseUrl {
+            surfaceProps = current.updating(bottomTabInset: CGFloat(props.bottomTabInset), colorScheme: props.colorScheme)
+        } else {
+            surfaceProps = props
+        }
+        guard surfaceProps != initialProps else { return }
+        initialProps = surfaceProps
 #if canImport(Expo) && canImport(React)
         // RN 0.88 uses this Fabric surface proxy; appProperties updates the same surface.
         if let root = persistentRootView as? RCTSurfaceHostingProxyRootView {
-            root.appProperties = props.dictionary
+            root.appProperties = surfaceProps.dictionary
         }
 #endif
     }

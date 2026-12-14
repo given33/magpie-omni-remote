@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import UIKit
 import SwiftUI
 import Observation
 
@@ -578,6 +580,7 @@ final class RoutingViewModel {
     /// 后台长轮询任务
     private var pollingTask: Task<Void, Never>?
     private var daysRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lifecycle = Set<AnyCancellable>()
 
     /// 高频路由事件合并到最多 5Hz 刷新，避免每个事件都重建整页 SwiftUI 视图。
     private var pendingRouteList: [GatewayRouteDTO]?
@@ -590,19 +593,27 @@ final class RoutingViewModel {
     /// 启动真正的长轮询（Long-polling）监听
     func startRealtimeTrace(client: MagpieAPIClient, app: AppModel? = nil) {
         stopPolling()
-        cancelPendingPublish()
         selectedDay = nil
         totals = nil
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in self?.pausePolling() }
+            .store(in: &lifecycle)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self, weak app] _ in self?.resumePolling(client: client, app: app) }
+            .store(in: &lifecycle)
+        resumePolling(client: client, app: app)
+    }
 
-        // 异步启动长轮询任务
+    private func resumePolling(client: MagpieAPIClient, app: AppModel?) {
+        guard UIApplication.shared.applicationState == .active, selectedDay == nil, pollingTask == nil else { return }
         pollingTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             await self.runLongPollingLoop(client: client)
         }
 
         // 异步定期拉取历史天数
         daysRefreshTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             await self.loadAvailableDays(client: client, app: app)
         }
     }
@@ -611,6 +622,7 @@ final class RoutingViewModel {
     private func runLongPollingLoop(client: MagpieAPIClient) async {
         isLongPollingActive = true
         var initial = true
+        var delay = 3
 
         while !Task.isCancelled {
             do {
@@ -676,17 +688,22 @@ final class RoutingViewModel {
                 }
 
                 initial = false
+                delay = 3
             } catch {
                 if Task.isCancelled { break }
-                // 发生网络闪断，稍作退避重试
-                try? await Task.sleep(for: .seconds(2))
+                do { try await Task.sleep(for: .seconds(delay)) } catch { break }
+                delay = min(delay * 2, 60)
             }
         }
-        isLongPollingActive = false
     }
 
     /// 停止长轮询
     func stopPolling() {
+        lifecycle.removeAll()
+        pausePolling()
+    }
+
+    private func pausePolling() {
         pollingTask?.cancel()
         pollingTask = nil
         daysRefreshTask?.cancel()
@@ -762,6 +779,7 @@ final class RoutingViewModel {
         }
 
         // 切换到特定历史日期
+        pausePolling()
         selectedDay = day
         isLoading = true
         do {

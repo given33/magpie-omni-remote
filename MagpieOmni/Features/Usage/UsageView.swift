@@ -6,6 +6,7 @@ import UIKit
 /// 统计、账本、热力图、上下文全部来自 `/api/usage*`、`/api/sessions`、`/api/context`。
 struct UsageView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @AppStorage("magpie_mask_accounts") private var maskAccounts = false
 
@@ -279,11 +280,14 @@ struct UsageView: View {
                 guard let client = app.client else { return }
                 viewModel.serverTimeZone = app.state?.settings?.timeZone ?? ""
                 await viewModel.reloadForTab(client: client, app: app)
-                if viewModel.tab == .requests {
-                    viewModel.startTraffic(client: client)
-                } else {
+            }
+            .task(id: scenePhase == .active && viewModel.tab == .requests ? app.client.map(ObjectIdentifier.init) : nil) {
+                guard !Task.isCancelled else { return }
+                guard scenePhase == .active, viewModel.tab == .requests, let client = app.client else {
                     viewModel.stopTraffic()
+                    return
                 }
+                viewModel.startTraffic(client: client)
             }
             .onDisappear {
                 viewModel.stopTraffic()

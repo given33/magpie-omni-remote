@@ -8,6 +8,7 @@ import T3MobileCore
   var onRouteChanged: (@MainActor (MagpieRouteChange) -> Void)?
   var onFirstPaint: (@MainActor (MagpieSessionHandle) -> Void)?
   var onHostAction: (@MainActor (MagpieHostAction.Kind) -> Void)?
+  var onTransportInterrupted: (@MainActor () -> Void)?
   private let credentialProvider: MagpieNativeSessionAdapter.CredentialProvider
   private let sessionFactory: MagpieNativeSessionAdapter.SessionFactory
   private let dictation: MagpieDictationBridgeAdapter
@@ -18,6 +19,7 @@ import T3MobileCore
           !props.permissions.actions, !props.permissions.terminal else { return }
     preview = MagpieSessionHandle(hostId: props.hostId, generation: props.generation)
   }
+  func discardPreview() { preview = nil }
   private(set) var paintedSession: MagpieSessionHandle?
   private var activationRevision = 0
   private lazy var network = MagpieNativeSessionAdapter(credentials: credentialProvider, sessionFactory: sessionFactory,
@@ -36,6 +38,7 @@ import T3MobileCore
     // Only activateHost may publish a verified host; an earlier actor activation
     // can finish emitting after another MainActor activation has already started.
     guard name != "hostStateChanged", matches(payload.hostId, payload.generation) else { return }
+    if name == "wsError" { onTransportInterrupted?() }
     dictionaryEventSink?(name, payload.dictionary)
     if let eventSink, let data = try? JSONEncoder().encode(payload) { eventSink(name, data) }
   }
@@ -60,6 +63,14 @@ import T3MobileCore
     activeState = state
     emitHostState(state)
     return state
+  }
+  func updateEndpoint(_ endpoint: T3MobileCore.Endpoint, sync: SyncResponse, current: MagpieHostInitialProps) async throws -> MagpieHostInitialProps {
+    guard activeState == current else { throw MagpieBridgeError.staleGeneration }
+    let revision = activationRevision
+    let next = try await network.updateEndpoint(endpoint, sync: sync, current: current)
+    guard activationRevision == revision, activeState == current else { throw MagpieBridgeError.staleGeneration }
+    activeState = next
+    return next
   }
   func deactivate() async {
     activationRevision += 1; activeState = nil; preview = nil; dictation.cancelAll(); paintedSession = nil
@@ -100,8 +111,13 @@ import T3MobileCore
   }
   func wsOpen(_ request: MagpieBridgeWSRequest) async throws {
     do { try await network.wsOpen(request) }
-    catch let error as MagpieBridgeError { throw error }
-    catch { throw MagpieBridgeError.transportFailed }
+    catch {
+      if matches(request.hostId, request.generation), !Task.isCancelled,
+         T3Health.failure(error).lost || (error as? MagpieBridgeError) == .transportFailed {
+        onTransportInterrupted?()
+      }
+      throw (error as? MagpieBridgeError) ?? MagpieBridgeError.transportFailed
+    }
   }
   func wsSend(_ socketId: String, data: String, isBinary: Bool) async throws { try await network.wsSend(socketId, data: data, isBinary: isBinary) }
   func wsClose(_ socketId: String, code: Int?, reason: String?) async { await network.wsClose(socketId, code: code ?? 1000) }

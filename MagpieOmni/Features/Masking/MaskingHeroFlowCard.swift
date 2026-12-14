@@ -685,10 +685,12 @@ private struct MaskingFlowCanvas: View {
     let rowHeight: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var visible = false
 
     var body: some View {
         ZStack {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+            TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion || scenePhase != .active || !visible)) { timeline in
                 let elapsed = timeline.date.timeIntervalSinceReferenceDate
                 Canvas { context, size in
                     drawFlow(in: &context, size: size, time: reduceMotion ? 0 : elapsed)
@@ -716,6 +718,8 @@ private struct MaskingFlowCanvas: View {
             }
             .accessibilityHidden(true)
         }
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .onDisappear { visible = false }
     }
 
     private func drawFlow(in context: inout GraphicsContext, size: CGSize, time: TimeInterval) {

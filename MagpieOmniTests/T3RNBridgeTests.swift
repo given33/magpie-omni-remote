@@ -8,7 +8,7 @@ import T3MobileCore
 @preconcurrency internal import ExpoModulesCore
 #endif
 
-private final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
+final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
   private static let lock = NSLock()
   nonisolated(unsafe) private static var stored: (@Sendable (RNBridgeURLProtocol) -> Void)?
   static func install(_ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) {
@@ -17,7 +17,7 @@ private final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
   private static func handler() -> (@Sendable (RNBridgeURLProtocol) -> Void)? {
     lock.lock(); defer { lock.unlock() }; return stored
   }
-  override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "host.invalid" }
+  override class func canInit(with request: URLRequest) -> Bool { request.url?.host?.hasSuffix(".invalid") == true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() { Self.handler()?(self) }
   override func stopLoading() { Self.stopped.fulfill() }
@@ -538,6 +538,157 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     _ = await store.refresh(host, force: true)
     await store.reconcileReactNative()
     XCTAssertNil(store.rnInitialProps); XCTAssertFalse(store.painted)
+    await coordinator.deactivate()
+  }
+
+  @MainActor func testEndpointChangeRetainsPaintAndRoutesOriginalSurfaceRequestsThroughNewPin() async throws {
+    actor Route {
+      var endpoint: T3MobileCore.Endpoint
+      init(_ endpoint: T3MobileCore.Endpoint) { self.endpoint = endpoint }
+      func select(_ next: T3MobileCore.Endpoint) { endpoint = next }
+    }
+    let first = node(), state = RNBridgePermissionState()
+    let host = PairedHost(host: first.host, hosts: ["host.invalid", "alternate.invalid:8443"], fingerprint: first.fingerprint,
+      deviceId: first.deviceId, token: first.token, family: nil)
+    let original = try T3MobileCore.Endpoint(host.hosts[0]), alternate = try T3MobileCore.Endpoint(host.hosts[1])
+    let route = Route(original)
+    RNBridgeURLProtocol.install { request in
+      if request.request.url?.path == "/api/projects" {
+        XCTAssertEqual(request.request.url?.host, "alternate.invalid")
+        XCTAssertEqual(request.request.url?.port, 8443)
+        XCTAssertEqual(request.request.url?.query, "limit=5")
+        request.reply("{}")
+      } else { Self.bootstrap(request) }
+    }
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      XCTAssertEqual(delegate.policy.fingerprint, host.fingerprint)
+      XCTAssertTrue([original, alternate].contains(delegate.policy.endpoint))
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let domain = "T3EndpointTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in state.health(endpoint: await route.endpoint) })
+    _ = await store.refresh(host)
+    await store.reconcileReactNative()
+    let previous = try XCTUnwrap(store.rnInitialProps)
+    try coordinator.notifyFirstPaint(.init(hostId: previous.hostId, generation: previous.generation))
+    try coordinator.notifyRouteChanged(.init(hostId: previous.hostId, generation: previous.generation, threadId: "draft", route: "/env/draft"))
+    var changes = 0
+    coordinator.eventSink = { name, _ in if name == "hostStateChanged" { changes += 1 } }
+    await route.select(alternate)
+    _ = await store.refresh(host, force: true)
+    await store.reconcileReactNative()
+    let next = try XCTUnwrap(store.rnInitialProps)
+    XCTAssertEqual(changes, 0)
+    XCTAssertEqual(next.generation, previous.generation)
+    XCTAssertEqual(coordinator.paintedSession?.generation, next.generation)
+    XCTAssertEqual(next.httpBaseUrl, "https://alternate.invalid:8443/")
+    XCTAssertEqual(next.wsUrl, "wss://alternate.invalid:8443/ws")
+    XCTAssertEqual(coordinator.getHostState(), next)
+    XCTAssertTrue(store.painted && store.ready)
+    XCTAssertEqual(store.selection, "draft")
+    let response = try await coordinator.fetch(.init(requestId: "retained", hostId: previous.hostId, generation: previous.generation,
+      url: previous.httpBaseUrl + "api/projects?limit=5", method: "GET"))
+    XCTAssertEqual(response.status, 200)
+    let restored = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] }, bridgeCoordinator: MagpieOmniBridgeCoordinator())
+    XCTAssertEqual(restored.rnInitialProps?.httpBaseUrl, next.httpBaseUrl)
+    for raw in ["foreign.invalid", "alternate.invalid:9443"] {
+      do {
+        _ = try await coordinator.updateEndpoint(T3MobileCore.Endpoint(raw), sync: state.sync, current: next)
+        XCTFail("Accepted an unpaired endpoint")
+      } catch { XCTAssertEqual(error as? MagpieBridgeError, .identityRejected) }
+    }
+    RNBridgeURLProtocol.install { request in
+      XCTAssertNil(request.request.value(forHTTPHeaderField: "Authorization"))
+      request.reply(#"{"environmentId":"foreign","orchestrationProtocolVersion":2}"#)
+    }
+    do {
+      _ = try await coordinator.updateEndpoint(original, sync: state.sync, current: next)
+      XCTFail("Accepted a different environment")
+    } catch { XCTAssertEqual(error as? MagpieBridgeError, .identityRejected) }
+    XCTAssertEqual(coordinator.getHostState(), next)
+    XCTAssertTrue(store.painted)
+    coordinator.eventSink = nil
+    await coordinator.deactivate()
+  }
+
+  @MainActor func testManualRetryReactivatesUnpaintedSurfaceButPreservesPaintedOfflineSession() async throws {
+    let host = node(), state = RNBridgePermissionState()
+    RNBridgeURLProtocol.install(Self.bootstrap)
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let domain = "T3RetryTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in state.health(endpoint: endpoint) })
+    state.setDisconnected(true)
+    await store.retryConnection()
+    XCTAssertFalse(store.ready); XCTAssertNotNil(store.problem)
+    state.setDisconnected(false)
+    await store.retryConnection()
+    XCTAssertNil(store.problem); XCTAssertTrue(store.ready)
+    let previous = try XCTUnwrap(store.rnInitialProps)
+    let stale = MagpieSessionHandle(hostId: previous.hostId, generation: previous.generation)
+    await store.waitForFirstPaint(stale, timeout: .zero)
+    XCTAssertTrue(store.paintTimedOut && store.ready)
+    await store.retryConnection()
+    let next = try XCTUnwrap(store.rnInitialProps)
+    XCTAssertGreaterThan(next.generation, previous.generation)
+    XCTAssertTrue(store.ready); XCTAssertFalse(store.paintTimedOut || store.retrying)
+    XCTAssertThrowsError(try coordinator.notifyFirstPaint(stale))
+    try coordinator.notifyFirstPaint(.init(hostId: next.hostId, generation: next.generation))
+    state.setDisconnected(true)
+    await store.retryConnection()
+    XCTAssertNotNil(store.problem); XCTAssertTrue(store.painted); XCTAssertEqual(store.rnInitialProps, next)
+    store.recoveryDismissed = true
+    state.setDisconnected(false)
+    await store.retryConnection()
+    XCTAssertNil(store.problem); XCTAssertFalse(store.recoveryDismissed || store.retrying)
+    XCTAssertTrue(store.painted && store.ready); XCTAssertEqual(store.rnInitialProps, next)
+    await coordinator.deactivate()
+  }
+
+  @MainActor func testHealthyObserverSleepsUntilAnEventAndNetworkReturnInterruptsBackoff() async throws {
+    let host = node(), state = RNBridgePermissionState()
+    RNBridgeURLProtocol.install(Self.bootstrap)
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let domain = "T3ObserverTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in state.health(endpoint: endpoint) })
+    store.automatic = false
+    let observer = Task { await store.observeReactNative() }
+    defer { observer.cancel() }
+    for _ in 0..<200 where store.rnWaitID == nil { try await Task.sleep(for: .milliseconds(10)) }
+    let waiting = try XCTUnwrap(store.rnWaitID)
+    XCTAssertTrue(store.ready)
+    try await Task.sleep(for: .milliseconds(2200))
+    XCTAssertEqual(store.rnWaitID, waiting)
+    XCTAssertEqual(T3DomainStore.rnBackoff, [3, 6, 12, 25, 60])
+    state.setDisconnected(true)
+    _ = await store.refresh(host, force: true)
+    for _ in 0..<100 where store.rnWaitID == waiting || store.rnWaitID == nil { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertNotEqual(store.rnWaitID, waiting)
+    XCTAssertEqual(store.sample?.lost, true)
+    state.setDisconnected(false)
+    await Task.yield()
+    FastReconnectPolicy.networkReturned()
+    for _ in 0..<100 where store.sample?.lost == true { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertEqual(store.sample?.probe?.upstreamOk, true)
+    observer.cancel(); await observer.value
+    XCTAssertNil(store.rnWaitID)
     await coordinator.deactivate()
   }
 

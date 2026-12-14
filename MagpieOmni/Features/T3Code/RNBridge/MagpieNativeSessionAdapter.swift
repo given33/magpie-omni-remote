@@ -247,6 +247,8 @@ actor MagpieNativeSessionAdapter {
   private var state: MagpieHostInitialProps?
   private var selectedHost: PairedHost?
   private var base: URL?
+  private var previousEndpoints = Set<T3MobileCore.Endpoint>()
+  private struct Descriptor: Decodable, Sendable { let environmentId: String; let orchestrationProtocolVersion: Int; let label: String? }
   private var serverClock: (milliseconds: Double, uptime: TimeInterval)?
   private var session: URLSession?
   private var transferSession: URLSession?
@@ -364,12 +366,83 @@ actor MagpieNativeSessionAdapter {
     for loop in receiveLoops.values { loop.cancel() }
     receiveLoops.removeAll()
     session?.invalidateAndCancel()
+    previousEndpoints.removeAll()
     session = nil; delegate = nil; state = nil; selectedHost = nil; base = nil; serverClock = nil
     for file in temporaryFiles { try? FileManager.default.removeItem(at: file) }
     temporaryFiles.removeAll()
     try? FileManager.default.removeItem(at: temporaryDirectory)
   }
   func deactivate() { generation += 1; cancelCurrent() }
+  private func pinnedDelegate(_ endpoint: T3MobileCore.Endpoint, node: PairedHost) -> MagpiePinnedSessionDelegate {
+    let active = generation
+    let pinDelegate = MagpiePinnedSessionDelegate(policy: T3PinPolicy(endpoint: endpoint, fingerprint: node.fingerprint))
+    pinDelegate.opened = { [weak self] socket in Task { await self?.socketOpened(socket, generation: active) } }
+    pinDelegate.closed = { [weak self] socket, code in Task { await self?.socketClosed(socket, code: code, generation: active) } }
+    return pinDelegate
+  }
+  func updateEndpoint(_ endpoint: T3MobileCore.Endpoint, sync: SyncResponse, current: MagpieHostInitialProps) async throws -> MagpieHostInitialProps {
+    guard state == current, let oldEndpoint = delegate?.policy.endpoint, let base else { throw MagpieBridgeError.staleGeneration }
+    let node = try credential()
+    try sync.verify(node.host)
+    let permissions = MagpieHostPermissions(readOnly: !sync.actions, actions: sync.actions, terminal: sync.actions && sync.terminal)
+    guard sync.ok, sync.upstreamOk, sync.environmentId == current.environmentId, permissions == current.permissions,
+      node.token == selectedHost?.token, node.hosts.contains(where: { (try? T3MobileCore.Endpoint($0)) == endpoint }),
+      selectedHost?.hosts.contains(where: { (try? T3MobileCore.Endpoint($0)) == endpoint }) == true
+    else { throw MagpieBridgeError.identityRejected }
+    if oldEndpoint == endpoint { return current }
+    let scopedBase = try Self.normalizedBase(endpoint.origin.absoluteString + base.path)
+    let pinDelegate = pinnedDelegate(endpoint, node: node)
+    let candidate = sessionFactory(Self.configuration(), pinDelegate)
+    var installed = false
+    defer { if !installed { candidate.invalidateAndCancel() } }
+    let url = try Self.endpointURL(scopedBase, "/.well-known/t3/environment")
+    let request = try makeRequest(url: url, method: "GET", headers: nil, authenticated: false, timeoutMs: 5_000)
+    let (bytes, response) = try await candidate.data(for: request)
+    let http = try Self.validateResponse(response, expected: url)
+    guard http.statusCode == 200 else { throw T3LinkError.status(http.statusCode) }
+    let descriptor = try JSONDecoder().decode(Descriptor.self, from: bytes)
+    try Task.checkCancellation()
+    guard state == current, try credential() == node else { throw MagpieBridgeError.staleGeneration }
+    guard descriptor.environmentId == current.environmentId, descriptor.orchestrationProtocolVersion == 2 else {
+      throw MagpieBridgeError.identityRejected
+    }
+    var socketURL = URLComponents(url: try Self.endpointURL(scopedBase, "/ws"), resolvingAgainstBaseURL: false)!
+    socketURL.scheme = "wss"
+    let next = MagpieHostInitialProps(embeddedMode: current.embeddedMode, hostId: current.hostId,
+      environmentId: current.environmentId, hostLabel: current.hostLabel, httpBaseUrl: scopedBase.absoluteString,
+      wsUrl: socketURL.url!.absoluteString, generation: current.generation, permissions: permissions,
+      initialThreadId: current.initialThreadId, bottomTabInset: current.bottomTabInset, colorScheme: current.colorScheme)
+    let closing = Array(sockets.values)
+    sockets.removeAll()
+    for entry in closing {
+      receiveLoops.removeValue(forKey: entry.request.socketId)?.cancel()
+      entry.task.cancel(with: .goingAway, reason: nil)
+    }
+    session?.getAllTasks { tasks in
+      for case let socket as URLSessionWebSocketTask in tasks { socket.cancel(with: .goingAway, reason: nil) }
+    }
+    session?.finishTasksAndInvalidate()
+    if let retiring = transferSession {
+      let pending = Array(transfers.values)
+      Task {
+        for work in pending { _ = await work.result }
+        retiring.finishTasksAndInvalidate()
+      }
+    }
+    previousEndpoints.insert(oldEndpoint)
+    delegate = pinDelegate
+    session = candidate
+    transferSession = sessionFactory(Self.transferConfiguration(), pinDelegate)
+    installed = true
+    self.base = scopedBase
+    serverClock = (Double(sync.serverTimeMs), ProcessInfo.processInfo.systemUptime)
+    state = next
+    for entry in closing {
+      await send("wsClose", MagpieBridgeSocketClose(socketId: entry.request.socketId, hostId: current.hostId,
+        generation: current.generation, code: 1001, reason: nil))
+    }
+    return next
+  }
   func activateHost(hostId: String, httpBaseUrl: String, environmentId: String,
                     initialThreadId: String? = nil, bottomTabInset: Double = 0,
                     colorScheme: String? = nil) async throws -> MagpieHostInitialProps {
@@ -383,18 +456,11 @@ actor MagpieNativeSessionAdapter {
         + (scopedBase.port.map { ":" + String($0) } ?? "")
       let endpoint = try T3MobileCore.Endpoint(authority)
       guard node.hosts.contains(where: { (try? T3MobileCore.Endpoint($0)) == endpoint }) else { throw MagpieBridgeError.identityRejected }
-      // Keep the same authority/pin identity as T3PinnedTransport; URLSession here
-      // additionally owns the generation-scoped upload/download/socket registry.
-      let transport = T3PinnedTransport(endpoint, pin: node.fingerprint)
-      let pinDelegate = MagpiePinnedSessionDelegate(policy: transport.policy)
-      transport.close()
-      pinDelegate.opened = { [weak self] socket in Task { await self?.socketOpened(socket, generation: active) } }
-      pinDelegate.closed = { [weak self] socket, code in Task { await self?.socketClosed(socket, code: code, generation: active) } }
+      let pinDelegate = pinnedDelegate(endpoint, node: node)
       delegate = pinDelegate
       session = sessionFactory(Self.configuration(), pinDelegate)
       transferSession = sessionFactory(Self.transferConfiguration(), pinDelegate)
       selectedHost = node; base = scopedBase
-      struct Descriptor: Decodable, Sendable { let environmentId: String; let orchestrationProtocolVersion: Int; let label: String? }
       async let helloRequest: HelloResponse = decode(path: Wire.hello, method: "GET", authenticated: false, generation: active)
       async let descriptorRequest: Descriptor = decode(path: "/.well-known/t3/environment", method: "GET", authenticated: false, generation: active)
       async let syncRequest: SyncResponse = decode(path: Wire.sync, method: "GET", authenticated: true, generation: active)
@@ -449,9 +515,8 @@ actor MagpieNativeSessionAdapter {
     guard let base else { throw MagpieBridgeError.unavailable }
     let trimmedPrefix = base.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     let prefix = trimmedPrefix.isEmpty ? "" : "/" + trimmedPrefix
-    guard let url = URL(string: raw), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-      url.scheme == (websocket ? "wss" : "https"), url.host?.lowercased() == base.host?.lowercased(),
-      (url.port ?? 443) == (base.port ?? 443), url.user == nil, url.password == nil, url.fragment == nil,
+    guard let url = URL(string: raw), var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+      url.scheme == (websocket ? "wss" : "https"), url.user == nil, url.password == nil, url.fragment == nil,
       prefix.isEmpty || url.path == prefix || url.path.hasPrefix(prefix + "/"),
       !(parts.queryItems ?? []).contains(where: { ["token", "access_token", "cookie", "authorization", "dpop", "bearer"].contains($0.name.lowercased()) })
     else { throw MagpieBridgeError.invalidRequest }
@@ -464,7 +529,14 @@ actor MagpieNativeSessionAdapter {
       ? Self.canonicalRequestPath(relativePath, websocket: websocket)
       : Self.canonicalPath(parts.percentEncodedPath)
     guard validPath else { throw MagpieBridgeError.invalidRequest }
-    return url
+    if url.host?.lowercased() == base.host?.lowercased(), (url.port ?? 443) == (base.port ?? 443) { return url }
+    guard previousEndpoints.contains(where: {
+      $0.origin.host?.lowercased() == url.host?.lowercased() && ($0.origin.port ?? 443) == (url.port ?? 443)
+    }) else { throw MagpieBridgeError.invalidRequest }
+    parts.host = base.host
+    parts.port = base.port
+    guard let routed = parts.url else { throw MagpieBridgeError.invalidRequest }
+    return routed
   }
   private static let allowedHeaders: Set<String> = ["accept", "accept-language", "content-type", "range", "if-range", "if-none-match", "if-modified-since", "x-t3-orchestration-protocol"]
   private static let replyHeaders: Set<String> = ["content-type", "content-length", "content-range", "content-disposition", "etag", "last-modified", "cache-control", "accept-ranges"]
@@ -843,7 +915,7 @@ actor MagpieNativeSessionAdapter {
     }
   }
   private func makeSocketTask(_ input: MagpieBridgeWSRequest, webSurface: Bool = false) async throws -> URLSessionWebSocketTask {
-    guard let base else { throw MagpieBridgeError.unavailable }
+    guard let base, let session else { throw MagpieBridgeError.unavailable }
     let supplied = try checkedURL(input.wsUrl, websocket: true)
     let rpc = try Self.endpointURL(base, "/ws")
     let speech = try Self.endpointURL(base, "/ws/voice")
@@ -871,7 +943,7 @@ actor MagpieNativeSessionAdapter {
     try Task.checkCancellation()
     parts.percentEncodedQueryItems = (parts.percentEncodedQueryItems ?? []).filter { !["wsTicket", "dpop"].contains($0.name.removingPercentEncoding ?? $0.name) }
       + [URLQueryItem(name: "wsTicket", value: ticket.ticket)]
-    guard let url = parts.url, let session else { throw MagpieBridgeError.unavailable }
+    guard let url = parts.url, self.session === session else { throw MagpieBridgeError.unavailable }
     var request = URLRequest(url: url)
     if let protocols = input.protocols, !protocols.isEmpty {
       guard protocols.allSatisfy({ $0.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil }) else { throw MagpieBridgeError.invalidRequest }
@@ -882,7 +954,12 @@ actor MagpieNativeSessionAdapter {
     return task
   }
   private func openSocket(_ input: MagpieBridgeWSRequest) async throws {
+    let original = session
     let task = try await makeSocketTask(input)
+    guard !Task.isCancelled, session === original, generation == input.generation else {
+      task.cancel(with: .goingAway, reason: nil)
+      throw MagpieBridgeError.staleGeneration
+    }
     sockets[input.socketId] = SocketEntry(request: input, task: task)
     task.resume()
     receiveLoops[input.socketId] = Task { await receive(input.socketId, generation: input.generation) }
@@ -917,6 +994,7 @@ actor MagpieNativeSessionAdapter {
         let statusCode = (entry.task.response as? HTTPURLResponse)?.statusCode ?? -1
         Self.bridgeLog.error("ws_receive_failed domain=\(nsError.domain, privacy: .public) code=\(nsError.code) statusCode=\(statusCode)")
         await send("wsError", MagpieBridgeSocketEvent(socketId: id, hostId: entry.request.hostId, generation: expected, code: "transportFailed"))
+        guard sockets[id]?.task === entry.task else { return }
         wsClose(id, code: 1011); return
       }
     }

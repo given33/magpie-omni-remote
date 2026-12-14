@@ -6,11 +6,18 @@ import T3MobileCore
 @Observable @MainActor
 private final class NetworkRoute {
     private(set) var onLAN = false
+    private(set) var revision = 0
+    private var previous: NWPath?
     private let monitor = NWPathMonitor()
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let local = path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
-            Task { @MainActor in self?.onLAN = local }
+            Task { @MainActor in
+                guard let self else { return }
+                if let previous = self.previous, previous != path { self.revision &+= 1 }
+                self.previous = path
+                self.onLAN = local
+            }
         }
         monitor.start(queue: DispatchQueue(label: "omni.fleet.route"))
     }
@@ -27,6 +34,13 @@ struct OmniShell: View {
     @State private var dsh = DSHDomainStore()
     @State private var route = NetworkRoute()
     @State private var magpieSync = MagpieHostSync()
+    @State private var backgroundedAt: ContinuousClock.Instant?
+    @State private var backgroundRoute = 0
+    @State private var foreground = false
+    @State private var quietResume = false
+    @State private var lastFleetRefresh: ContinuousClock.Instant?
+    @State private var lastInventory: MonitorKey?
+    @State private var syncedNodes: [PairedHost] = []
     private enum Panel: Identifiable, Hashable {
         case fleet, loopCenter, loop(OmniLoopLink), t3Pairing
         var id: Self { self }
@@ -48,10 +62,10 @@ struct OmniShell: View {
         let ids: [OmniDomain: UUID?] = [.magpie: app.activeID, .t3code: t3.activeID]
         return .init(nodes: fleet.nodes, activeIDs: ids.compactMapValues { $0 })
     }
-    private struct BrowserKey: Equatable { let binding: String; let foreground: Bool }
-    private struct ProbeKey: Equatable { let hostID: String?; let foreground: Bool }
+    private struct ProbeKey: Equatable { let hostID: String?; let foreground: Bool; let route: Int }
     private struct SyncKey: Equatable { let nodes: [PairedHost]; let foreground: Bool }
-    private struct MonitorKey: Equatable { let nodes: [FleetNode]; let revisions: [UUID?]; let foreground: Bool }
+    private struct MonitorKey: Equatable { let nodes: [FleetNode]; let revisions: [UUID?] }
+    private var monitorKey: MonitorKey { .init(nodes: inventory, revisions: connections.map(\.configurationRevision)) }
 
     var body: some View {
         @Bindable var app = app
@@ -102,7 +116,20 @@ struct OmniShell: View {
             if let link = OmniLoopLink(url: url) { panel = .loop(link); return }
             if scheme == "t3mobile", url.host?.lowercased() == "pair" { requestPairing(link: url.absoluteString) }
         }
-        .onChange(of: scene, initial: true) { _, phase in dsh.taskPush.scene(phase == .active); if phase == .active { FastReconnectPolicy.networkReturned() } }
+        .onChange(of: scene, initial: true) { _, phase in
+            dsh.taskPush.scene(phase == .active)
+            t3.setForeground(phase == .active)
+            if phase == .active {
+                quietResume = backgroundedAt.map { $0.duration(to: .now) < .seconds(15) } == true &&
+                    route.revision == backgroundRoute && t3.ready && t3.painted && t3.sample?.probe?.upstreamOk == true
+                if !quietResume { FastReconnectPolicy.networkReturned() }
+                backgroundedAt = nil
+            } else if foreground {
+                backgroundedAt = .now
+                backgroundRoute = route.revision
+            }
+            foreground = phase == .active
+        }
         .onAppear {
             let env = ProcessInfo.processInfo.environment
             guard env["XCTestConfigurationFilePath"] == nil, env["MAGPIE_DEV_URL"]?.isEmpty != false,
@@ -126,26 +153,41 @@ struct OmniShell: View {
                                    fingerprint: target.pinnedFingerprint, manual: false)
             }
         }
-        .task(id: ProbeKey(hostID: t3.activeHostID, foreground: scene == .active), priority: .userInitiated) {
-            guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-                  let node = t3.active else { return }
+        .task(id: ProbeKey(hostID: t3.activeHostID, foreground: foreground, route: route.revision), priority: .userInitiated) {
+            guard foreground, scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+                  let node = t3.active, !quietResume || route.revision != backgroundRoute || !t3.ready else { return }
             _ = await t3.refresh(node)
-            await t3.recoverUnavailableHost()
         }
-        .task(id: SyncKey(nodes: t3.nodes, foreground: scene == .active)) {
-            guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-            await magpieSync.synchronize(nodes: t3.nodes, context: context, app: app)
+        .task(id: SyncKey(nodes: t3.nodes, foreground: foreground)) {
+            let nodes = t3.nodes
+            guard foreground, scene == .active, !nodes.isEmpty, !quietResume || syncedNodes != nodes,
+                  ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+            syncedNodes = nodes
+            await magpieSync.synchronize(nodes: nodes, context: context, app: app)
         }
-        .task(id: BrowserKey(binding: t3.bindingKey, foreground: scene == .active)) {
-            guard scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        .task(id: foreground) {
+            guard foreground, scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
             await t3.observeReactNative()
         }
-        .task(id: MonitorKey(nodes: inventory, revisions: connections.map(\.configurationRevision), foreground: scene == .active)) {
-            fleet.replaceNodes(inventory)
-            guard scene == .active, !inventory.isEmpty,
+        .task(id: foreground ? monitorKey : nil) {
+            guard foreground, scene == .active else { return }
+            let key = monitorKey
+            let inventoryChanged = lastInventory != key
+            if inventoryChanged {
+                fleet.replaceNodes(key.nodes)
+                lastInventory = key
+                lastFleetRefresh = nil
+            }
+            guard !key.nodes.isEmpty,
                   ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             let pathWake = FastReconnectPolicy()
+            if quietResume && !inventoryChanged && route.revision == backgroundRoute {
+                await pathWake.wait(120)
+            } else if let lastFleetRefresh, route.revision == backgroundRoute {
+                let elapsed = lastFleetRefresh.duration(to: .now).components.seconds
+                if elapsed < 120 { await pathWake.wait(Double(120 - elapsed)) }
+            }
             let adapter = MagpieFleetAdapter(app: app)
             while !Task.isCancelled {
                 let id = app.activeID ?? app.lastActiveID
@@ -154,11 +196,11 @@ struct OmniShell: View {
                 let peerAdapter = DSHFleetAdapter(store: dsh, automatic: true)
                 let t3Adapter = T3FleetAdapter(store: t3, automatic: true)
                 async let t3Refresh: Void = fleet.refresh(using: t3Adapter)
-                await fleet.refresh(using: peerAdapter)
+                let hasDSH = !dsh.fleetNodes.isEmpty
+                if hasDSH { await fleet.refresh(using: peerAdapter) }
                 await t3Refresh
-                if !Task.isCancelled { await t3.recoverUnavailableHost() }
                 await magpieRefresh
-                if !Task.isCancelled, dshID == dsh.activeID, dsh.automatic {
+                if hasDSH, !Task.isCancelled, dshID == dsh.activeID, dsh.automatic {
                     await fleet.considerHandoff(from: dshID, onLAN: false, userSelected: nil, using: peerAdapter,
                                                 policyOverride: .init(automatic: true, preferLAN: false))
                 }
@@ -166,7 +208,10 @@ struct OmniShell: View {
                 if !app.activationInFlight && (app.activeID ?? app.lastActiveID) == id {
                     await fleet.considerHandoff(from: id, onLAN: route.onLAN, userSelected: app.manuallySelectedID, using: adapter)
                 }
-                await pathWake.wait(30)
+                guard !Task.isCancelled else { return }
+                lastFleetRefresh = .now
+                let unhealthy = fleet.nodes.contains { $0.service != .t3code && $0.health == .offline }
+                await pathWake.wait(unhealthy ? 30 : 120)
             }
         }
     }

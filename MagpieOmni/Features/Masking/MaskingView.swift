@@ -26,6 +26,8 @@ struct MaskingModalState {
 
 private struct MaskingPageContent: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var lastPoll: ContinuousClock.Instant?
     @Bindable var viewModel: MaskingViewModel
     @Binding var modals: MaskingModalState
 
@@ -133,15 +135,18 @@ private struct MaskingPageContent: View {
         .refreshable {
             if let client = app.client { await viewModel.load(client: client) }
         }
-        .task {
-            if let client = app.client {
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active, let client = app.client else { return }
+            if lastPoll == nil {
                 await viewModel.load(client: client)
-                // 每 15 秒静默刷新，与原版「● 实时」保持一致
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(15))
-                    if Task.isCancelled { break }
-                    await viewModel.pollSilently(client: client)
-                }
+                guard !Task.isCancelled else { return }
+                lastPoll = .now
+            }
+            while !Task.isCancelled, let previous = lastPoll {
+                do { try await Task.sleep(until: previous.advanced(by: .seconds(15)), clock: .continuous) } catch { return }
+                guard !Task.isCancelled else { return }
+                await viewModel.pollSilently(client: client)
+                if !Task.isCancelled { lastPoll = .now }
             }
         }
         .alert(String(localized: "清空全部脱敏记录？"), isPresented: $modals.showingClearConfirm) {

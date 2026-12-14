@@ -487,12 +487,10 @@ final class UsageViewModel {
     func startTraffic(client: MagpieAPIClient) {
         stopTraffic()
         trafficTask = Task { [weak self] in
-            guard let self else { return }
-            await self.tickTraffic(client: client)
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                if Task.isCancelled { break }
+                guard let self else { return }
                 await self.tickTraffic(client: client)
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }
     }
@@ -510,6 +508,7 @@ final class UsageViewModel {
                 .get("/api/usage/traffic"),
                 as: UsageTrafficDTO.self
             )
+            guard !Task.isCancelled else { return }
             guard let up = traffic.up, let down = traffic.down else {
                 trafficText = ""
                 return
@@ -536,6 +535,7 @@ final class UsageViewModel {
                 trafficText = ""
             }
         } catch {
+            guard !Task.isCancelled else { return }
             trafficText = ""
         }
     }

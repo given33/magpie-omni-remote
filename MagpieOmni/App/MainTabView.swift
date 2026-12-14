@@ -373,12 +373,16 @@ struct MainTabView: View {
                     withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { selection = page }
                 } label: {
                     VStack(spacing: 2) {
-                        Image(systemName: page.icon).font(.title3.weight(.medium))
-                        Text(page.shortTitle).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                        Image(systemName: page == .more && !selected ? "ellipsis.circle" : page.icon)
+                            .font(.system(size: 18, weight: selected ? .medium : .regular))
+                        Text(page.shortTitle)
+                            .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .foregroundStyle(selected ? MagpieTheme.accent : MagpieTheme.textPrimary)
-                    .background(MagpieTheme.accent.opacity(selected ? 0.13 : 0), in: Capsule())
+                    .foregroundStyle(selected ? MagpieTheme.accent : MagpieTheme.textSecondary)
+                    .background(MagpieTheme.accent.opacity(selected ? 0.12 : 0), in: Capsule())
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -388,8 +392,8 @@ struct MainTabView: View {
         .padding(4)
         .frame(maxWidth: 460, minHeight: barHeight, maxHeight: barHeight)
         .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.38), lineWidth: 0.7))
-        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+        .overlay(Capsule().stroke(.white.opacity(0.3), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.09), radius: 10, y: 3)
         .padding(.horizontal, 14)
     }
 

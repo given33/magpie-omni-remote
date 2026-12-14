@@ -25,7 +25,7 @@ actor T3RPCClient {
         heartbeat = Task {
             do {
                 while !Task.isCancelled {
-                    try await Task.sleep(for: .seconds(15))
+                    try await Task.sleep(for: .seconds(45))
                     guard !awaitingPong else { throw URLError(.timedOut) }
                     awaitingPong = true
                     try await send(.init(.Ping))
