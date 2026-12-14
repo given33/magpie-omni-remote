@@ -70,6 +70,8 @@ final class T3MethodsTests: XCTestCase {
             "workflows.getDefinition",
             "peerLinks.names",
             "peerLinks.list",
+            "peerLinks.threadHistoryPage",
+            "threadHandoff.options",
             "pullRequests.list",
             "pullRequests.listStats",
             "pullRequests.filterOptions",
@@ -101,6 +103,9 @@ final class T3MethodsTests: XCTestCase {
         ]
         let write: Set<String> = [
             "vcs.switchRef",
+            "threadHandoff.start",
+            "threadHandoff.cancel",
+            "threadHandoff.adopt",
             "vcs.createRef",
             "vcs.pull",
             "vcs.init",
