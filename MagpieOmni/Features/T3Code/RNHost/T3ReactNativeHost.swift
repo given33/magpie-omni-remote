@@ -42,13 +42,13 @@ final class T3ReactNativeHost {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         let window = activeWindow
         let parked = activeContainer == nil
-        let estimate = parked && props.bottomTabInset == 0 ? window.map { 49 + $0.safeAreaInsets.bottom } : nil
+        let estimate = parked && props.bottomTabInset == 0 ? window.map { Self.estimatedInset($0) } : nil
         let effective = props.updating(bottomTabInset: estimate,
                                        colorScheme: window.map { $0.traitCollection.userInterfaceStyle == .dark ? "dark" : "light" })
         _ = rootView(initialProps: effective)
-        if parked && window == nil && windowObservers.isEmpty {
+        if parked && window?.rootViewController == nil && windowObservers.isEmpty {
             // Scene activation and key-window installation can arrive in either order on launch.
-            for name in [UIScene.didActivateNotification, UIWindow.didBecomeKeyNotification] {
+            for name in [UIScene.didActivateNotification, UIWindow.didBecomeKeyNotification, UIWindow.didBecomeVisibleNotification] {
                 windowObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     Task { @MainActor in self?.parkSurfaceIfPossible() }
                 })
@@ -58,8 +58,13 @@ final class T3ReactNativeHost {
     }
 
     private var activeWindow: UIWindow? {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first(where: { $0.activationState == .foregroundActive && $0.keyWindow != nil })?.keyWindow
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first(where: { $0.activationState == .foregroundActive && $0.keyWindow != nil })?.keyWindow
+            ?? scenes.first(where: { $0.activationState == .foregroundInactive && $0.keyWindow != nil })?.keyWindow
+    }
+
+    private static func estimatedInset(_ window: UIWindow) -> CGFloat {
+        window.safeAreaInsets.bottom + (window.traitCollection.horizontalSizeClass == .compact ? 49 : 0)
     }
 
     func parkSurfaceIfPossible() {
@@ -72,7 +77,7 @@ final class T3ReactNativeHost {
         guard persistentRootView != nil, activeContainer == nil,
               let owner = window.rootViewController, owner !== surfaceViewController else { return }
         stopWaitingForWindow()
-        if initialProps?.bottomTabInset == 0 { updateLayout(bottomTabInset: 49 + window.safeAreaInsets.bottom) }
+        if initialProps?.bottomTabInset == 0 { updateLayout(bottomTabInset: Self.estimatedInset(window)) }
         let host = prewarmHostView ?? UIView()
         prewarmHostView = host
         host.alpha = 0.001
@@ -151,7 +156,8 @@ final class T3ReactNativeHost {
         if persistentRootView != nil,
            let current = initialProps,
            current.hostId == props.hostId,
-           current.generation == props.generation {
+           current.environmentId == props.environmentId,
+           current.generation == props.generation || current.generation == 1 {
             effectiveProps = props.updating(
                 bottomTabInset: props.bottomTabInset == 0 ? current.bottomTabInset : nil,
                 colorScheme: props.colorScheme ?? current.colorScheme

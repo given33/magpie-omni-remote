@@ -4,20 +4,53 @@ import T3MobileCore
 struct T3RootView: View {
     @Environment(T3DomainStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
-    @ScaledMetric(relativeTo: .body) private var typeScale: CGFloat = 1
 
-    private var needsRecovery: Bool {
-        store.active != nil && (store.sample?.lost == true || store.sample?.revoked == true ||
-            (store.paintTimedOut && !store.painted) || (store.problem != nil && (!store.ready || store.sample?.probe == nil)))
-    }
+    struct Recovery {
+        enum Phase { case offline, timedOut, revoked, retrying, switching }
+        enum Presentation { case hidden, dialog, capsule }
+        let phase: Phase
+        let presentation: Presentation
+        let target: PairedHost?
+        let canDismiss: Bool
+        let canPair: Bool
+        let busy: Bool
 
-    private var showRecovery: Bool {
-        (needsRecovery && (!store.recoveryDismissed || !store.painted)) || store.retrying || store.switchingTarget != nil
+        @MainActor init(_ store: T3DomainStore) {
+            let revoked = store.sample?.revoked == true
+            let timeout = store.paintTimedOut && !store.painted
+            let failed = store.sample?.lost == true || revoked || timeout ||
+                (store.problem != nil && (!store.ready || store.sample?.probe == nil))
+            if store.switchingTarget != nil { phase = .switching }
+            else if store.retrying { phase = .retrying }
+            else if revoked { phase = .revoked }
+            else if timeout && store.sample?.probe?.upstreamOk == true { phase = .timedOut }
+            else { phase = .offline }
+            busy = store.switching || store.retrying
+            canDismiss = store.painted && !busy
+            canPair = (!store.painted || revoked) && !busy
+            if store.retrying || store.switchingTarget != nil { presentation = .dialog }
+            else if store.active == nil || !failed { presentation = .hidden }
+            else { presentation = store.recoveryDismissed && store.painted ? .capsule : .dialog }
+            target = presentation == .dialog ? store.switchingTarget ?? store.manualStandby : nil
+        }
+
+        var title: LocalizedStringKey {
+            switch phase {
+            case .offline: "宿主暂不可达"
+            case .timedOut: "会话加载超时"
+            case .revoked: "授权已失效"
+            case .retrying: "正在重连"
+            case .switching: "正在切换宿主"
+            }
+        }
     }
 
     var body: some View {
         @Bindable var store = store
+        let recovery = Recovery(store)
+        let showRecovery = recovery.presentation == .dialog
         MagpieNavigationContainer {
             ZStack {
                 if let initialProps = store.rnInitialProps {
@@ -38,55 +71,51 @@ struct T3RootView: View {
                     }
                 } else {
                     MagpieTone.bg.ignoresSafeArea()
-                }
-                if !store.painted && !store.hasPaintedSession && !store.directOnly && store.active != nil && !showRecovery {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small).tint(MagpieTone.ink)
-                        Text("正在连接 T3 Code…")
-                            .font(.system(size: 13 * typeScale, weight: .medium))
-                            .foregroundStyle(MagpieTone.ink)
+                    if !store.painted && !store.hasPaintedSession && !store.directOnly && !showRecovery {
+                        ProgressView().tint(MagpieTone.inkMuted).accessibilityLabel("正在连接 T3 Code")
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .magpieToneFloatingDialog(cornerRadius: 16)
-                    .accessibilityElement(children: .combine)
-                    .allowsHitTesting(false)
                 }
                 if showRecovery {
-                    MagpieTone.scrim.ignoresSafeArea().accessibilityHidden(true)
-                    ViewThatFits(in: .vertical) {
-                        recoveryCard
-                        ScrollView { recoveryCard.padding(.vertical, 12) }
-                            .scrollBounceBehavior(.basedOnSize)
+                    MagpieTone.scrim.opacity(0.62).ignoresSafeArea().accessibilityHidden(true)
+                    GeometryReader { geometry in
+                        ViewThatFits(in: .vertical) {
+                            recoveryContent(recovery).fixedSize(horizontal: false, vertical: true)
+                            ScrollView { recoveryContent(recovery) }.scrollBounceBehavior(.basedOnSize)
+                        }
+                        .frame(maxWidth: typeSize.isAccessibilitySize ? 320 : 288)
+                        .magpieToneFloatingDialog(cornerRadius: 21)
+                        .frame(maxHeight: geometry.size.height * 0.46)
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityAddTraits(.isModal)
+                        .accessibilityAction(.escape) { if recovery.canDismiss { store.recoveryDismissed = true } }
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 64)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.965)).combined(with: .offset(y: 6)))
-                } else if needsRecovery {
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+                } else if recovery.presentation == .capsule {
                     Button { store.recoveryDismissed = false } label: {
                         HStack(spacing: 6) {
                             Circle().fill(MagpieTone.warning).frame(width: 6, height: 6)
                             Text("离线")
-                            Image(systemName: "wifi.exclamationmark").font(.caption2)
+                            Image(systemName: "chevron.down").font(.caption2)
                         }
                         .font(.caption.weight(.medium))
                         .foregroundStyle(MagpieTone.ink)
-                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .padding(.horizontal, 11).padding(.vertical, 7)
                         .magpieLiquidCapsule(interactive: true)
+                        .frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("重新打开连接选项")
+                    .accessibilityLabel("离线，重新打开连接选项")
                     .padding(.top, 60).padding(.trailing, 14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .disabled(store.switching)
+                    .disabled(store.switching || store.retrying)
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: showRecovery)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: showRecovery)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: store.active == nil)
             .navigationTitle("T3 Code")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(store.rnInitialProps == nil ? .visible : .hidden, for: .navigationBar)
-
         }
         .ignoresSafeArea(.container, edges: store.rnInitialProps == nil ? [] : [.top, .bottom])
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -129,195 +158,92 @@ struct T3RootView: View {
             .accessibilityHidden(true)
     }
 
-    private var timedOut: Bool {
-        store.paintTimedOut && !store.painted && store.sample?.probe?.upstreamOk == true
-    }
-
-    private var recoveryTitle: LocalizedStringKey {
-        if store.switchingTarget != nil { return "正在切换宿主" }
-        if store.retrying { return "正在重新连接" }
-        if store.sample?.revoked == true { return "需要重新配对" }
-        return timedOut ? "会话加载超时" : "宿主机暂不可达"
-    }
-
-    private var recoveryMessage: String {
-        if let problem = store.problem { return problem }
-        if let target = store.switchingTarget { return store.displayName(target) }
-        let name = store.active.map { store.displayName($0) } ?? "T3 Code"
-        if store.retrying { return name }
-        if timedOut { return String(localized: "\(name) 已连接，但会话尚未显示。请重试或切换宿主。") }
-        return String(localized: "暂时无法连接到 \(name)。请检查网络和宿主服务。")
-    }
-
-    private var recoveryStatus: (text: String, icon: String?, color: Color) {
-        if store.switching { return (String(localized: "切换中"), nil, MagpieTone.inkSecondary) }
-        if store.retrying { return (String(localized: "正在重连"), nil, MagpieTone.inkSecondary) }
-        if store.sample?.revoked == true { return (String(localized: "授权失效"), "key.slash", MagpieTone.danger) }
-        if timedOut { return (String(localized: "响应超时"), "clock.arrow.circlepath", MagpieTone.warning) }
-        return (String(localized: "离线"), "wifi.exclamationmark", MagpieTone.warning)
-    }
-
-    private var recoveryHeader: some View {
-        let status = recoveryStatus
-        return HStack(spacing: 10) {
-            iconTile {
-                if let icon = status.icon {
-                    Image(systemName: icon).foregroundStyle(status.color)
-                } else {
-                    ProgressView().controlSize(.small).tint(MagpieTone.ink)
-                }
-            }
-            HStack(spacing: 6) {
-                Circle().fill(status.color).frame(width: 6, height: 6).accessibilityHidden(true)
-                Text(status.text)
-                    .font(.system(size: 11.5 * typeScale, weight: .medium))
-                    .foregroundStyle(MagpieTone.inkSecondary)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(MagpieTone.subtle, in: Capsule())
-            .overlay(Capsule().strokeBorder(MagpieTone.border, lineWidth: 0.75))
-            Spacer(minLength: 0)
-            if store.painted && !store.switching && !store.retrying {
-                Button { store.recoveryDismissed = true } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(MagpieTone.inkMuted)
-                        .frame(width: 32, height: 32)
-                        .background(MagpieTone.subtle, in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭")
+    private func recoverySymbol(_ recovery: Recovery) -> some View {
+        let tint = recovery.busy ? MagpieTheme.accent : recovery.phase == .revoked ? MagpieTone.danger : MagpieTone.warning
+        return ZStack {
+            Circle().fill(tint.opacity(0.11))
+            switch recovery.phase {
+            case .offline: Image(systemName: "wifi.exclamationmark")
+            case .timedOut: Image(systemName: "clock.arrow.circlepath")
+            case .revoked: Image(systemName: "key.slash")
+            case .retrying, .switching:
+                if reduceMotion { Image(systemName: "arrow.triangle.2.circlepath") }
+                else { ProgressView().controlSize(.small).tint(tint) }
             }
         }
+        .font(.system(size: 16, weight: .medium)).foregroundStyle(tint)
+        .frame(width: 36, height: 36).accessibilityHidden(true)
     }
 
-    private func hostStatusWell(target: PairedHost?) -> some View {
-        let shape = RoundedRectangle(cornerRadius: MagpieTone.concentricRadius(outer: 24, padding: 12), style: .continuous)
-        return VStack(alignment: .leading, spacing: 10) {
-            if let active = store.active {
-                let local = active.host.role == .local
-                let role = local ? String(localized: "本地电脑") : String(localized: "云端宿主")
-                let status = store.sample?.revoked == true ? String(localized: "授权失效") : store.sample?.result.health.label ?? recoveryStatus.text
-                HStack(spacing: 10) {
-                    Image(systemName: local ? "desktopcomputer" : "cloud")
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(MagpieTone.inkSecondary)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(store.displayName(active))
-                            .font(.system(size: 14 * typeScale, weight: .medium))
-                            .foregroundStyle(MagpieTone.ink)
-                            .lineLimit(2)
-                        Text("\(role) · \(status)")
-                            .font(.system(size: 12 * typeScale))
-                            .monospacedDigit()
-                            .foregroundStyle(MagpieTone.inkMuted)
+    private func recoveryContent(_ recovery: Recovery) -> some View {
+        let host = store.switchingTarget ?? store.active
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                if !typeSize.isAccessibilitySize { recoverySymbol(recovery) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(recovery.title).font(.subheadline.weight(.semibold))
+                        .foregroundStyle(MagpieTone.ink).accessibilityAddTraits(.isHeader)
+                    if let host {
+                        Text(store.displayName(host)).font(.caption).foregroundStyle(MagpieTone.inkMuted)
+                            .lineLimit(1).truncationMode(.middle)
                     }
-                    Spacer(minLength: 0)
-                    MagpieStatusChip(text: String(localized: "当前"), color: recoveryStatus.color)
                 }
-                .accessibilityElement(children: .combine)
-            }
-            if let target {
-                let health = store.health[target.host.id]
-                let ready = health?.probe?.upstreamOk == true && health?.lost == false && health?.revoked == false
-                Rectangle().fill(MagpieTone.border).frame(height: 0.5)
-                HStack(spacing: 6) {
-                    Circle().fill(ready ? MagpieTone.success : MagpieTone.inkFaint)
-                        .frame(width: 6, height: 6).accessibilityHidden(true)
-                    Text(ready ? "备用宿主就绪" : health?.lost == true ? "备用宿主离线" : "备用宿主待确认")
-                        .foregroundStyle(MagpieTone.inkMuted)
-                    Spacer(minLength: 0)
-                    Text(store.displayName(target))
-                        .fontWeight(.medium)
-                        .foregroundStyle(MagpieTone.inkSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if recovery.canPair {
+                    Button { store.presentPairing() } label: {
+                        Label("配对", systemImage: "qrcode").font(.caption.weight(.medium))
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("重新配对")
                 }
-                .font(.caption)
-                .accessibilityElement(children: .combine)
+                if recovery.canDismiss {
+                    Button { store.recoveryDismissed = true } label: {
+                        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                            .frame(width: 25, height: 25).background(MagpieTone.ink.opacity(0.06), in: Circle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("收起连接选项").keyboardShortcut(.cancelAction)
+                }
             }
+            .foregroundStyle(MagpieTone.inkMuted)
+            .frame(minHeight: 44)
+            if !recovery.busy, recovery.phase != .revoked, let problem = store.problem,
+               problem != T3LinkError.noEndpoint.localizedDescription {
+                Text(problem).font(.caption).foregroundStyle(MagpieTone.inkMuted).lineLimit(2)
+            }
+            layout {
+                Button { Task { await store.retryConnection() } } label: {
+                    actionLabel("重试", icon: "arrow.clockwise", primary: Self.retryButtonVariant(for: recovery.target) == .primary)
+                }
+                .accessibilityLabel("重试连接")
+                if let target = recovery.target {
+                    Button { Task { _ = await store.activate(target, automatic: false) } } label: {
+                        actionLabel("切换到 \(store.displayName(target))", icon: "arrow.left.arrow.right", primary: true)
+                    }
+                    .accessibilityLabel("切换到备机 \(store.displayName(target))")
+                }
+            }
+            .opacity(recovery.busy ? 0.55 : 1)
         }
+        .buttonStyle(.plain)
+        .disabled(store.switching || store.retrying)
         .padding(12)
-        .background(MagpieTone.subtle, in: shape)
-        .overlay(shape.strokeBorder(MagpieTone.border, lineWidth: 0.75))
     }
 
     static func retryButtonVariant(for target: PairedHost?) -> MagpieToneButtonVariant {
         target == nil ? .primary : .secondary
     }
 
-    private func recoveryActions(target: PairedHost?) -> some View {
-        VStack(spacing: 8) {
-            if let target {
-                Button {
-                    Task { _ = await store.activate(target, automatic: false) }
-                } label: {
-                    HStack(spacing: 8) {
-                        if store.switching {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.left.arrow.right").font(.footnote.weight(.medium))
-                        }
-                        Text("切换到 \(store.displayName(target))").fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(MagpieToneButtonStyle(variant: .primary))
-            }
-            Button { Task { await store.retryConnection() } } label: {
-                HStack(spacing: 8) {
-                    if store.retrying {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.clockwise").font(.footnote.weight(.medium))
-                    }
-                    Text("重试连接")
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(MagpieToneButtonStyle(variant: Self.retryButtonVariant(for: target)))
-            Group {
-                if store.painted {
-                    Button { store.recoveryDismissed = true } label: {
-                        Text("稍后重试").frame(maxWidth: .infinity)
-                    }
-                } else {
-                    Button { store.presentPairing() } label: {
-                        Label("重新配对", systemImage: "qrcode").frame(maxWidth: .infinity)
-                    }
-                }
-            }
-            .buttonStyle(MagpieToneButtonStyle(variant: .ghost))
-        }
-        .disabled(store.switching || store.retrying)
-    }
-
-    private var recoveryCard: some View {
-        let target = store.switchingTarget ?? store.manualStandby
-        return VStack(alignment: .leading, spacing: 16) {
-            recoveryHeader
-            VStack(alignment: .leading, spacing: 6) {
-                Text(recoveryTitle)
-                    .font(.system(size: 18 * typeScale, weight: .semibold))
-                    .tracking(-0.2)
-                    .foregroundStyle(MagpieTone.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Text(recoveryMessage)
-                    .font(.system(size: 13.5 * typeScale, weight: .regular))
-                    .foregroundStyle(MagpieTone.inkMuted)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            hostStatusWell(target: target)
-            recoveryActions(target: target)
-        }
-        .padding(18)
-        .frame(maxWidth: 352, alignment: .leading)
-        .magpieToneFloatingDialog(cornerRadius: 24)
-        .accessibilityAddTraits(.isModal)
+    private func actionLabel(_ title: LocalizedStringKey, icon: String, primary: Bool) -> some View {
+        Label(title, systemImage: icon)
+            .font(.subheadline.weight(.medium))
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).truncationMode(.middle)
+            .foregroundStyle(primary ? MagpieTheme.accent : MagpieTone.inkSecondary)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, maxWidth: primary || typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44)
+            .background((primary ? MagpieTheme.accent : MagpieTone.ink).opacity(primary ? 0.11 : 0.05),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
     }
 }

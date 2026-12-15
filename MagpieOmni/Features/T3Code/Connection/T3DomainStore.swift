@@ -32,10 +32,10 @@ struct T3Health: Sendable {
             SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
         }
 
-        func prioritized(_ addresses: [String], for id: String) -> [String] {
+        func prioritized(_ addresses: [String], for id: String, fallback: String? = nil) -> [String] {
             let saved = defaults.string(forKey: "t3.fastRoute." + digest(id))
             let previous = last[id].flatMap { addresses.contains($0) ? $0 : nil }
-                ?? addresses.first(where: { digest($0) == saved })
+                ?? addresses.first(where: { digest($0) == saved }) ?? fallback
             return addresses.filter { $0 == previous } + addresses.filter { $0 != previous }
         }
         func record(_ address: String, for id: String) {
@@ -154,12 +154,15 @@ struct T3Health: Sendable {
     private var grants: [String: PairedHost] = [:]
     private let handoffTransport: (T3MobileCore.Endpoint, String) -> any T3HandoffTransport
     private let measure: @Sendable (PairedHost) async -> T3Health
+    private let routes: T3Health.Routes
     init(defaults: UserDefaults = .standard, loadPairs: () throws -> [PairedHost] = T3SecretStore.load,
          loadGrants: () throws -> [String: PairedHost] = T3SecretStore.familyGrants,
          bridgeCoordinator: MagpieOmniBridgeCoordinator = .shared,
          handoffTransport: @escaping (T3MobileCore.Endpoint, String) -> any T3HandoffTransport = { T3PinnedTransport($0, pin: $1) },
+         routes: T3Health.Routes = .shared,
          measure: @escaping @Sendable (PairedHost) async -> T3Health = T3Health.measure) {
         self.measure = measure
+        self.routes = routes
         self.handoffTransport = handoffTransport
         self.bridgeCoordinator = bridgeCoordinator
         RelayDefaults.migrate(in: defaults)
@@ -253,26 +256,30 @@ struct T3Health: Sendable {
         }
     }
 
-    func refresh(_ node: PairedHost, force: Bool = false) async -> ProbeResult {
+    func refresh(_ node: PairedHost, force: Bool = false, startingSession: Bool = false) async -> ProbeResult {
         let id = node.host.id
         guard foreground, !Task.isCancelled, nodes.contains(node) else { return .init(health: .degraded) }
         if let flight = probes[id], flight.node == node { return await flight.task.value }
+        if !force, let cached = health[id], cached.revoked { return cached.result }
         if !force, let success = successes[id], success.node == node, success.time.duration(to: .now) < .seconds(3),
            let cached = health[id], cached.probe?.upstreamOk == true { return cached.result }
         probes[id]?.task.cancel()
         let revision = UUID()
-        let task = Task {
-            let result = await measureAndApply(node)
-            if probes[id]?.revision == revision { probes[id] = nil }
-            return result
+        let task = Task(priority: startingSession ? .userInitiated : nil) { () -> ProbeResult in
+            defer { if probes[id]?.revision == revision { probes[id] = nil } }
+            if startingSession, !ready, active == node, sample == nil, pairs.contains(node),
+               let result = await startReactNative(node) { return result }
+            guard foreground, !Task.isCancelled, nodes.contains(node) else { return .init(health: .degraded) }
+            let result = await measure(node)
+            guard !Task.isCancelled, nodes.contains(node) else { return .init(health: .degraded) }
+            return applyHealth(result, to: node)
         }
         probes[id] = (node, revision, task)
         return await task.value
     }
 
-    private func measureAndApply(_ node: PairedHost) async -> ProbeResult {
-        var result = await measure(node)
-        guard !Task.isCancelled, nodes.contains(node) else { return .init(health: .degraded) }
+    private func applyHealth(_ measured: T3Health, to node: PairedHost) -> ProbeResult {
+        var result = measured
         if result.revoked {
             defaults.removeObject(forKey: rnSnapshotKey(node))
             preview.purge("t3:" + node.host.id)
@@ -286,7 +293,8 @@ struct T3Health: Sendable {
                 catch { problem = error.localizedDescription; result = .unknown }
             }
         }
-        successes[node.host.id] = result.probe?.upstreamOk == true ? (node, .now) : nil
+        let current = pairs.first { $0.host.id == node.host.id } ?? node
+        successes[node.host.id] = result.probe?.upstreamOk == true ? (current, .now) : nil
         let previous = health[node.host.id]
         health[node.host.id] = result
         if node.host.id == activeHostID {
@@ -582,7 +590,7 @@ struct T3Health: Sendable {
             if let node = active, sample == nil || needsProbe {
                 needsProbe = false
                 rnRetryAt = 0
-                _ = await refresh(node, force: true)
+                _ = await refresh(node, force: true, startingSession: sample == nil)
                 guard !Task.isCancelled, foreground, observerID == observation else { return }
                 if switching || retrying { continue }
             }
@@ -597,6 +605,51 @@ struct T3Health: Sendable {
             attempt = retry ? min(attempt + 1, Self.rnBackoff.count - 1) : 0
             await waitForReactNativeEvent(backoff: delay, reconnect: reconnect)
         }
+    }
+    private func startReactNative(_ node: PairedHost) async -> ProbeResult? {
+        let revision = rnRevision
+        let preview = rnInitialProps
+        let cachedAddress = node.hosts.first { address in
+            guard let endpoint = try? T3MobileCore.Endpoint(address) else { return false }
+            return endpoint.origin.absoluteString + "/" == preview?.httpBaseUrl
+        }
+        let addresses = await routes.prioritized(node.hosts, for: node.host.id, fallback: cachedAddress)
+        guard let address = addresses.first, let endpoint = try? T3MobileCore.Endpoint(address) else { return nil }
+        await bridgeDeactivation?.value
+        guard foreground, !Task.isCancelled, active == node, rnRevision == revision,
+              !switching, !ready, sample == nil, activatingRevision != revision else { return nil }
+        activatingRevision = revision
+        defer { if activatingRevision == revision { activatingRevision = nil } }
+        do {
+            let state = try await bridgeCoordinator.activateHost(hostId: node.host.id,
+                httpBaseUrl: endpoint.origin.absoluteString, environmentId: preview?.environmentId,
+                initialThreadId: preview?.initialThreadId, startupNode: node,
+                savedRoute: defaults.string(forKey: routeKey(node))) { activation in
+                    guard self.foreground, self.active == node, self.rnRevision == revision,
+                          self.sample == nil, !self.switching else { return false }
+                    let verified = T3Health(probe: activation.probe, sync: activation.sync, lost: false)
+                    return self.applyHealth(verified, to: node).health == .online
+                }
+            guard rnRevision == revision, activeHostID == node.host.id, let sample, !sample.revoked else {
+                return .init(health: .degraded)
+            }
+            publishReactNative(state, node: node)
+            await routes.record(address, for: node.host.id)
+            return sample.result
+        } catch {
+            guard foreground, !Task.isCancelled, active == node, rnRevision == revision else { return .init(health: .degraded) }
+            if error as? MagpieBridgeError == .permissionDenied {
+                return applyHealth(.failure(T3LinkError.status(401)), to: node)
+            }
+            return nil
+        }
+    }
+    private func publishReactNative(_ state: MagpieHostInitialProps, node: PairedHost) {
+        rnInitialProps = state; ready = true; directOnly = false
+        if let handle = bridgeCoordinator.paintedSession, matches(handle) { firstPaint(handle) }
+        paintTimedOut = false; problem = nil
+        saveReactNativePreview(state, node: node)
+        T3ReactNativeHost.shared.prewarm(initialProps: state)
     }
     func reconcileReactNative() async {
         guard foreground, !Task.isCancelled else { return }
@@ -671,12 +724,7 @@ struct T3Health: Sendable {
                     health[node.host.id] = .unknown
                     return
                 }
-                rnInitialProps = state; ready = true; directOnly = false
-                painted = painted || (bridgeCoordinator.paintedSession.map { matches($0) } ?? false)
-                if painted { hasPaintedSession = true }
-                paintTimedOut = false; problem = nil
-                saveReactNativePreview(state, node: node)
-                T3ReactNativeHost.shared.prewarm(initialProps: state)
+                publishReactNative(state, node: node)
             } catch {
                 guard !Task.isCancelled, active == node else { return }
                 guard rnRevision == revision else { return }

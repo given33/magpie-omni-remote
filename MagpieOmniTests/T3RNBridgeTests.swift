@@ -98,11 +98,12 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertEqual(MagpieTone.concentricRadius(outer: 8, padding: 12), 2)
   }
 
-  @MainActor private func renderRoot(_ store: T3DomainStore, scheme: ColorScheme = .light) {
+  @MainActor private func renderRoot(_ store: T3DomainStore, scheme: ColorScheme = .light,
+      size: CGSize = CGSize(width: 375, height: 667), typeSize: DynamicTypeSize = .large) {
     let root = T3RootView().environment(store).environment(\.colorScheme, scheme)
+      .environment(\.dynamicTypeSize, typeSize)
       .environment(\.magpieEmbeddedNavigation, true)
     let controller = UIHostingController(rootView: root)
-    let size = CGSize(width: 375, height: 667)
     controller.view.frame = CGRect(origin: .zero, size: size)
     controller.view.layoutIfNeeded()
     let measured = controller.sizeThatFits(in: size)
@@ -132,9 +133,21 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
       XCTAssertEqual(store.activeHostID, pairs.first?.host.id)
       if !pairs.isEmpty { XCTAssertEqual(store.sample?.lost, true) }
       XCTAssertEqual(store.manualStandby?.host.id, pairs.count == 2 ? standby.host.id : nil)
+      let recovery = T3RootView.Recovery(store)
+      XCTAssertEqual(recovery.presentation, pairs.isEmpty ? .hidden : .dialog)
+      XCTAssertEqual(recovery.target, pairs.count == 2 ? standby : nil)
+      if !pairs.isEmpty {
+        XCTAssertEqual(recovery.phase, .offline)
+        XCTAssertTrue(recovery.canPair)
+        XCTAssertFalse(recovery.canDismiss || recovery.busy)
+      }
       XCTAssertEqual(T3RootView.retryButtonVariant(for: store.manualStandby), pairs.count == 2 ? .secondary : .primary)
       renderRoot(store)
       renderRoot(store, scheme: .dark)
+      if pairs.count == 2 {
+        renderRoot(store, size: CGSize(width: 834, height: 1194))
+        renderRoot(store, scheme: .dark, size: CGSize(width: 1194, height: 834), typeSize: .accessibility3)
+      }
     }
   }
 
@@ -154,6 +167,11 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let retry = Task { await store.retryConnection() }
     await fulfillment(of: [started], timeout: 2)
     XCTAssertTrue(store.retrying)
+    let recovery = T3RootView.Recovery(store)
+    XCTAssertEqual(recovery.phase, .retrying)
+    XCTAssertTrue(recovery.busy)
+    XCTAssertFalse(recovery.canDismiss || recovery.canPair)
+    await store.retryConnection()
     XCTAssertEqual(T3RootView.retryButtonVariant(for: store.manualStandby), .primary)
     renderRoot(store)
     release.finish()
@@ -166,6 +184,41 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
   private func node() -> PairedHost {
     PairedHost(host: HostIdentity(id: "host", name: "Fixture", role: .local), hosts: ["host.invalid"],
       fingerprint: Fingerprint.encode(Data(repeating: 7, count: 32)), deviceId: "device", token: String(repeating: "s", count: 43), family: nil)
+  }
+  @MainActor func testRecoveryLocksActionsWhileSwitchingAndRestoresThemAfterFailure() async throws {
+    let domain = "T3RecoverySwitch." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let host = node()
+    let standby = PairedHost(host: HostIdentity(id: "backup", name: "Backup", role: .cloud), hosts: ["backup.invalid"],
+      fingerprint: host.fingerprint, deviceId: host.deviceId, token: host.token, family: nil)
+    let started = expectation(description: "standby check")
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host, standby] }, loadGrants: { [:] },
+      bridgeCoordinator: MagpieOmniBridgeCoordinator(credentials: { _ in host }), measure: { node in
+        if node == standby {
+          started.fulfill()
+          for await _ in gate { break }
+        }
+        return T3Health.failure(URLError(.notConnectedToInternet))
+      })
+    _ = await store.refresh(host)
+    let switching = Task { await store.activate(standby, automatic: false) }
+    await fulfillment(of: [started], timeout: 2)
+    let recovery = T3RootView.Recovery(store)
+    XCTAssertEqual(recovery.phase, .switching)
+    XCTAssertEqual(recovery.target, standby)
+    XCTAssertTrue(recovery.busy)
+    XCTAssertFalse(recovery.canDismiss || recovery.canPair)
+    let duplicate = await store.activate(standby, automatic: false)
+    XCTAssertFalse(duplicate)
+    release.finish()
+    let switched = await switching.value
+    XCTAssertFalse(switched)
+    XCTAssertEqual(store.active, host)
+    XCTAssertTrue(T3RootView.Recovery(store).canPair)
+    store.presentPairing()
+    XCTAssertTrue(store.pairing)
   }
   private func adapter(events: RNTransferEvents? = nil, _ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) -> MagpieNativeSessionAdapter {
     RNBridgeURLProtocol.install(handler)
@@ -783,6 +836,7 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let stale = MagpieSessionHandle(hostId: previous.hostId, generation: previous.generation)
     await store.waitForFirstPaint(stale, timeout: .zero)
     XCTAssertTrue(store.paintTimedOut && store.ready)
+    XCTAssertEqual(T3RootView.Recovery(store).phase, .timedOut)
     await store.retryConnection()
     let next = try XCTUnwrap(store.rnInitialProps)
     XCTAssertGreaterThan(next.generation, previous.generation)
@@ -792,6 +846,12 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     state.setDisconnected(true)
     await store.retryConnection()
     XCTAssertNotNil(store.problem); XCTAssertTrue(store.painted); XCTAssertEqual(store.rnInitialProps, next)
+    XCTAssertTrue(T3RootView.Recovery(store).canDismiss)
+    XCTAssertFalse(T3RootView.Recovery(store).canPair)
+    store.recoveryDismissed = true
+    XCTAssertEqual(T3RootView.Recovery(store).presentation, .capsule)
+    store.recoveryDismissed = false
+    XCTAssertEqual(T3RootView.Recovery(store).presentation, .dialog)
     store.recoveryDismissed = true
     state.setDisconnected(false)
     await store.retryConnection()
@@ -929,27 +989,38 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertNil(coordinator.paintedSession)
   }
 
+  private func seedPreview(_ host: PairedHost, defaults: UserDefaults) -> String {
+    let identity = host.host.id + "|" + host.fingerprint + "|" + host.deviceId
+    let key = "t3.rnPreview." + Fingerprint.digest(Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    let bytes = Data(#"{"version":1,"hostId":"host","environmentId":"env","hostLabel":"Fixture","httpBaseUrl":"https://host.invalid/","wsUrl":"wss://host.invalid/ws","permissions":{"readOnly":false,"actions":true,"terminal":false},"initialThreadId":"thread-a"}"#.utf8)
+    defaults.set(bytes, forKey: key)
+    return key
+  }
+
   @MainActor func testColdRNPreviewStartsBeforeProbeAndRequiresAuthenticatedUpgrade() async throws {
     let host = node()
     let domain = "T3RNColdTests." + UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
     defer { defaults.removePersistentDomain(forName: domain) }
-    let identity = host.host.id + "|" + host.fingerprint + "|" + host.deviceId
-    let key = "t3.rnPreview." + Fingerprint.digest(Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
-    let bytes = Data(#"{"version":1,"hostId":"host","environmentId":"env","hostLabel":"Fixture","httpBaseUrl":"https://host.invalid/","wsUrl":"wss://host.invalid/ws","permissions":{"readOnly":false,"actions":true,"terminal":false},"initialThreadId":"thread-a"}"#.utf8)
-    defaults.set(bytes, forKey: key)
+    let key = seedPreview(host, defaults: defaults)
+    let sessionCreated = expectation(description: "one pinned activation session")
+    sessionCreated.assertForOverFulfill = true
     let started = expectation(description: "background authentication uses the winning route")
     started.expectedFulfillmentCount = 3
     let barrier = RNBridgeHandshakeBarrier(started)
     RNBridgeURLProtocol.install { request in barrier.accept(request) }
     let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      sessionCreated.fulfill()
       config.protocolClasses = [RNBridgeURLProtocol.self]
       return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     })
     let endpoint = try T3MobileCore.Endpoint("host.invalid")
-    let permissions = RNBridgePermissionState()
+    let routes = T3Health.Routes(suiteName: domain)
     let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
-      bridgeCoordinator: coordinator, measure: { _ in permissions.health(endpoint: endpoint) })
+      bridgeCoordinator: coordinator, routes: routes, measure: { _ in
+        XCTFail("cold activation must not run a separate health handshake")
+        return .unknown
+      })
     let preview = try XCTUnwrap(store.rnInitialProps)
     XCTAssertThrowsError(try coordinator.notifyFirstPaint(.init(hostId: "foreign", generation: 1)))
     try coordinator.notifyFirstPaint(.init(hostId: host.host.id, generation: 1))
@@ -959,15 +1030,36 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertEqual(preview.permissions, .init(readOnly: true, actions: false, terminal: false))
     XCTAssertFalse(store.ready); XCTAssertNil(store.sample)
     let observer = Task { await store.observeReactNative() }
-    await fulfillment(of: [started], timeout: 2)
+    await fulfillment(of: [started, sessionCreated], timeout: 2)
     XCTAssertFalse(store.ready)
-    // The observer remains alive when the first probe is not ready.
+    let joined = expectation(description: "fleet joined activation")
+    let concurrent = Task { @MainActor in
+      joined.fulfill()
+      return await store.refresh(host, force: true)
+    }
+    await fulfillment(of: [joined], timeout: 2)
     let authenticated = expectation(description: "cached host authenticated")
     coordinator.eventSink = { name, data in
       if name == "hostStateChanged", data != Data("null".utf8) { authenticated.fulfill() }
     }
-    for request in barrier.take() { Self.bootstrap(request) }
+    let requests = barrier.take()
+    XCTAssertEqual(requests.count, 3)
+    XCTAssertEqual(Set(requests.compactMap { $0.request.url?.path }), [Wire.hello, Wire.sync, "/.well-known/t3/environment"])
+    for request in requests { Self.bootstrap(request) }
     await fulfillment(of: [authenticated], timeout: 2)
+    let result = await concurrent.value
+    XCTAssertEqual(result.health, .online)
+    XCTAssertEqual(store.sample?.probe?.endpoint, endpoint)
+    XCTAssertEqual(store.sample?.sync?.environmentId, "env")
+    let prioritized = await routes.prioritized(["other.invalid", "host.invalid"], for: host.host.id)
+    XCTAssertEqual(prioritized.first, "host.invalid")
+    _ = await store.refresh(host)
+    RNBridgeURLProtocol.install { request in
+      XCTAssertEqual(request.request.url?.path, "/mobile/v1/magpie")
+      request.reply("{}", status: 404)
+    }
+    let configuration = try await coordinator.magpieConfiguration(for: host)
+    XCTAssertNil(configuration)
     // Do not cancel the observer between the host event and store publication.
     for _ in 0..<100 where !store.ready { try await Task.sleep(for: .milliseconds(10)) }
     XCTAssertTrue(store.ready)
@@ -975,6 +1067,8 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let verified = try XCTUnwrap(store.rnInitialProps)
     XCTAssertTrue(store.ready); XCTAssertTrue(verified.permissions.actions)
     XCTAssertGreaterThan(verified.generation, preview.generation)
+    XCTAssertTrue(store.hasPaintedSession)
+    XCTAssertEqual(coordinator.paintedSession?.generation, verified.generation)
     XCTAssertTrue(store.painted); XCTAssertEqual(verified.initialThreadId, "thread-a")
     XCTAssertThrowsError(try coordinator.notifyFirstPaint(.init(hostId: host.host.id, generation: 1)))
     XCTAssertEqual(coordinator.getHostState(), verified)
@@ -983,6 +1077,114 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     for forbidden in ["token", "cookie", "generation", "password", host.token] { XCTAssertFalse(text.contains(forbidden)) }
     let unpaired = T3DomainStore(defaults: defaults, loadPairs: { [] }, loadGrants: { [:] })
     XCTAssertNil(unpaired.rnInitialProps)
+    await coordinator.deactivate()
+  }
+
+  @MainActor func testOnlyUnpaintedMatchingPreviewMayReportOneLateFrame() async throws {
+    let host = node()
+    let domain = "T3LatePaint." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    _ = seedPreview(host, defaults: defaults)
+    RNBridgeURLProtocol.install(Self.bootstrap)
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, routes: .init(suiteName: domain), measure: { _ in
+        XCTFail("unexpected fallback")
+        return .unknown
+      })
+    let old = MagpieSessionHandle(hostId: "host", generation: 1)
+    _ = await store.refresh(host, startingSession: true)
+    let live = try XCTUnwrap(store.rnInitialProps)
+    XCTAssertEqual(live.generation, 2)
+    XCTAssertFalse(store.painted || store.hasPaintedSession)
+    XCTAssertThrowsError(try coordinator.notifyFirstPaint(.init(hostId: "foreign", generation: 1)))
+    XCTAssertThrowsError(try coordinator.notifyRouteChanged(.init(hostId: "host", generation: 1, threadId: nil, route: "/")))
+    try coordinator.notifyFirstPaint(old)
+    XCTAssertTrue(store.painted && store.hasPaintedSession)
+    XCTAssertEqual(coordinator.paintedSession?.generation, live.generation)
+    XCTAssertThrowsError(try coordinator.notifyFirstPaint(old))
+    await coordinator.deactivate()
+    XCTAssertThrowsError(try coordinator.notifyFirstPaint(old))
+    coordinator.preparePreview(.init(embeddedMode: live.embeddedMode, hostId: live.hostId, environmentId: "foreign",
+      hostLabel: live.hostLabel, httpBaseUrl: live.httpBaseUrl, wsUrl: live.wsUrl, generation: 1,
+      permissions: .init(readOnly: true, actions: false, terminal: false), initialThreadId: nil, bottomTabInset: 0, colorScheme: nil))
+    try await coordinator.activateHost(hostId: "host", httpBaseUrl: live.httpBaseUrl, environmentId: "env")
+    XCTAssertThrowsError(try coordinator.notifyFirstPaint(old))
+    await coordinator.deactivate()
+  }
+
+  @MainActor func testColdRevocationPurgesPreviewWithoutProbingOtherAddresses() async throws {
+    let host = node()
+    let domain = "T3ColdRevoked." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let key = seedPreview(host, defaults: defaults)
+    RNBridgeURLProtocol.install { request in
+      if request.request.url?.path == Wire.sync { request.reply("{}", status: 401) }
+      else { Self.bootstrap(request) }
+    }
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, routes: .init(suiteName: domain), measure: { _ in
+        XCTFail("revocation must not be retried as address loss")
+        return .unknown
+      })
+    try coordinator.notifyFirstPaint(.init(hostId: "host", generation: 1))
+    _ = await store.refresh(host, startingSession: true)
+    XCTAssertNil(defaults.data(forKey: key))
+    XCTAssertNil(store.rnInitialProps)
+    XCTAssertNil(coordinator.getHostState())
+    XCTAssertEqual(store.sample?.revoked, true)
+    XCTAssertEqual(store.sample?.lost, false)
+    _ = await store.refresh(host)
+    XCTAssertFalse(store.ready || store.painted)
+    let recovery = T3RootView.Recovery(store)
+    XCTAssertEqual(recovery.phase, .revoked)
+    XCTAssertTrue(recovery.canPair)
+    XCTAssertFalse(recovery.canDismiss)
+  }
+
+  @MainActor func testColdRouteFailureFallsBackToVerifiedWinner() async throws {
+    let paired = node()
+    let host = PairedHost(host: paired.host, hosts: ["host.invalid", "stale.invalid"], fingerprint: paired.fingerprint,
+      deviceId: paired.deviceId, token: paired.token, family: nil)
+    let domain = "T3ColdFallback." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let routes = T3Health.Routes(suiteName: domain)
+    await routes.record("stale.invalid", for: host.host.id)
+    let fallback = expectation(description: "one address race after preferred route failed")
+    let failed = expectation(description: "saved route requested first")
+    RNBridgeURLProtocol.install { request in
+      if request.request.url?.host == "stale.invalid", request.request.url?.path == Wire.sync {
+        failed.fulfill()
+        request.reply("{}", status: 502)
+      } else { Self.bootstrap(request) }
+    }
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let permissions = RNBridgePermissionState()
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, routes: routes, measure: { _ in
+        fallback.fulfill()
+        return permissions.health(endpoint: endpoint)
+      })
+    _ = await store.refresh(host, startingSession: true)
+    await fulfillment(of: [failed, fallback], timeout: 2, enforceOrder: true)
+    XCTAssertNil(coordinator.getHostState())
+    await store.reconcileReactNative()
+    XCTAssertTrue(store.ready)
+    XCTAssertEqual(store.rnInitialProps?.httpBaseUrl, "https://host.invalid/")
     await coordinator.deactivate()
   }
 
@@ -1048,6 +1250,41 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertTrue(context.moduleRegistry.has(moduleWithName: "MagpieOmniBridge"))
   }
 #endif
+  @MainActor func testPadSurfaceTracksBothOrientationsAndSidebarWithoutPhoneBar() throws {
+    let props = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: "host", environmentId: "env", hostLabel: "Fixture",
+      httpBaseUrl: "https://host.invalid/", wsUrl: "wss://host.invalid/ws", generation: 2,
+      permissions: .init(readOnly: false, actions: true, terminal: false), initialThreadId: nil, bottomTabInset: 83, colorScheme: nil)
+    let host = T3ReactNativeHost(rootView: UIView())
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 834, height: 1194))
+    let owner = UIViewController()
+    window.rootViewController = owner
+    window.makeKeyAndVisible()
+    let container = T3ReactNativeContainerView(host: host, initialProps: props)
+    owner.view.addSubview(container)
+    defer { container.removeFromSuperview(); window.isHidden = true; window.rootViewController = nil }
+    for size in [CGSize(width: 834, height: 1194), CGSize(width: 1194, height: 834)] {
+      let bounds = CGRect(origin: .zero, size: size)
+      window.frame = bounds
+      owner.view.frame = bounds
+      for sidebar in [CGFloat.zero, 310, 0] {
+        let detail = CGRect(x: sidebar, y: 0, width: size.width - sidebar, height: size.height)
+        XCTAssertEqual(T3ReactNativeContainerView.bottomOverlap(root: detail, window: bounds, windowSafeBottom: 20, tabBar: nil), 20)
+        XCTAssertEqual(T3ReactNativeContainerView.bottomTabInset(root: detail, window: bounds, windowSafeBottom: 20,
+          tabBar: nil, floatingBarHeight: 0, scale: 2), 20)
+        var clipped = detail
+        clipped.size.height -= 20
+        XCTAssertEqual(T3ReactNativeContainerView.bottomTabInset(root: clipped, window: bounds, windowSafeBottom: 20,
+          tabBar: nil, floatingBarHeight: 0, scale: 2), 0)
+        container.frame = detail
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+        XCTAssertEqual(host.surfaceViewController.view.frame, container.bounds)
+        XCTAssertEqual(container.measuredBottomTabInset, window.safeAreaInsets.bottom, accuracy: 0.5)
+        XCTAssertEqual(host.initialProps?.bottomTabInset, Double(container.measuredBottomTabInset))
+      }
+    }
+  }
+
   @MainActor func testHostAppearanceUpdatesPreserveCredentialFreeContract() throws {
     let props = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: "host", environmentId: "env", hostLabel: "Fixture",
       httpBaseUrl: "https://host.invalid/", wsUrl: "wss://host.invalid/ws", generation: 7,

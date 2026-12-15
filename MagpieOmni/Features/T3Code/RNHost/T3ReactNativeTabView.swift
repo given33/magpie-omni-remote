@@ -15,9 +15,8 @@ struct T3ReactNativeTabView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: T3ReactNativeContainerView, context: Context) {
-        let floatingBarChanged = uiView.floatingBarHeight != floatingBarHeight
         uiView.floatingBarHeight = floatingBarHeight
-        if uiView.window != nil && (floatingBarChanged || floatingBarHeight > 0) { uiView.layoutIfNeeded() }
+        uiView.updateSurfaceLayout()
         let scheme = colorScheme == .dark ? "dark" : "light"
         let props = initialProps.updating(bottomTabInset: uiView.measuredBottomTabInset, colorScheme: scheme)
         host.update(initialProps: props)
@@ -78,13 +77,11 @@ final class T3ReactNativeContainerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if window != nil && host.activeContainer !== self { attach() }
-        guard let window, host.activeContainer === self else { return }
-        let frame = convert(bounds, to: window)
-        let bottomWindowGap = max(0, window.bounds.maxY - frame.maxY)
-        let surface = host.surfaceViewController.view!
-        let target = CGRect(origin: bounds.origin, size: CGSize(width: bounds.width, height: bounds.height + bottomWindowGap))
-        if surface.frame != target { surface.frame = target }
-        let rootFrame = surface.convert(surface.bounds, to: window)
+        updateSurfaceLayout()
+    }
+
+    func updateSurfaceLayout() {
+        guard let window, host.activeContainer === self, !bounds.isEmpty else { return }
         let tabBar = host.surfaceViewController.tabBarController?.tabBar
         let barFrame: CGRect?
         if let tabBar, !tabBar.isHidden, tabBar.alpha > 0, tabBar.window === window {
@@ -92,14 +89,26 @@ final class T3ReactNativeContainerView: UIView {
         } else {
             barFrame = nil
         }
-        let scale = window.screen.scale
-        let overlap = Self.bottomOverlap(root: rootFrame, window: window.bounds,
-                                         windowSafeBottom: window.safeAreaInsets.bottom, tabBar: barFrame)
-        let inset = ceil(max(overlap, floatingBarHeight + window.safeAreaInsets.bottom) * scale) / scale
-        if inset != measuredBottomTabInset {
+        let frame = convert(bounds, to: window)
+        let extendUnderBar = barFrame != nil || floatingBarHeight > 0
+        let gap = extendUnderBar ? max(0, window.bounds.maxY - frame.maxY) : 0
+        let surface = host.surfaceViewController.view!
+        let target = CGRect(origin: bounds.origin, size: CGSize(width: bounds.width, height: bounds.height + gap))
+        if surface.frame != target { surface.frame = target }
+        let inset = Self.bottomTabInset(root: surface.convert(surface.bounds, to: window), window: window.bounds,
+            windowSafeBottom: window.safeAreaInsets.bottom, tabBar: barFrame,
+            floatingBarHeight: floatingBarHeight, scale: window.screen.scale)
+        if inset != measuredBottomTabInset || host.initialProps?.bottomTabInset != Double(inset) {
             measuredBottomTabInset = inset
             host.updateLayout(bottomTabInset: inset)
         }
+    }
+
+    static func bottomTabInset(root: CGRect, window: CGRect, windowSafeBottom: CGFloat,
+                               tabBar: CGRect?, floatingBarHeight: CGFloat, scale: CGFloat) -> CGFloat {
+        let overlap = bottomOverlap(root: root, window: window, windowSafeBottom: windowSafeBottom, tabBar: tabBar)
+        let floating = floatingBarHeight > 0 ? floatingBarHeight + windowSafeBottom : 0
+        return ceil(max(overlap, floating) * scale) / scale
     }
 
     static func bottomOverlap(root: CGRect, window: CGRect, windowSafeBottom: CGFloat, tabBar: CGRect?) -> CGFloat {
@@ -113,6 +122,7 @@ final class T3ReactNativeContainerView: UIView {
 
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
+        updateSurfaceLayout()
         setNeedsLayout()
     }
 

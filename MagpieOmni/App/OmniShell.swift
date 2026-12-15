@@ -33,7 +33,9 @@ struct OmniShell: View {
     @State private var t3 = T3DomainStore()
     @State private var dsh = DSHDomainStore()
     @State private var route = NetworkRoute()
-    @State private var magpieSync = MagpieHostSync()
+    @State private var magpieSync = MagpieHostSync(fetch: { node in
+        try await MagpieOmniBridgeCoordinator.shared.magpieConfiguration(for: node)
+    })
     @State private var backgroundedAt: ContinuousClock.Instant?
     @State private var backgroundRoute = 0
     @State private var foreground = false
@@ -66,6 +68,10 @@ struct OmniShell: View {
     private struct SyncKey: Equatable { let nodes: [PairedHost]; let foreground: Bool }
     private struct MonitorKey: Equatable { let nodes: [FleetNode]; let revisions: [UUID?] }
     private var monitorKey: MonitorKey { .init(nodes: inventory, revisions: connections.map(\.configurationRevision)) }
+    private var canSyncConfiguration: Bool {
+        foreground && (t3.active == nil || t3.ready || t3.sample?.lost == true || t3.problem != nil)
+    }
+    private var syncNodes: [PairedHost] { t3.nodes.filter { t3.health[$0.host.id]?.revoked != true } }
 
     var body: some View {
         @Bindable var app = app
@@ -153,21 +159,22 @@ struct OmniShell: View {
                                    fingerprint: target.pinnedFingerprint, manual: false)
             }
         }
+        .task(id: foreground, priority: .userInitiated) {
+            guard foreground, scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+            await t3.observeReactNative()
+        }
         .task(id: ProbeKey(hostID: t3.activeHostID, foreground: foreground, route: route.revision), priority: .userInitiated) {
             guard foreground, scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-                  let node = t3.active, !quietResume || route.revision != backgroundRoute || !t3.ready else { return }
+                  let node = t3.active, t3.sample != nil, t3.sample?.revoked != true,
+                  !quietResume || route.revision != backgroundRoute || !t3.ready else { return }
             _ = await t3.refresh(node)
         }
-        .task(id: SyncKey(nodes: t3.nodes, foreground: foreground)) {
-            let nodes = t3.nodes
-            guard foreground, scene == .active, !nodes.isEmpty, !quietResume || syncedNodes != nodes,
+        .task(id: SyncKey(nodes: syncNodes, foreground: canSyncConfiguration), priority: .utility) {
+            let nodes = syncNodes
+            guard canSyncConfiguration, scene == .active, !nodes.isEmpty, !quietResume || syncedNodes != nodes,
                   ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
             syncedNodes = nodes
             await magpieSync.synchronize(nodes: nodes, context: context, app: app)
-        }
-        .task(id: foreground) {
-            guard foreground, scene == .active, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-            await t3.observeReactNative()
         }
         .task(id: foreground ? monitorKey : nil) {
             guard foreground, scene == .active else { return }

@@ -289,6 +289,7 @@ struct MainTabView: View {
     @ScaledMetric(relativeTo: .caption2) private var barHeight: CGFloat = 58
     @State private var store = TabStore.shared
     @State private var selection = TabStore.shared.restoredSelection()
+    @State private var splitVisibility: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
         Group {
@@ -297,7 +298,7 @@ struct MainTabView: View {
             } else {
                 // iPad 侧栏：按「底部栏 / 全部页面 / 系统」分组。
                 // 详情不再 `.id(selection)`——那会在每次切换时重建整个目标视图并强杀列表滚动位置。
-                NavigationSplitView {
+                NavigationSplitView(columnVisibility: $splitVisibility) {
                     List(selection: Binding<AppPage?>(get: { selection }, set: { if let page = $0 { selection = page } })) {
                         Section(String(localized: "底部栏")) {
                             ForEach(store.pinnedTabs) { page in
@@ -316,13 +317,49 @@ struct MainTabView: View {
                         }
                     }
                     .navigationTitle("Magpie")
+                    .toolbar {
+                        if selection == .sessions {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("收起侧栏", systemImage: "sidebar.left") { setSidebar(open: false) }
+                            }
+                        }
+                    }
                 } detail: {
                     selection.destination
+                        .overlay(alignment: .leading) {
+                            if selection == .sessions { sessionSidebarButton }
+                        }
+                }
+                .onChange(of: selection, initial: true) { _, page in
+                    splitVisibility = page == .sessions ? .detailOnly : .automatic
                 }
             }
         }
         .onChange(of: selection) { _, page in store.saveSelection(page) }
         .tint(MagpieTheme.accent)
+    }
+
+    private func setSidebar(open: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            splitVisibility = open ? .all : .detailOnly
+        }
+    }
+
+    private var sessionSidebarButton: some View {
+        let collapsed = splitVisibility == .detailOnly
+        return Button { setSidebar(open: collapsed) } label: {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(MagpieTone.inkSecondary)
+                .frame(width: 34, height: 44)
+                .magpieLiquidCapsule(interactive: true)
+                .frame(width: 44, height: 52)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(collapsed ? "打开 Magpie 侧栏" : "收起 Magpie 侧栏")
+        .keyboardShortcut("s", modifiers: [.command, .control])
+        .padding(.leading, 3)
     }
 
     @ViewBuilder private var compactTabs: some View {
