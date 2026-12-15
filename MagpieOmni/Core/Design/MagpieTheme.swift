@@ -335,7 +335,7 @@ enum MagpieHaptics {
     }
 }
 
-// MARK: - 呼吸光点指示器 (固定 12×12 布局边界，仅通过 GPU 变换缩放，彻底消除相邻视图抖动与动画漂移)
+// MARK: - 呼吸光点指示器 (固定 14×14 布局边界，仅光环参与动画)
 struct MagpiePulseDot: View {
     let color: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -355,16 +355,26 @@ struct MagpiePulseDot: View {
                     .frame(width: 7, height: 7)
                     .scaleEffect(isPulsing ? 2.1 : 1.0)
                     .opacity(isPulsing ? 0 : 0.85)
+                    .animation(
+                        isPulsing ? .easeOut(duration: 1.4).repeatForever(autoreverses: false) : nil,
+                        value: isPulsing
+                    )
             }
         }
         .frame(width: 14, height: 14)
-        .onAppear {
+        .task(id: reduceMotion) {
             guard !reduceMotion,
                   ProcessInfo.processInfo.environment["MAGPIE_DISABLE_PULSE"] != "1"
-            else { return }
-            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
-                isPulsing = true
+            else {
+                isPulsing = false
+                return
             }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            isPulsing = true
+        }
+        .onDisappear {
+            isPulsing = false
         }
     }
 }

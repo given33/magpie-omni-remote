@@ -7,7 +7,6 @@ import SwiftData
 struct AgentsView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.magpieEmbeddedNavigation) private var embedded
-    @Namespace private var zoomNamespace
     @State private var viewModel = AgentsViewModel()
     @State private var isRescanning = false
     @State private var showSaveProfileSheet = false
@@ -104,13 +103,10 @@ struct AgentsView: View {
                                         }
                                     )
                                 }
-                                .magpieZoomSource(id: agent.id, in: zoomNamespace)
                                 .buttonStyle(.plain)
-                                .transition(.magpieContent)
                             }
                         }
                     }
-                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: agents.map(\.id))
                 }
 
                 if !panelQuotas.isEmpty {
@@ -134,7 +130,6 @@ struct AgentsView: View {
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .navigationDestination(for: AgentRoute.self) { route in
             AgentDetailView(agentID: route.id)
-                .magpieZoomDestination(id: route.id, in: zoomNamespace)
         }
         .navigationDestination(for: AgentModelsRoute.self) { route in
             AgentModelsView(agentID: route.agentID)

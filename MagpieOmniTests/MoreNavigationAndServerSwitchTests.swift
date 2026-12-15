@@ -13,6 +13,45 @@ final class MoreNavigationAndServerSwitchTests: XCTestCase {
             .replacingOccurrences(of: "\r\n", with: "\n")
     }
 
+    func testPulseDotKeepsItsFootprintWithAndWithoutPulsing() {
+        let key = "MAGPIE_DISABLE_PULSE"
+        let original = ProcessInfo.processInfo.environment[key]
+        defer {
+            if let original { setenv(key, original, 1) } else { unsetenv(key) }
+        }
+        for disabled in [false, true] {
+            if disabled { setenv(key, "1", 1) } else { unsetenv(key) }
+            let host = UIHostingController(rootView: MagpiePulseDot(color: .green))
+            let size = host.sizeThatFits(in: CGSize(width: 100, height: 100))
+            XCTAssertEqual(size, CGSize(width: 14, height: 14), "Pulse disabled: \(disabled)")
+        }
+    }
+
+    func testOnlyThePulseHaloRepeatsItsAnimation() throws {
+        let theme = try source("MagpieOmni/Core/Design/MagpieTheme.swift")
+        let start = try XCTUnwrap(theme.range(of: "struct MagpiePulseDot: View {"))
+        let end = try XCTUnwrap(theme[start.upperBound...].range(of: "\n}"))
+        let pulse = String(theme[start.upperBound..<end.lowerBound]).filter { !$0.isWhitespace }
+        XCTAssertFalse(pulse.contains("withAnimation("))
+        XCTAssertTrue(pulse.contains("guard!reduceMotion,ProcessInfo.processInfo.environment[\"MAGPIE_DISABLE_PULSE\"]!=\"1\""))
+        let scale = try XCTUnwrap(pulse.range(of: ".scaleEffect("))
+        let halo = pulse[scale.lowerBound...].prefix { $0 != "}" }
+        XCTAssertTrue(halo.contains(".animation(isPulsing?"))
+        XCTAssertTrue(halo.contains(".repeatForever(autoreverses:false):nil,value:isPulsing)"))
+        XCTAssertEqual(pulse.components(separatedBy: ".repeatForever(").count, 2)
+        XCTAssertTrue(pulse.contains(".onDisappear{isPulsing=false}"))
+    }
+
+    func testAgentsKeepDetailNavigationWithoutListZoom() throws {
+        let agents = try source("MagpieOmni/Features/Agents/AgentsView.swift")
+        XCTAssertTrue(agents.contains("NavigationLink(value: AgentRoute(id: agent.id))"))
+        XCTAssertTrue(agents.contains("AgentDetailView(agentID: route.id)"))
+        for modifier in ["magpieZoomSource", "magpieZoomDestination", ".matchedTransitionSource(",
+                         ".navigationTransition(.zoom", ".transition(.magpieContent)", "value: agents.map(\\.id)"] {
+            XCTAssertFalse(agents.contains(modifier), modifier)
+        }
+    }
+
     func testEmbeddedRootsAndGlobalSheetHaveStructuralGuards() throws {
         let agents = try source("MagpieOmni/Features/Agents/AgentsView.swift")
         XCTAssertTrue(agents.contains("if embedded {\n            pageContent\n        } else {\n            NavigationStack(path: $navPath) { pageContent }"))
