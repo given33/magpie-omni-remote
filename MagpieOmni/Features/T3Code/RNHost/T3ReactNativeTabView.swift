@@ -140,7 +140,7 @@ final class T3ReactNativeContainerView: UIView {
     static func bottomOverlap(root: CGRect, window: CGRect, windowSafeBottom: CGFloat, tabBar: CGRect?) -> CGFloat {
         let safeEdge = window.maxY - windowSafeBottom
         var top = safeEdge
-        if let tabBar, tabBar.minY >= window.midY, tabBar.minY < window.maxY, root.intersects(tabBar) {
+        if let tabBar, tabBar.maxY >= safeEdge - 32, tabBar.minY < window.maxY, root.intersects(tabBar) {
             top = min(top, tabBar.minY)
         }
         return max(0, min(root.maxY, window.maxY) - max(root.minY, top))
