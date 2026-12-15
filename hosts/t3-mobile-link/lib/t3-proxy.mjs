@@ -25,6 +25,7 @@ function validatePreviewQuery(params) {
   if (!seen.has("threadId") || !seen.has("tabId")) throw new HttpError(400, "Missing preview target");
 }
 function checkHttp(path, method, actions) {
+  if (!read(method) && /%(?:5c|2f)/i.test(path)) throw new HttpError(403, "Read-only asset path");
   // Only grant the mobile origin the native UI's data plane. Never forward host
   // administration, OAuth, credential minting, extension panels or alternate tunnels.
   if (path.startsWith("/api/")) {
@@ -80,6 +81,13 @@ export function requestUrl(raw) {
       }
       if (!safe) throw new HttpError(400, "Noncanonical path");
     }
+  } else if (/^\/api\/assets\/(?:[\w-]+\/)?[a-z](?:%3a|:)%(?:5c|2f)[^/]+$/i.test(path) && path.startsWith("/api/assets/")) {
+    let drivePath;
+    try { drivePath = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1)); }
+    catch { throw new HttpError(400, "Invalid asset path"); }
+    const segments = drivePath.slice(3).split(/[/\\]/);
+    if (/%(?:25|2e)/i.test(path) || segments.some(segment => !segment || /[.: ]$|[:?#\x00-\x1f\x7f]/.test(segment)))
+      throw new HttpError(400, "Noncanonical asset path");
   } else {
     if (/%(?:2f|5c|25|00|2e)|(?:^|\/)\.{1,2}(?:\/|$)|\/\//i.test(path))
       throw new HttpError(400, "Noncanonical path");
@@ -89,7 +97,7 @@ export function requestUrl(raw) {
     // Keep the existing canonical policy for every other endpoint unchanged.
     if (
       path !== decoded &&
-      (!(path.startsWith("/assets/") || path.startsWith("/api/assets/")) ||
+      (!/^\/(?:assets|api\/assets|(?:api\/)?attachments)\//.test(path) ||
         /[?#\x00-\x1f]/.test(decoded))
     ) throw new HttpError(400, "Noncanonical path");
   }
@@ -142,6 +150,25 @@ const replyHeaders = [
   "x-frame-options",
   "content-encoding",
 ];
+function cacheControl(req, url, response) {
+  const headers = response.headers;
+  const type = (headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+  if (!read(req.method) || response.statusCode !== 200 || req.headers.range || headers["content-range"] ||
+      headers["set-cookie"] || headers["set-cookie2"] || headers["www-authenticate"] || headers["authentication-info"] ||
+      /(?:no-store|no-cache|max-age\s*=\s*0\b)/i.test(headers["cache-control"] ?? "") ||
+      /(?:^|,)\s*(?:\*|cookie|authorization)\s*(?:,|$)/i.test(headers.vary ?? "") ||
+      [...url.searchParams.keys()].some(key => /^(?:token|access_token|authorization|cookie|dpop|bearer|wsTicket)$/i.test(key)))
+    return "no-store";
+  const image = /^image\/[a-z0-9.+-]+$/.test(type) && !/html|json/.test(type);
+  if (url.pathname.startsWith("/assets/") && (image || /^(?:text\/(?:css|javascript)|application\/(?:javascript|font-woff)|font\/[\w-]+)$/.test(type)))
+    return "private, max-age=3600";
+  const length = Number(headers["content-length"]);
+  if (req.method === "GET" && image && /^(?:W\/)?"[^"\x00-\x20\x7f]*"$/.test(headers.etag ?? "") &&
+      /^\/(?:api\/assets|(?:api\/)?attachments)\/[^/]+/.test(url.pathname) && !url.pathname.startsWith("/api/attachments/upload/") &&
+      !url.pathname.endsWith("/") && (!headers["content-length"] || (length > 0 && length <= 32 * 1024 * 1024)))
+    return "private, max-age=3600";
+  return "no-store";
+}
 const controls = new Set(["Ping", "Ack", "Interrupt", "Eof"]);
 // Forward RPC bytes unmodified when allowed. Keep desktop administration out of
 // the writable session and deny new methods until explicitly reviewed.
@@ -495,7 +522,7 @@ export class Proxy {
       if (response.statusCode >= 300 && response.statusCode < 400 && response.statusCode !== 304)
         throw new HttpError(502, "Upstream redirect refused");
       const h = {
-        "cache-control": "no-store",
+        "cache-control": cacheControl(req, url, response),
         "referrer-policy": "no-referrer",
       };
       for (const k of replyHeaders)

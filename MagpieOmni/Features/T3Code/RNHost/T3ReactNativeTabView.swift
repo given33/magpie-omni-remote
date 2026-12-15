@@ -33,6 +33,9 @@ struct T3ReactNativeTabView: UIViewRepresentable {
 final class T3ReactNativeContainerView: UIView {
     private let host: T3ReactNativeHost
     private(set) var measuredBottomTabInset: CGFloat = 0
+    private var keyboardActive = false
+    private var stableBottomInset: CGFloat?
+    private var measuredWindowSize: CGSize?
     var floatingBarHeight: CGFloat {
         didSet {
             if oldValue != floatingBarHeight { setNeedsLayout() }
@@ -56,6 +59,10 @@ final class T3ReactNativeContainerView: UIView {
         }
         super.init(frame: .zero)
         backgroundColor = .clear
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow(_:)),
+            name: UIResponder.keyboardWillShowNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidHide(_:)),
+            name: UIResponder.keyboardDidHideNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -80,24 +87,43 @@ final class T3ReactNativeContainerView: UIView {
         updateSurfaceLayout()
     }
 
+    @objc private func keyboardWillShow(_ notification: Notification) {
+        guard window != nil, host.activeContainer === self else { return }
+        keyboardActive = true
+    }
+
+    @objc private func keyboardDidHide(_ notification: Notification) {
+        keyboardActive = false
+        setNeedsLayout()
+    }
+
     func updateSurfaceLayout() {
         guard let window, host.activeContainer === self, !bounds.isEmpty else { return }
+        if measuredWindowSize != window.bounds.size {
+            measuredWindowSize = window.bounds.size
+            stableBottomInset = nil
+        }
         let tabBar = host.surfaceViewController.tabBarController?.tabBar
         let barFrame: CGRect?
-        if let tabBar, !tabBar.isHidden, tabBar.alpha > 0, tabBar.window === window {
+        if let tabBar, tabBar.window === window, !tabBar.isHidden {
             barFrame = tabBar.convert(tabBar.bounds, to: window)
         } else {
             barFrame = nil
         }
         let frame = convert(bounds, to: window)
-        let extendUnderBar = barFrame != nil || floatingBarHeight > 0
+        let extendUnderBar = tabBar?.window === window || floatingBarHeight > 0 || stableBottomInset != nil
         let gap = extendUnderBar ? max(0, window.bounds.maxY - frame.maxY) : 0
         let surface = host.surfaceViewController.view!
         let target = CGRect(origin: bounds.origin, size: CGSize(width: bounds.width, height: bounds.height + gap))
         if surface.frame != target { surface.frame = target }
-        let inset = Self.bottomTabInset(root: surface.convert(surface.bounds, to: window), window: window.bounds,
+        var inset = Self.bottomTabInset(root: surface.convert(surface.bounds, to: window), window: window.bounds,
             windowSafeBottom: window.safeAreaInsets.bottom, tabBar: barFrame,
             floatingBarHeight: floatingBarHeight, scale: window.screen.scale)
+        if let stableBottomInset, keyboardActive || (floatingBarHeight == 0 && inset <= window.safeAreaInsets.bottom && tabBar != nil) {
+            inset = stableBottomInset
+        } else if !keyboardActive, inset > window.safeAreaInsets.bottom {
+            stableBottomInset = inset
+        }
         if inset != measuredBottomTabInset || host.initialProps?.bottomTabInset != Double(inset) {
             measuredBottomTabInset = inset
             host.updateLayout(bottomTabInset: inset)
@@ -114,7 +140,7 @@ final class T3ReactNativeContainerView: UIView {
     static func bottomOverlap(root: CGRect, window: CGRect, windowSafeBottom: CGFloat, tabBar: CGRect?) -> CGFloat {
         let safeEdge = window.maxY - windowSafeBottom
         var top = safeEdge
-        if let tabBar, tabBar.maxY >= safeEdge, tabBar.minY < window.maxY, root.intersects(tabBar) {
+        if let tabBar, tabBar.minY >= window.midY, tabBar.minY < window.maxY, root.intersects(tabBar) {
             top = min(top, tabBar.minY)
         }
         return max(0, min(root.maxY, window.maxY) - max(root.minY, top))
@@ -127,6 +153,9 @@ final class T3ReactNativeContainerView: UIView {
     }
 
     func detach() {
+        stableBottomInset = nil
+        measuredWindowSize = nil
+        keyboardActive = false
         host.detachSurface(from: self)
     }
 }

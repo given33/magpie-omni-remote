@@ -257,7 +257,12 @@ actor MagpieNativeSessionAdapter {
   private var serverClock: (milliseconds: Double, uptime: TimeInterval)?
   private var session: URLSession?
   private var transferSession: URLSession?
-  private var transfers: [String: Task<FileTransferWorker.Result, Error>] = [:]
+  private struct PendingTransfer: Sendable {
+    let cancel: @Sendable () -> Void
+    let wait: @Sendable () async -> Void
+  }
+  private var transfers: [String: PendingTransfer] = [:]
+  private let mediaCache: MagpiePersistentMediaCache
   private var delegate: MagpiePinnedSessionDelegate?
   private var tasks: [String: URLSessionTask] = [:]
   private var cancelledRequests = Set<String>()
@@ -268,8 +273,7 @@ actor MagpieNativeSessionAdapter {
   private var sockets: [String: SocketEntry] = [:]
   private var pendingSockets: [String: Task<Void, Error>] = [:]
   private var receiveLoops: [String: Task<Void, Never>] = [:]
-  private var temporaryFiles = Set<URL>()
-  let temporaryDirectory = FileManager.default.temporaryDirectory
+  private(set) var temporaryDirectory = FileManager.default.temporaryDirectory
     .appendingPathComponent("MagpieRN-" + UUID().uuidString, isDirectory: true)
 
   static func storedCredential(_ id: String) throws -> PairedHost {
@@ -278,7 +282,8 @@ actor MagpieNativeSessionAdapter {
     throw MagpieBridgeError.unavailable
   }
   init(credentials: @escaping CredentialProvider = { try storedCredential($0) }, sessionFactory: @escaping SessionFactory = { URLSession(configuration: $0, delegate: $1, delegateQueue: nil) },
-     directEmit: DirectEventSink? = nil, emit: @escaping EventSink = { _, _ in }) {
+     mediaCache: MagpiePersistentMediaCache = .shared, directEmit: DirectEventSink? = nil, emit: @escaping EventSink = { _, _ in }) {
+    self.mediaCache = mediaCache
     self.sessionFactory = sessionFactory
     self.credentials = credentials
     self.emit = emit
@@ -331,6 +336,15 @@ actor MagpieNativeSessionAdapter {
     return String(path[route].dropFirst("/api/orchestration/threads/".count).split(separator: "/")[0])
   }
   static func canonicalRequestPath(_ path: String, websocket: Bool = false) -> Bool {
+    if !websocket, path.hasPrefix("/api/assets/"),
+      path.range(of: #"^/api/assets/(?:[A-Za-z0-9_-]+/)?[A-Za-z](?:%3[aA]|:)%(?:5[cC]|2[fF])[^/]+$"#, options: .regularExpression) != nil {
+      guard path.range(of: "%25|%2e", options: [.regularExpression, .caseInsensitive]) == nil,
+        let encoded = path.split(separator: "/").last, let drivePath = String(encoded).removingPercentEncoding else { return false }
+      return String(drivePath.dropFirst(3)).components(separatedBy: CharacterSet(charactersIn: "/\\")).allSatisfy { segment in
+        !segment.isEmpty && !segment.hasSuffix(".") && !segment.hasSuffix(" ")
+          && segment.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: ":?#"))) == nil
+      }
+    }
     guard let segment = auditedThreadSegment(path, websocket: websocket) else { return canonicalPath(path) }
     guard segment.range(of: "%(?:2f|5c|00|2e)|%25(?:2f|5c|00|2e|25)", options: [.regularExpression, .caseInsensitive]) == nil,
       let decoded = segment.removingPercentEncoding, !decoded.isEmpty, decoded != ".", decoded != "..",
@@ -357,7 +371,7 @@ actor MagpieNativeSessionAdapter {
   }
   func getHostState() -> MagpieHostInitialProps? { state }
   func currentGeneration() -> Int { generation }
-  private func cancelCurrent() {
+  private func cancelCurrent() async {
     webProxy?.stop(); webProxy = nil
     for task in tasks.values { task.cancel() }
     for task in transfers.values { task.cancel() }
@@ -373,11 +387,11 @@ actor MagpieNativeSessionAdapter {
     session?.invalidateAndCancel()
     previousEndpoints.removeAll()
     session = nil; delegate = nil; state = nil; selectedHost = nil; base = nil; serverClock = nil
-    for file in temporaryFiles { try? FileManager.default.removeItem(at: file) }
-    temporaryFiles.removeAll()
-    try? FileManager.default.removeItem(at: temporaryDirectory)
+    let retired = temporaryDirectory
+    temporaryDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("MagpieRN-" + UUID().uuidString, isDirectory: true)
+    await Self.removePartialDownload(retired)
   }
-  func deactivate() { generation += 1; cancelCurrent() }
+  func deactivate() async { generation += 1; await cancelCurrent() }
   private func pinnedDelegate(_ endpoint: T3MobileCore.Endpoint, node: PairedHost) -> MagpiePinnedSessionDelegate {
     let active = generation
     let pinDelegate = MagpiePinnedSessionDelegate(policy: T3PinPolicy(endpoint: endpoint, fingerprint: node.fingerprint))
@@ -430,7 +444,7 @@ actor MagpieNativeSessionAdapter {
     if let retiring = transferSession {
       let pending = Array(transfers.values)
       Task {
-        for work in pending { _ = await work.result }
+        for work in pending { await work.wait() }
         retiring.finishTasksAndInvalidate()
       }
     }
@@ -459,7 +473,8 @@ actor MagpieNativeSessionAdapter {
       startupNode: PairedHost? = nil, savedRoute: String? = nil) async throws -> Activation {
     generation += 1
     let active = generation
-    cancelCurrent()
+    await cancelCurrent()
+    guard generation == active else { throw MagpieBridgeError.staleGeneration }
     do {
       let node = try credentials(hostId)
       guard node.host.id == hostId, startupNode == nil || startupNode == node else { throw MagpieBridgeError.identityRejected }
@@ -504,7 +519,8 @@ actor MagpieNativeSessionAdapter {
     } catch {
       guard generation == active else { throw MagpieBridgeError.staleGeneration }
       let rejected = delegate?.trustFailed == true
-      cancelCurrent()
+      await cancelCurrent()
+      guard generation == active else { throw MagpieBridgeError.staleGeneration }
       if Task.isCancelled { throw MagpieBridgeError.cancelled }
       if rejected { throw MagpieBridgeError.identityRejected }
       if let failure = error as? MagpieBridgeError, [.transportFailed, .unavailable, .permissionDenied].contains(failure) { throw failure }
@@ -557,7 +573,7 @@ actor MagpieNativeSessionAdapter {
     guard encodedBoundary.isEmpty || parts.percentEncodedPath == encodedBoundary || parts.percentEncodedPath.hasPrefix(encodedBoundary + "/")
     else { throw MagpieBridgeError.invalidRequest }
     let relativePath = String(parts.percentEncodedPath.dropFirst(encodedBoundary.count))
-    let validPath = Self.auditedThreadSegment(relativePath, websocket: websocket) != nil
+    let validPath = relativePath.hasPrefix("/api/assets/") || Self.auditedThreadSegment(relativePath, websocket: websocket) != nil
       ? Self.canonicalRequestPath(relativePath, websocket: websocket)
       : Self.canonicalPath(parts.percentEncodedPath)
     guard validPath else { throw MagpieBridgeError.invalidRequest }
@@ -590,7 +606,10 @@ actor MagpieNativeSessionAdapter {
     let prefix = base.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     let path = String(url.path.dropFirst(prefix.isEmpty ? 0 : prefix.count + 1))
     if path == "/.well-known/t3/environment", method == "GET" { return }
-    if path.contains("terminal") && !permissions.terminal { throw MagpieBridgeError.permissionDenied }
+    let media = ["/api/assets/", "/api/attachments/", "/attachments/", "/assets/"].contains(where: path.hasPrefix)
+    if !media && path.contains("terminal") && !permissions.terminal { throw MagpieBridgeError.permissionDenied }
+    if media, !["GET", "HEAD"].contains(method), url.absoluteString.components(separatedBy: "?")[0]
+      .range(of: "%5c|%2f", options: [.regularExpression, .caseInsensitive]) != nil { throw MagpieBridgeError.permissionDenied }
     if !["GET", "HEAD"].contains(method), (!permissions.actions || permissions.readOnly),
       !["/api/auth/websocket-ticket/rpc", "/api/auth/websocket-ticket/media", "/api/pull-requests/diff"].contains(path) {
       throw MagpieBridgeError.permissionDenied
@@ -603,7 +622,9 @@ actor MagpieNativeSessionAdapter {
     if path.hasPrefix("/api/") {
       let allowed = path.range(of: "^/api/(auth/session$|orchestration(/|$)|projects(/|$)|pull-requests/diff$|attachments(/|$)|assets(/|$)|voice/(status|models|cloud/openrouter/models|transcribe|post-process)(/|$))", options: .regularExpression) != nil
       guard allowed else { throw MagpieBridgeError.permissionDenied }
-    } else if !path.hasPrefix("/assets/") { throw MagpieBridgeError.permissionDenied }
+    } else if !path.hasPrefix("/assets/") && !(path.hasPrefix("/attachments/") && ["GET", "HEAD"].contains(method)) {
+      throw MagpieBridgeError.permissionDenied
+    }
   }
   static func validateResponse(_ response: URLResponse?, expected: URL) throws -> HTTPURLResponse {
     guard let http = response as? HTTPURLResponse, http.url == expected else { throw MagpieBridgeError.transportFailed }
@@ -679,10 +700,17 @@ actor MagpieNativeSessionAdapter {
     let cacheCandidate = method == "GET" && MagpieWebAssetCache.immutablePath(target)
     // The paired host authenticates static assets too; cache eligibility never grants anonymous access.
     let request = try makeRequest(url: url, method: method, headers: safe, body: body.isEmpty ? nil : body)
+    let mediaKey = method == "GET" && body.isEmpty && headers["range"] == nil && headers["authorization"] == nil
+      && headers["proxy-authorization"] == nil ? MagpiePersistentMediaCache.webKey(target) : nil
+    let namespace = try mediaKey.map { _ in try mediaNamespace(handle.hostId, handle.generation) }
+    if let namespace, let mediaKey, let cached = await mediaCache.readWeb(namespace: namespace, key: mediaKey) {
+      _ = try ensure(handle.hostId, handle.generation)
+      return cached
+    }
     let result = try await data(request, id: "web-" + UUID().uuidString, generation: handle.generation)
     // URLSession transparently decodes compression. Never forward its old byte length/encoding,
     // upstream cookies, authority or authentication response headers to the loopback origin.
-    let allowed = Set(["content-type", "content-range", "accept-ranges", "content-disposition", "content-security-policy", "x-content-type-options", "x-frame-options", "referrer-policy", "cache-control"])
+    let allowed = Set(["content-type", "content-range", "accept-ranges", "content-disposition", "content-security-policy", "x-content-type-options", "x-frame-options", "referrer-policy", "cache-control", "etag", "last-modified"])
     var responseHeaders: [String: String] = [:]
     for (key, value) in result.1.allHeaderFields {
       guard let key = key as? String, let value = value as? String, allowed.contains(key.lowercased()) || (method == "HEAD" && key.lowercased() == "content-length") else { continue }
@@ -693,8 +721,13 @@ actor MagpieNativeSessionAdapter {
       if let key = key as? String, let value = value as? String { upstreamHeaders[key] = value }
     }
     let upstream = MagpieProxyHTTPResponse(status: result.1.statusCode, headers: upstreamHeaders, body: result.0)
+    let imageAllowed = mediaKey != nil && MagpiePersistentMediaCache.permitsImage(upstream)
+    if let namespace, let mediaKey, imageAllowed {
+      await mediaCache.storeWeb(namespace: namespace, key: mediaKey, response: upstream)
+      _ = try ensure(handle.hostId, handle.generation)
+    }
     return MagpieProxyHTTPResponse(status: result.1.statusCode, headers: responseHeaders, body: result.0,
-                                  cacheAllowed: cacheCandidate && MagpieWebAssetCache.permits(upstream))
+                                  cacheAllowed: imageAllowed || (cacheCandidate && MagpieWebAssetCache.permits(upstream)))
   }
   static func webSocketURL(base: URL, target: String, permissions: MagpieHostPermissions) throws -> URL {
     guard let local = URLComponents(string: target), local.scheme == nil, local.host == nil, local.fragment == nil,
@@ -787,9 +820,9 @@ actor MagpieNativeSessionAdapter {
     await send("transferProgress", progress)
   }
 
-  private func transfer(id: String, state: MagpieHostInitialProps, direction: MagpieBridgeTransferProgress.Direction,
-      operation: @escaping @Sendable (URLSession, MagpiePinnedSessionDelegate, TransferMeter) async throws -> FileTransferWorker.Result,
-      size: () throws -> Int64) async throws -> FileTransferWorker.Result {
+  private func transfer<Value: Sendable>(id: String, state: MagpieHostInitialProps, direction: MagpieBridgeTransferProgress.Direction,
+      operation: @escaping @Sendable (URLSession, MagpiePinnedSessionDelegate, TransferMeter) async throws -> Value,
+      size: (Value) -> Int64?) async throws -> Value {
     try Task.checkCancellation()
     guard let delegate, tasks[id] == nil, transfers[id] == nil,
       !cancelledRequests.contains(id) else { throw MagpieBridgeError.invalidRequest }
@@ -803,7 +836,7 @@ actor MagpieNativeSessionAdapter {
       Task { await self?.report(progress(bytes, total, rate)) }
     }
     let work = Task { try await operation(channel, delegate, meter) }
-    transfers[id] = work
+    transfers[id] = PendingTransfer(cancel: { work.cancel() }, wait: { _ = await work.result })
     defer {
       if generation == state.generation { transfers.removeValue(forKey: id); cancelledRequests.remove(id) }
     }
@@ -811,8 +844,7 @@ actor MagpieNativeSessionAdapter {
     try Task.checkCancellation()
     _ = try ensure(state.hostId, state.generation)
     guard !work.isCancelled else { throw CancellationError() }
-    if (200...299).contains(result.1.statusCode) {
-      let count = try size()
+    if let count = size(result) {
       await send("transferProgress", progress(count, count, meter.finish(count)))
     }
     try Task.checkCancellation()
@@ -821,17 +853,23 @@ actor MagpieNativeSessionAdapter {
     return result
   }
 
-  func uploadFromFile(_ input: MagpieBridgeUploadRequest) async throws -> MagpieBridgeFetchResponse {
-    let state = try ensure(input.hostId, input.generation)
-    let url = try checkedURL(input.url)
-    let method = input.method ?? "POST"
-    try checkPermission(url, method: method, permissions: state.permissions)
-    guard let file = URL(string: input.fileUri), file.isFileURL else { throw MagpieBridgeError.invalidFile }
+  private static func uploadSource(_ uri: String) async throws -> (URL, Int) {
+    guard let file = URL(string: uri), file.isFileURL else { throw MagpieBridgeError.invalidFile }
     let resolved = file.resolvingSymlinksInPath().standardizedFileURL
     let roots = [FileManager.default.temporaryDirectory, URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents"), URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches")]
     guard roots.contains(where: { resolved.path.hasPrefix($0.resolvingSymlinksInPath().standardizedFileURL.path + "/") }),
       let info = try? resolved.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
       info.isRegularFile == true, let size = info.fileSize else { throw MagpieBridgeError.invalidFile }
+    return (resolved, size)
+  }
+
+  func uploadFromFile(_ input: MagpieBridgeUploadRequest) async throws -> MagpieBridgeFetchResponse {
+    _ = try ensure(input.hostId, input.generation)
+    let (resolved, size) = try await Self.uploadSource(input.fileUri)
+    let state = try ensure(input.hostId, input.generation)
+    let url = try checkedURL(input.url)
+    let method = input.method ?? "POST"
+    try checkPermission(url, method: method, permissions: state.permissions)
     var headers = input.headers ?? [:]
     if let mime = input.mimeType { headers["content-type"] = mime }
     var request = try makeRequest(url: url, method: method, headers: headers, timeoutMs: 60_000)
@@ -839,7 +877,7 @@ actor MagpieNativeSessionAdapter {
     let result = try await transfer(id: input.requestId, state: state, direction: .upload, operation: { [request] session, pin, meter in
       let worker = FileTransferWorker(.upload(Int64(size)), expected: url, pin: pin, meter: meter)
       return try await worker.run(session.uploadTask(with: request, fromFile: resolved))
-    }, size: { Int64(size) })
+    }, size: { (200...299).contains($0.1.statusCode) ? Int64(size) : nil })
     _ = try ensure(input.hostId, input.generation)
     let meta = MagpieBridgeFetchRequest(requestId: input.requestId, hostId: input.hostId, generation: input.generation, url: input.url, method: method)
     return response(meta, result.0, result.1)
@@ -862,9 +900,9 @@ actor MagpieNativeSessionAdapter {
     }
   }
 
-  private static func download(_ request: URLRequest, url: URL, destination: URL, session: URLSession,
+  private static func download(_ request: URLRequest, url: URL, destination: URL, probeSize: Bool, session: URLSession,
       pin: MagpiePinnedSessionDelegate, meter: TransferMeter) async throws -> FileTransferWorker.Result {
-    if request.value(forHTTPHeaderField: "Range") == nil {
+    if probeSize && request.value(forHTTPHeaderField: "Range") == nil {
       var probe = request
       probe.httpMethod = "HEAD"
       if let (_, response) = try? await session.data(for: probe),
@@ -906,31 +944,72 @@ actor MagpieNativeSessionAdapter {
     return try await worker.run(session.downloadTask(with: request))
   }
 
+  private func mediaNamespace(_ hostId: String, _ generation: Int) throws -> String {
+    _ = try ensure(hostId, generation)
+    return hostId + "|" + (try credential()).fingerprint
+  }
+
+  func getCachedMedia(_ input: MagpieBridgeCachedMediaRequest) async throws -> MagpieBridgeCachedMediaResponse? {
+    let namespace = try mediaNamespace(input.hostId, input.generation)
+    guard MagpiePersistentMediaCache.validKey(input.cacheKey) else { throw MagpieBridgeError.invalidRequest }
+    let file = await mediaCache.read(namespace: namespace, key: input.cacheKey)
+    try Task.checkCancellation()
+    _ = try ensure(input.hostId, input.generation)
+    guard let file else { return nil }
+    return MagpieBridgeCachedMediaResponse(fileUri: file.url.absoluteString, mimeType: file.mimeType, byteLength: file.byteLength)
+  }
+
   func downloadToTempFile(_ input: MagpieBridgeDownloadRequest) async throws -> MagpieBridgeDownloadResponse {
     let state = try ensure(input.hostId, input.generation)
     let url = try checkedURL(input.url)
     try checkPermission(url, method: "GET", permissions: state.permissions)
     var request = try makeRequest(url: url, method: "GET", headers: input.headers, timeoutMs: 60_000)
     request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+    let cacheKey = input.cacheKey.flatMap { $0.isEmpty ? nil : $0 }
+    let namespace = try mediaNamespace(input.hostId, input.generation)
+    guard let base, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+      let prefix = URLComponents(url: base, resolvingAgainstBaseURL: false)?.percentEncodedPath else { throw MagpieBridgeError.invalidRequest }
+    let target = String(parts.percentEncodedPath.dropFirst(max(0, prefix.count - 1))) + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
+    let webKey = MagpiePersistentMediaCache.webKey(target)
+    if let cacheKey {
+      guard MagpiePersistentMediaCache.validKey(cacheKey), request.value(forHTTPHeaderField: "Range") == nil,
+        webKey != nil || MagpieWebProxyServer.isStaticAsset(target) else { throw MagpieBridgeError.invalidRequest }
+    }
     let directory = temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     let destination = directory.appendingPathComponent(Self.transferFilename(input.suggestedFilename ?? url.lastPathComponent))
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     do {
-      let result = try await transfer(id: input.requestId, state: state, direction: .download, operation: { [request] session, pin, meter in
-        try await Self.download(request, url: url, destination: destination, session: session, pin: pin, meter: meter)
-      }, size: {
-        guard let size = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw MagpieBridgeError.invalidFile }
-        return Int64(size)
-      })
-      let size = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize
-      guard let size else { throw MagpieBridgeError.invalidFile }
-      temporaryFiles.insert(directory)
+      let file: MagpiePersistentMediaCache.File = try await transfer(id: input.requestId, state: state, direction: .download, operation: { [request, mediaCache] session, pin, meter in
+        let load: @Sendable () async throws -> (MagpiePersistentMediaCache.File, HTTPURLResponse) = {
+          try Task.checkCancellation()
+          try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+          let probe = cacheKey == nil && !MagpiePersistentMediaCache.imageName(destination.lastPathComponent)
+            && !MagpiePersistentMediaCache.imageName(url.lastPathComponent)
+          do {
+            let result = try await Self.download(request, url: url, destination: destination, probeSize: probe,
+              session: session, pin: pin, meter: meter)
+            guard let size = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw MagpieBridgeError.invalidFile }
+            return (.init(url: destination, mimeType: result.1.mimeType, byteLength: size), result.1)
+          } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+          }
+        }
+        if let cacheKey {
+          let file = try await mediaCache.resolve(namespace: namespace, key: cacheKey, webKey: webKey, download: load)
+          if file.url != destination { try? FileManager.default.removeItem(at: directory) }
+          return file
+        }
+        return try await load().0
+      }, size: { Int64($0.byteLength) })
       return MagpieBridgeDownloadResponse(requestId: input.requestId, hostId: input.hostId, generation: input.generation,
-        fileUri: destination.absoluteString, mimeType: result.1.mimeType, byteLength: size)
+        fileUri: file.url.absoluteString, mimeType: file.mimeType, byteLength: file.byteLength)
     } catch {
-      try? FileManager.default.removeItem(at: directory)
+      if cacheKey == nil { await Self.removePartialDownload(directory) }
       throw error
     }
+  }
+  private static func removePartialDownload(_ directory: URL) async {
+    try? FileManager.default.removeItem(at: directory)
   }
   private func send<T: MagpieBridgeEventPayload>(_ event: String, _ value: T) async {
     if let directEmit { await directEmit(event, value) }
@@ -1019,7 +1098,10 @@ actor MagpieNativeSessionAdapter {
         var event = MagpieBridgeSocketEvent(socketId: id, hostId: entry.request.hostId, generation: expected)
         switch message {
         case .string(let text): event.data = text; event.isBinary = false
-        case .data(let bytes): event.data = bytes.base64EncodedString(); event.isBinary = true
+        case .data(let bytes):
+          event.data = await Self.encodeSocketData(bytes)
+          guard expected == generation, sockets[id]?.task === entry.task else { return }
+          event.isBinary = true
         @unknown default: throw MagpieBridgeError.transportFailed
         }
         await send("wsMessage", event)
@@ -1034,6 +1116,7 @@ actor MagpieNativeSessionAdapter {
       }
     }
   }
+  private static func encodeSocketData(_ data: Data) async -> String { data.base64EncodedString() }
   func wsSend(_ id: String, data: String, isBinary: Bool) async throws {
     guard let entry = sockets[id] else { throw MagpieBridgeError.unavailable }
     let state = try ensure(entry.request.hostId, entry.request.generation)

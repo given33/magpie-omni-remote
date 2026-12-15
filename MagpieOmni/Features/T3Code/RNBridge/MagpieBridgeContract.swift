@@ -48,6 +48,22 @@ struct MagpieBridgeDownloadRequest: Codable, Sendable {
   let url: String
   var headers: [String: String]? = nil
   var suggestedFilename: String? = nil
+  var cacheKey: String? = nil
+}
+struct MagpieBridgeCachedMediaRequest: Codable, Sendable {
+  let hostId: String
+  let generation: Int
+  let cacheKey: String
+}
+struct MagpieBridgeCachedMediaResponse: Codable, Sendable {
+  let fileUri: String
+  let mimeType: String?
+  let byteLength: Int
+  var dictionary: [String: Any] {
+    var result: [String: Any] = ["fileUri": fileUri, "byteLength": byteLength]
+    if let mimeType { result["mimeType"] = mimeType }
+    return result
+  }
 }
 struct MagpieBridgeDownloadResponse: Codable, Sendable {
   let requestId: String

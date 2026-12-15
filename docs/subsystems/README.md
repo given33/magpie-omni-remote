@@ -19,6 +19,8 @@ PR 正文写明修改前后用户或调用方观察到的差别、输入和持�
 
 ### 连接恢复与只读预览
 
+T3 内联媒体可通过 `getCachedMedia` 和 `downloadToTempFile` 的可选 `cacheKey` 复用本机文件。会话详情从已鉴权的本地代理读取同一宿主和证书指纹下的图片。语音浮层通过 `setVoiceOverlayVisible` 控制底栏透明度和触控。缓存上限、失效规则与键盘布局见 [原生文件传输](t3-official-container.md#file-transfers) 和 [容器生命周期](t3-official-container.md#lifecycle)。
+
 T3 独立配对宿主的首次激活复用一次固定证书会话完成健康检查和桥接验证。相同宿主与环境的只读预览可延续首帧，授权撤销时清除预览。iPad 会话页默认收起 Magpie 侧栏，通过详情左侧的侧栏按钮切换。窗口几何、激活失败回退和代际边界见 [容器生命周期](t3-official-container.md#lifecycle)，由 `T3RNBridgeTests` 覆盖。
 
 DSH、T3、Loop 的冷启动预览只保存记录类别、标识摘要和活动标记。实时名称、正文、权限与续传状态来自已认证的连接。缓存按域和节点隔离，最多 32 个文件，每文件 32 KiB、128 行。Loop 恢复同一内存投影时使用最后提交的 SSE 事件 ID。服务端投影由追加日志恢复，跨进程写入会使已编码的响应失效。运行 `python scripts/bench-omni.py --assert-budget` 测量真实快照、Diff 和 DAG 热路径。

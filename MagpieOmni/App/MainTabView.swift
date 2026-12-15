@@ -283,6 +283,8 @@ final class TabStore {
 
 // Each destination owns its NavigationStack. Keep pinned stacks mounted when changing tabs.
 struct MainTabView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var voiceOverlayVisible = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var keyboardVisible = false
@@ -335,7 +337,25 @@ struct MainTabView: View {
                 }
             }
         }
-        .onChange(of: selection) { _, page in store.saveSelection(page) }
+        .onAppear {
+            MagpieOmniBridgeCoordinator.shared.onVoiceOverlayVisibilityChanged = { visible in
+                let host = T3ReactNativeHost.shared
+                let active = visible && host.isForeground && host.activeContainer?.window != nil
+                voiceOverlayVisible = active
+                if #available(iOS 26.0, *) { host.setVoiceOverlayVisible(active) }
+            }
+        }
+        .onChange(of: selection) { _, page in
+            store.saveSelection(page)
+            if page != .sessions { MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(false) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(false) }
+        }
+        .onDisappear {
+            MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(false)
+            MagpieOmniBridgeCoordinator.shared.onVoiceOverlayVisibilityChanged = nil
+        }
         .tint(MagpieTheme.accent)
     }
 
@@ -398,14 +418,19 @@ struct MainTabView: View {
                 ForEach(store.pinnedTabs + [.more]) { page in
                     page.destination
                         .safeAreaPadding(.bottom, page == .sessions || keyboardVisible ? 0 : barHeight + 12)
-                        .environment(\.magpieFloatingBarHeight, barHeight + 6)
+                        .environment(\.magpieFloatingBarHeight, barHeight + 2)
                         .toolbar(.hidden, for: .tabBar)
                         .tag(page)
                 }
             }
             .overlay(alignment: .bottom) {
                 if !keyboardVisible {
-                    floatingBar.padding(.bottom, 6).transition(.opacity)
+                    floatingBar.padding(.bottom, 2)
+                        .opacity(voiceOverlayVisible ? 0 : 1)
+                        .allowsHitTesting(!voiceOverlayVisible)
+                        .accessibilityHidden(voiceOverlayVisible)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: voiceOverlayVisible)
+                        .transition(.opacity)
                 }
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)

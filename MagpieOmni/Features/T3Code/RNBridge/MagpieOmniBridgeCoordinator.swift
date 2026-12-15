@@ -9,6 +9,12 @@ import T3MobileCore
   var onFirstPaint: (@MainActor (MagpieSessionHandle) -> Void)?
   var onHostAction: (@MainActor (MagpieHostAction.Kind) -> Void)?
   var onTransportInterrupted: (@MainActor () -> Void)?
+  var onVoiceOverlayVisibilityChanged: (@MainActor (Bool) -> Void)?
+  private(set) var voiceOverlayVisible = false
+  func setVoiceOverlayVisible(_ visible: Bool) {
+    voiceOverlayVisible = visible
+    onVoiceOverlayVisibilityChanged?(visible)
+  }
   private let credentialProvider: MagpieNativeSessionAdapter.CredentialProvider
   private let sessionFactory: MagpieNativeSessionAdapter.SessionFactory
   private let dictation: MagpieDictationBridgeAdapter
@@ -68,6 +74,7 @@ import T3MobileCore
     let revision = activationRevision
     let upgrading = preview?.hostId == hostId && preview?.environmentId == environmentId && activeState == nil
     activeState = nil; dictation.cancelAll()
+    setVoiceOverlayVisible(false)
     if !upgrading { discardPreview(); emitHostState(nil) }
     let activation = try await network.activateVerifiedHost(hostId: hostId, httpBaseUrl: httpBaseUrl,
       expectedEnvironment: environmentId, initialThreadId: initialThreadId, bottomTabInset: bottomTabInset,
@@ -101,6 +108,7 @@ import T3MobileCore
   }
   func deactivate() async {
     activationRevision += 1; activeState = nil; discardPreview(); dictation.cancelAll()
+    setVoiceOverlayVisible(false)
     emitHostState(nil)
     await network.deactivate()
   }
@@ -118,6 +126,12 @@ import T3MobileCore
     catch { throw MagpieBridgeError.transportFailed }
   }
   func cancelFetch(_ requestId: String) async { await network.cancelFetch(requestId) }
+  func getCachedMedia(_ request: MagpieBridgeCachedMediaRequest) async throws -> MagpieBridgeCachedMediaResponse? {
+    guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+    let result = try await network.getCachedMedia(request)
+    guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+    return result
+  }
   func downloadToTempFile(_ request: MagpieBridgeDownloadRequest) async throws -> MagpieBridgeDownloadResponse {
     do {
       let result = try await network.downloadToTempFile(request)
@@ -220,6 +234,10 @@ final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
       return try await MagpieOmniBridgeCoordinator.shared.fetch(input).dictionary
     }
     AsyncFunction("cancelFetch") { (id: String) async in await MagpieOmniBridgeCoordinator.shared.cancelFetch(id) }
+    AsyncFunction("getCachedMedia") { (value: [String: Any]) async throws -> [String: Any]? in
+      let input = try magpieDecode(MagpieBridgeCachedMediaRequest.self, value)
+      return try await MagpieOmniBridgeCoordinator.shared.getCachedMedia(input)?.dictionary
+    }
     AsyncFunction("downloadToTempFile") { (value: [String: Any]) async throws -> [String: Any] in
       let input = try magpieDecode(MagpieBridgeDownloadRequest.self, value)
       return try await MagpieOmniBridgeCoordinator.shared.downloadToTempFile(input).dictionary
@@ -238,6 +256,9 @@ final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
     }
     AsyncFunction("wsSend") { (id: String, data: String, binary: Bool) async throws in try await MagpieOmniBridgeCoordinator.shared.wsSend(id, data: data, isBinary: binary) }
     AsyncFunction("wsClose") { (id: String, code: Int?, reason: String?) async in await MagpieOmniBridgeCoordinator.shared.wsClose(id, code: code, reason: reason) }
+    AsyncFunction("setVoiceOverlayVisible") { (visible: Bool) async in
+      await MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(visible)
+    }
     AsyncFunction("dictationStart") { (value: [String: Any]) async throws in
       let input = try magpieDecode(MagpieDictationRequest.self, value)
       try await MagpieOmniBridgeCoordinator.shared.dictationStart(input)

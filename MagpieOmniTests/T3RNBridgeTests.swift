@@ -220,13 +220,14 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     store.presentPairing()
     XCTAssertTrue(store.pairing)
   }
-  private func adapter(events: RNTransferEvents? = nil, _ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) -> MagpieNativeSessionAdapter {
+  private func adapter(events: RNTransferEvents? = nil, mediaCache: MagpiePersistentMediaCache = .shared,
+                       _ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) -> MagpieNativeSessionAdapter {
     RNBridgeURLProtocol.install(handler)
     let host = node()
     return MagpieNativeSessionAdapter(credentials: { _ in host }, sessionFactory: { config, delegate in
       config.protocolClasses = [RNBridgeURLProtocol.self]
       return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-    }, directEmit: { name, payload in
+    }, mediaCache: mediaCache, directEmit: { name, payload in
       if name == "transferProgress", let progress = payload as? MagpieBridgeTransferProgress {
         await events?.append(progress)
       }
@@ -243,6 +244,119 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
       request.reply("{\"host\":{\"id\":\"host\",\"name\":\"Fixture\",\"role\":\"local\"},\"actions\":true,\"terminal\":false,\"ok\":true,\"upstreamOk\":true,\"environmentId\":\"env\",\"serverTimeMs\":0}")
     } else { request.reply("{}") }
   }
+  func testPersistentMediaSurvivesRestartIsolatesPinsAndEvictsLeastRecentlyUsed() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let cache = MagpiePersistentMediaCache(directory: directory, maximumBytes: 9000)
+    let image = MagpieProxyHTTPResponse(status: 200, headers: ["content-type": "image/png", "etag": "\"one\""],
+      body: Data(repeating: 7, count: 4096))
+    let namespace = "host|pin"
+    let first = "/api/assets/one", second = "/attachments/two", third = "/api/attachments/three"
+    await cache.storeWeb(namespace: namespace, key: first, response: image)
+    await cache.storeWeb(namespace: namespace, key: second, response: image)
+    let touched = await cache.readWeb(namespace: namespace, key: first)
+    XCTAssertEqual(touched?.body, image.body)
+    await cache.storeWeb(namespace: namespace, key: third, response: image)
+    let cold = MagpiePersistentMediaCache(directory: directory, maximumBytes: 9000)
+    let hit = await cold.readWeb(namespace: namespace, key: first)
+    let evicted = await cold.readWeb(namespace: namespace, key: second)
+    let newest = await cold.readWeb(namespace: namespace, key: third)
+    XCTAssertEqual(hit?.headers["etag"], "\"one\""); XCTAssertNil(evicted); XCTAssertEqual(newest?.body, image.body)
+    for other in ["other|pin", "host|rotated"] {
+      let miss = await cold.readWeb(namespace: other, key: first)
+      XCTAssertNil(miss)
+    }
+    let tiny = MagpiePersistentMediaCache(directory: directory.appendingPathComponent("tiny"), maximumBytes: 4095)
+    await tiny.storeWeb(namespace: namespace, key: first, response: image)
+    let tooLarge = await tiny.readWeb(namespace: namespace, key: first)
+    XCTAssertNil(tooLarge)
+    let promoted = try await cold.resolve(namespace: namespace, key: "native:one", webKey: first) {
+      throw MagpieBridgeError.transportFailed
+    }
+    XCTAssertEqual(try Data(contentsOf: promoted.url), image.body)
+    let restarted = MagpiePersistentMediaCache(directory: directory, maximumBytes: 9000)
+    let native = await restarted.read(namespace: namespace, key: "native:one")
+    let shared = await restarted.readWeb(namespace: namespace, key: first)
+    XCTAssertEqual(native?.url, promoted.url); XCTAssertEqual(shared?.body, image.body)
+  }
+
+  func testCachedMediaCoalescesSingleGETAndReopensWithoutNetwork() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let cache = MagpiePersistentMediaCache(directory: directory)
+    let started = expectation(description: "one media GET")
+    started.assertForOverFulfill = true
+    let barrier = RNBridgeHandshakeBarrier(started)
+    let network = adapter(mediaCache: cache) { request in
+      guard request.request.url?.lastPathComponent == "picture" else { return Self.bootstrap(request) }
+      XCTAssertEqual(request.request.httpMethod, "GET")
+      barrier.accept(request)
+    }
+    let base = "https://host.invalid/prefix"
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: base, environmentId: "env")
+    let lookup = MagpieBridgeCachedMediaRequest(hostId: "host", generation: state.generation, cacheKey: "asset:picture")
+    let miss = try await network.getCachedMedia(lookup)
+    XCTAssertNil(miss)
+    let downloads = (0..<6).map { index in
+      Task { try await network.downloadToTempFile(.init(requestId: "image-\(index)", hostId: "host", generation: state.generation,
+        url: base + "/api/assets/picture", cacheKey: lookup.cacheKey)) }
+    }
+    await fulfillment(of: [started], timeout: 3)
+    let requests = barrier.take()
+    XCTAssertEqual(requests.count, 1)
+    for request in requests {
+      request.replyBytes(Data([1, 2, 3]), headers: ["Content-Type": "image/png", "Content-Length": "3", "ETag": "\"v1\""])
+    }
+    var urls = Set<String>()
+    for (index, task) in downloads.enumerated() {
+      let result = try await task.value
+      XCTAssertEqual(result.requestId, "image-\(index)")
+      XCTAssertEqual(result.byteLength, 3); XCTAssertEqual(result.mimeType, "image/png")
+      urls.insert(result.fileUri)
+    }
+    XCTAssertEqual(urls.count, 1)
+    let cached = try await network.getCachedMedia(lookup)
+    XCTAssertEqual(cached?.fileUri, urls.first)
+    let url = try XCTUnwrap(URL(string: try XCTUnwrap(cached?.fileUri)))
+    XCTAssertEqual(url.pathExtension, "png"); XCTAssertFalse(url.lastPathComponent.contains("picture"))
+    let web = await cache.readWeb(namespace: "host|" + node().fingerprint, key: "/api/assets/picture")
+    XCTAssertEqual(web?.body, Data([1, 2, 3]))
+    for key in ["", "../bad", "bad\nkey", "%2e%2e/file", String(repeating: "x", count: 4097)] {
+      do {
+        _ = try await network.getCachedMedia(.init(hostId: "host", generation: state.generation, cacheKey: key))
+        XCTFail("unsafe key accepted")
+      } catch { XCTAssertEqual(error as? MagpieBridgeError, .invalidRequest) }
+    }
+    await network.deactivate()
+    do { _ = try await network.getCachedMedia(lookup); XCTFail("stale generation accepted") }
+    catch { XCTAssertEqual(error as? MagpieBridgeError, .staleGeneration) }
+    XCTAssertEqual(try Data(contentsOf: url), Data([1, 2, 3]))
+    let reopened = adapter(mediaCache: .init(directory: directory)) { request in
+      XCTAssertNotEqual(request.request.url?.lastPathComponent, "picture")
+      Self.bootstrap(request)
+    }
+    let next = try await reopened.activateHost(hostId: "host", httpBaseUrl: base, environmentId: "env")
+    let result = try await reopened.downloadToTempFile(.init(requestId: "again", hostId: "host", generation: next.generation,
+      url: base + "/api/assets/picture", cacheKey: lookup.cacheKey))
+    XCTAssertEqual(result.fileUri, url.absoluteString)
+    await reopened.deactivate()
+  }
+
+  func testUnkeyedSmallImageSkipsProbeAndRemainsTemporary() async throws {
+    let network = adapter { request in
+      guard request.request.url?.lastPathComponent == "photo.jpg" else { return Self.bootstrap(request) }
+      XCTAssertEqual(request.request.httpMethod, "GET")
+      request.replyBytes(Data([7]), headers: ["Content-Type": "image/jpeg", "Content-Length": "1"])
+    }
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env")
+    let result = try await network.downloadToTempFile(.init(requestId: "small", hostId: "host", generation: state.generation,
+      url: "https://host.invalid/api/assets/photo.jpg?path=C%3A%5Cwork%5Cphoto.jpg"))
+    let url = try XCTUnwrap(URL(string: result.fileUri))
+    XCTAssertEqual(try Data(contentsOf: url), Data([7]))
+    await network.deactivate()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+  }
+
   func testLargeTransferMetadataAndFileUpload() async throws {
     let config = MagpieNativeSessionAdapter.transferConfiguration()
     XCTAssertEqual(config.httpMaximumConnectionsPerHost, 24)
@@ -602,6 +716,43 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let state = await network.getHostState(); XCTAssertNil(state)
     await network.deactivate()
   }
+  @MainActor func testVoiceOverlayResetsOnActivationAndDeactivation() async {
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in throw MagpieBridgeError.unavailable })
+    var changes: [Bool] = []
+    coordinator.onVoiceOverlayVisibilityChanged = { changes.append($0) }
+    coordinator.setVoiceOverlayVisible(true)
+    do {
+      _ = try await coordinator.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env")
+      XCTFail("missing host accepted")
+    } catch { XCTAssertFalse(coordinator.voiceOverlayVisible) }
+    coordinator.setVoiceOverlayVisible(true)
+    await coordinator.deactivate()
+    XCTAssertEqual(changes, [true, false, true, false])
+    XCTAssertFalse(coordinator.voiceOverlayVisible)
+  }
+
+  @MainActor func testVoiceLevelsThrottlePeaksAndStopAfterPermissionOrError() async throws {
+    let sampler = OmniVoiceLevelSampler()
+    XCTAssertEqual(sampler.sample(0, at: 0), 0)
+    XCTAssertNil(sampler.sample(1, at: 0.01))
+    XCTAssertNil(sampler.sample(0, at: 0.03))
+    let peak = try XCTUnwrap(sampler.sample(0, at: 0.034))
+    XCTAssertGreaterThan(peak, 0.5)
+    let decay = try XCTUnwrap(sampler.sample(0, at: 0.068))
+    XCTAssertGreaterThan(decay, 0); XCTAssertLessThan(decay, peak)
+    let driver = RNBridgeDictationDriver(), handle = MagpieSessionHandle(hostId: "host", generation: 2)
+    let adapter = MagpieDictationBridgeAdapter(driver: driver)
+    var events: [String] = []
+    adapter.emit = { events.append($0.type) }
+    for end in ["permission-ready", "error"] {
+      try await adapter.start(requestId: end, locale: nil, handle: handle)
+      driver.event?("level", nil, peak)
+      driver.event?(end, nil, nil)
+      driver.event?("level", nil, decay)
+    }
+    XCTAssertEqual(events, ["recording", "level", "permissionReady", "recording", "level", "error"])
+  }
+
   @MainActor func testHostSwitchCancelsDictationAndDropsLateEvents() async throws {
     let driver = RNBridgeDictationDriver()
     let dictation = MagpieDictationBridgeAdapter(driver: driver)
@@ -1250,6 +1401,59 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertTrue(context.moduleRegistry.has(moduleWithName: "MagpieOmniBridge"))
   }
 #endif
+  @MainActor func testVoiceFadeAndKeyboardPreserveBottomInsetAndRestoreTabBar() throws {
+    let phone = CGRect(x: 0, y: 0, width: 390, height: 844)
+    let floating = CGRect(x: 16, y: 752, width: 358, height: 54)
+    XCTAssertEqual(T3ReactNativeContainerView.bottomTabInset(root: phone, window: phone, windowSafeBottom: 34,
+      tabBar: floating, floatingBarHeight: 0, scale: 3), 92)
+    XCTAssertEqual(T3ReactNativeContainerView.bottomTabInset(root: phone, window: phone, windowSafeBottom: 34,
+      tabBar: nil, floatingBarHeight: 60, scale: 3), 94)
+    let props = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: "host", environmentId: "env", hostLabel: "Fixture",
+      httpBaseUrl: "https://host.invalid/", wsUrl: "wss://host.invalid/ws", generation: 2,
+      permissions: .init(readOnly: false, actions: true, terminal: false), initialThreadId: nil, bottomTabInset: 0, colorScheme: nil)
+    let host = T3ReactNativeHost(rootView: UIView())
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let tabs = UITabBarController(), owner = UIViewController()
+    tabs.traitOverrides.horizontalSizeClass = .compact
+    tabs.viewControllers = [owner]
+    window.rootViewController = tabs
+    window.makeKeyAndVisible()
+    tabs.view.layoutIfNeeded()
+    let container = T3ReactNativeContainerView(host: host, initialProps: props)
+    owner.view.addSubview(container)
+    defer { container.removeFromSuperview(); window.isHidden = true; window.rootViewController = nil }
+    container.frame = owner.view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 84, right: 0))
+    let bar = tabs.tabBar
+    bar.frame = tabs.view.convert(CGRect(x: 0, y: window.bounds.maxY - 84, width: window.bounds.width, height: 84), from: window)
+    container.updateSurfaceLayout()
+    let stable = container.measuredBottomTabInset
+    XCTAssertEqual(stable, 84, accuracy: 0.5)
+    let surface = try XCTUnwrap(host.surfaceViewController.view)
+    XCTAssertEqual(surface.convert(surface.bounds, to: window).maxY, window.bounds.maxY, accuracy: 0.5)
+    let original = surface.frame
+    host.setVoiceOverlayVisible(true)
+    container.updateSurfaceLayout()
+    XCTAssertEqual(bar.alpha, 0); XCTAssertFalse(bar.isHidden); XCTAssertFalse(bar.isUserInteractionEnabled)
+    XCTAssertEqual(container.measuredBottomTabInset, stable); XCTAssertEqual(surface.frame, original)
+    NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: nil)
+    bar.frame.origin.y -= 260
+    container.updateSurfaceLayout()
+    XCTAssertEqual(host.initialProps?.bottomTabInset, Double(stable))
+    bar.frame.origin.y += 400
+    container.updateSurfaceLayout()
+    XCTAssertEqual(container.measuredBottomTabInset, stable)
+    bar.frame.origin.y -= 140
+    NotificationCenter.default.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+    container.updateSurfaceLayout()
+    XCTAssertEqual(container.measuredBottomTabInset, stable)
+    host.updateAppearance(isForeground: false, colorScheme: "light")
+    XCTAssertEqual(bar.alpha, 1); XCTAssertTrue(bar.isUserInteractionEnabled)
+    host.updateAppearance(isForeground: true, colorScheme: "light")
+    host.setVoiceOverlayVisible(true)
+    container.detach()
+    XCTAssertEqual(bar.alpha, 1); XCTAssertTrue(bar.isUserInteractionEnabled)
+  }
+
   @MainActor func testPadSurfaceTracksBothOrientationsAndSidebarWithoutPhoneBar() throws {
     let props = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: "host", environmentId: "env", hostLabel: "Fixture",
       httpBaseUrl: "https://host.invalid/", wsUrl: "wss://host.invalid/ws", generation: 2,
@@ -1430,6 +1634,32 @@ private final class RNBridgeChallengeSender: NSObject, URLAuthenticationChalleng
 }
 
 extension T3RNBridgeTests {
+  func testWindowsFileRPCAndInterruptPayloadsPreservePermissions() throws {
+    for path in ["/api/assets/C%3A%5Cfolder%5Cimage%20one.png", "/api/assets/id/D%3A%2Fdir%2Ffile"] {
+      XCTAssertTrue(MagpieNativeSessionAdapter.canonicalRequestPath(path))
+      XCTAssertEqual(MagpiePersistentMediaCache.webKey(path), path)
+      XCTAssertFalse(MagpieNativeSessionAdapter.canonicalRequestPath(path, websocket: true))
+    }
+    for suffix in ["..%5Cfile", "%2e%2e%5Cfile", "%255Cfile", "%00file", "dir%5C%5Cfile", "dir%2F..%2Ffile"] {
+      XCTAssertFalse(MagpieNativeSessionAdapter.canonicalRequestPath("/api/assets/C%3A%5C" + suffix))
+    }
+    let reads = ["projects.readFile", "filesystem.getMetadata", "projects.searchEntries", "projects.listEntries"]
+    for kind in reads + ["run.interrupt", "thread.stop"] {
+      let tag = reads.contains(kind) ? kind : "orchestration.dispatchCommand"
+      let payload = ["path": #"C:\fixture\image one.jpg"#, "type": kind]
+      let message = try JSONSerialization.data(withJSONObject: ["_tag": "Request", "tag": tag, "id": "one", "payload": payload])
+      for writable in [false, true] {
+        let filtered = try MagpieNativeSessionAdapter.filterSocketPayload(String(decoding: message, as: UTF8.self), isBinary: false,
+          permissions: .init(readOnly: !writable, actions: writable, terminal: false))
+        XCTAssertEqual(filtered.forward != nil, writable || reads.contains(kind))
+        if let data = filtered.forward {
+          let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+          XCTAssertEqual(object["payload"] as? [String: String], payload)
+        }
+      }
+    }
+  }
+
   func testThreadDetailsRPCPermissionMatrix() throws {
     let reads = ["vcs.refreshStatus", "vcs.refreshBranch", "vcs.listRefs", "review.getBranchCommits", "review.getDiffPreview", "review.getDiffFileContents", "projects.readFile", "projects.listIgnoredFiles", "projects.searchContents", "workspace.taskFolder", "workspace.listFolders", "filesystem.getMetadata", "server.discoverSourceControl", "server.reportClientActivity", "preview.list", "subscribePreviewEvents", "subscribeDiscoveredLocalServers", "device.list", "device.detail", "subscribeDeviceState"]
     let writes = ["vcs.switchRef", "vcs.createRef", "vcs.pull", "vcs.init", "vcs.createWorktree", "vcs.removeWorktree", "worktreeSetup.cancel", "git.runStackedAction", "git.resolvePullRequest", "git.preparePullRequestThread", "pullRequests.comment", "pullRequests.replyToThread", "pullRequests.setThreadResolution", "pullRequests.setFilesViewed", "pullRequests.runAction", "pullRequests.generateReviewGuide", "pullRequests.invalidate", "issues.comment", "issues.setState", "preview.open", "preview.close", "preview.resize"]
@@ -1663,6 +1893,66 @@ extension T3RNBridgeTests {
     do { _ = try await proxy.authorize(request); XCTFail("stopped generation accepted") } catch {}
     do { _ = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 3); XCTFail("stopped generation restarted") } catch {}
   }
+  func testWebSurfaceImageCacheSurvivesReactivationBehindEntryCookie() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let upstream = expectation(description: "exactly one authenticated GET per image")
+    let paths = ["/api/assets/one?version=1", "/api/attachments/two.png", "/attachments/three.png"]
+    upstream.expectedFulfillmentCount = paths.count
+    upstream.assertForOverFulfill = true
+    for _ in 0..<2 {
+      let network = adapter(mediaCache: .init(directory: directory)) { request in
+        let path = request.request.url!.path
+        guard path.hasSuffix("/one") || path.hasSuffix(".png") else { return Self.bootstrap(request) }
+        upstream.fulfill()
+        XCTAssertNotNil(request.request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(request.request.value(forHTTPHeaderField: "Cookie"))
+        request.replyBytes(Data([1, 2, 3]), headers: ["content-type": "image/png", "etag": "\"image-v1\"",
+          "cache-control": "private, max-age=3600"])
+      }
+      let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid/scoped", environmentId: "env")
+      let surface = try await network.prepareWebSurface(.init(hostId: "host", generation: state.generation, routePath: "/env/thread"))
+      let entry = try XCTUnwrap(URL(string: surface.url))
+      let config = URLSessionConfiguration.ephemeral
+      config.httpCookieStorage = nil; config.httpShouldSetCookies = false; config.urlCache = nil
+      let client = URLSession(configuration: config, delegate: MagpieLoopbackNoRedirect(), delegateQueue: nil)
+      defer { client.invalidateAndCancel() }
+      let (_, response) = try await client.data(from: entry)
+      let entered = try XCTUnwrap(response as? HTTPURLResponse)
+      let cookie = String(try XCTUnwrap(entered.value(forHTTPHeaderField: "Set-Cookie")).split(separator: ";")[0])
+      for path in paths {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(entry.port!)" + path)))
+        let (_, denied) = try await client.data(for: request)
+        XCTAssertEqual((denied as? HTTPURLResponse)?.statusCode, 403)
+        request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        let (body, reply) = try await client.data(for: request)
+        let http = try XCTUnwrap(reply as? HTTPURLResponse)
+        XCTAssertEqual(body, Data([1, 2, 3])); XCTAssertEqual(http.statusCode, 200)
+        XCTAssertEqual(http.value(forHTTPHeaderField: "Cache-Control"), "private, max-age=3600")
+        XCTAssertEqual(http.value(forHTTPHeaderField: "ETag"), "\"image-v1\"")
+      }
+      await network.deactivate()
+    }
+    await fulfillment(of: [upstream], timeout: 3)
+  }
+
+  func testWebImagePolicyRejectsSensitivePartialAndControlResponses() {
+    for headers in [["content-type": "text/html"], ["content-type": "application/json"],
+                    ["content-type": "image/jpeg", "set-cookie": "fixture=local"],
+                    ["content-type": "image/jpeg", "content-range": "bytes 0-1/4"],
+                    ["content-type": "image/jpeg", "vary": "Cookie"],
+                    ["content-type": "image/jpeg", "cache-control": "no-store"]] {
+      let response = MagpieProxyHTTPResponse(status: 200, headers: headers, body: Data([1, 2]))
+      XCTAssertFalse(MagpiePersistentMediaCache.permitsImage(response))
+      let wire = MagpieWebProxyServer.responseBytes(response, method: "GET", target: "/api/assets/one")
+      XCTAssertTrue(String(decoding: wire, as: UTF8.self).contains("Cache-Control: no-store\r\n"))
+    }
+    for target in ["/", "/api/auth/session", "/api/assets/../projects", "/api/attachments/upload/file", "/api/assets/%2f"] {
+      XCTAssertNil(MagpiePersistentMediaCache.webKey(target))
+    }
+    XCTAssertFalse(MagpieWebProxyServer.isSPANavigation("/attachments/photo.png", method: "GET"))
+  }
+
   func testWebSurfaceHashedAssetsAuthenticateThroughEntryCookieAcrossBasePrefixes() async throws {
     for prefix in ["", "/t3-local"] {
       let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "")

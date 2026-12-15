@@ -18,6 +18,7 @@ final class T3ReactNativeHost {
     private var persistentRootView: UIView?
     let surfaceViewController: UIViewController
     private(set) weak var activeContainer: UIView?
+    private weak var fadedTabBar: UITabBar?
     private var parkingTask: Task<Void, Never>?
     private var prewarmHostView: UIView?
     private var windowObservers: [NSObjectProtocol] = []
@@ -108,6 +109,7 @@ final class T3ReactNativeHost {
 
     func attachSurface(to owner: UIViewController, container: UIView) {
         parkingTask?.cancel()
+        if activeContainer !== container { resetVoiceOverlay() }
         activeContainer = container
         moveSurface(to: owner, container: container)
         surfaceViewController.view.isUserInteractionEnabled = isForeground
@@ -116,6 +118,7 @@ final class T3ReactNativeHost {
 
     func detachSurface(from container: UIView) {
         guard activeContainer === container else { return }
+        resetVoiceOverlay()
         activeContainer = nil
         let surface = surfaceViewController
         surface.willMove(toParent: nil)
@@ -129,6 +132,31 @@ final class T3ReactNativeHost {
             guard !Task.isCancelled, let self, self.activeContainer == nil else { return }
             self.parkSurfaceIfPossible()
         }
+    }
+
+    func setVoiceOverlayVisible(_ visible: Bool) {
+        let hide = visible && isForeground && activeContainer?.window != nil
+        let bar = hide ? surfaceViewController.tabBarController?.tabBar : nil
+        if let previous = fadedTabBar, previous !== bar {
+            animateTabBar(previous, visible: true)
+        }
+        fadedTabBar = bar
+        if let bar { animateTabBar(bar, visible: false) }
+    }
+
+    private func animateTabBar(_ bar: UITabBar, visible: Bool) {
+        bar.isUserInteractionEnabled = visible
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.16,
+                       delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            bar.alpha = visible ? 1 : 0
+        }
+    }
+
+    private func resetVoiceOverlay() {
+        if self === Self.shared, MagpieOmniBridgeCoordinator.shared.voiceOverlayVisible {
+            MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(false)
+        }
+        setVoiceOverlayVisible(false)
     }
 
     private func installRoot(_ root: UIView) {
@@ -218,6 +246,7 @@ final class T3ReactNativeHost {
 
     func updateAppearance(isForeground: Bool, colorScheme: String) {
         self.isForeground = isForeground
+        if !isForeground { resetVoiceOverlay() }
         surfaceViewController.view.isUserInteractionEnabled = isForeground && activeContainer != nil
         guard let props = initialProps else { return }
         update(initialProps: props.updating(colorScheme: colorScheme))

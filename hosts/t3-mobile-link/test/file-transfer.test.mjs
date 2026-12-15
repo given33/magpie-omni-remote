@@ -69,6 +69,48 @@ test("pinned HEAD and concurrent byte ranges preserve validators, length and per
   assert.equal((await mobile(endpoint, pin, path)).status, 401);
 });
 
+test("only static assets and validated read-only images receive a private cache lifetime", async context => {
+  const etag = '"image-v2"';
+  const modified = "Tue, 01 Dec 2026 00:00:00 GMT";
+  const seen = [];
+  const { endpoint, pin, headers } = await fixture(context, false, (request, response) => {
+    seen.push(request.url);
+    const path = request.url.split("?")[0];
+    const type = path.endsWith(".js") ? "application/javascript" : path.endsWith(".json") ? "application/json" :
+      path.endsWith(".html") ? "text/html" : "image/png";
+    const metadata = { "content-type": type, "last-modified": modified, etag };
+    if (path.includes("cookie")) metadata["set-cookie"] = "fixture=local";
+    if (path.includes("vary")) metadata.vary = "Authorization";
+    if (path.includes("sensitive")) metadata["cache-control"] = "no-store";
+    if (path.includes("unversioned")) delete metadata.etag;
+    response.writeHead(path.includes("missing") ? 404 : 200, metadata).end("fixture");
+  });
+  const paths = ["/assets/app-Abcd1234.js", "/api/assets/C%3A/image%20one.png?path=C%3A%5Cwork%5Cimage.png",
+    "/api/assets/id/C%3A%5Cwork%5Cimage%20one.png", "/api/assets/D%3A%2Ffolder%2Ftwo.png",
+    "/api/attachments/photo.png", "/attachments/photo%20two.png"];
+  for (const path of paths) {
+    const reply = await mobile(endpoint, pin, path, { headers });
+    assert.equal(reply.status, 200, path);
+    assert.equal(reply.headers["cache-control"], "private, max-age=3600", path);
+    assert.equal(reply.headers.etag, etag);
+    assert.equal(reply.headers["last-modified"], modified);
+  }
+  assert.deepEqual(seen, paths);
+  for (const suffix of ["..%5Cfile", "%2e%2e%5Cfile", "%255Cfile", "%00file", "dir%5C%5Cfile", "dir%2F..%2Ffile"]) {
+    const reply = await mobile(endpoint, pin, "/api/assets/C%3A%5C" + suffix, { headers });
+    assert.equal(reply.status, 400, suffix);
+  }
+  for (const path of ["/api/auth/session", "/api/projects/image.png", "/api/assets/unversioned.png", "/api/assets/sensitive.png",
+    "/api/assets/cookie.png", "/api/assets/vary.png", "/api/assets/missing.png", "/api/attachments/upload/fixture",
+    "/attachments/page.html", "/assets/data.json", "/api/assets/data.json", "/assets/page.html"]) {
+    const reply = await mobile(endpoint, pin, path, { headers });
+    assert.equal(reply.headers["cache-control"], "no-store", path);
+    assert.equal(reply.headers["set-cookie"], undefined);
+  }
+  const partial = await mobile(endpoint, pin, paths[1], { headers: { ...headers, range: "bytes=0-1" } });
+  assert.equal(partial.headers["cache-control"], "no-store");
+});
+
 test("active uploads and downloads outlive the 30 second ordinary route deadline", { timeout: 50_000 }, async context => {
   const block = Buffer.alloc(2 * 1024 ** 2, 45);
   const length = block.length * 32;

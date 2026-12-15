@@ -96,6 +96,24 @@ struct OmniVoiceEditor: View {
     }
 }
 
+final class OmniVoiceLevelSampler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var peak = 0.0
+    private var smoothed = 0.0
+    private var lastEmission = -Double.infinity
+
+    func sample(_ level: Double, at time: TimeInterval) -> Double? {
+        lock.withLock {
+            peak = max(peak, min(1, level))
+            guard time - lastEmission >= 1.0 / 30 else { return nil }
+            lastEmission = time
+            smoothed += (peak - smoothed) * (peak > smoothed ? 0.75 : 0.35)
+            peak = 0
+            return smoothed
+        }
+    }
+}
+
 @MainActor final class LocalDictation: ObservableObject {
     @Published var text = ""
     @Published var problem: String?
@@ -196,7 +214,8 @@ struct OmniVoiceEditor: View {
                 fail("当前没有可用的麦克风输入。")
                 return
             }
-            input.installTap(onBus: 0, bufferSize: 2048, format: format) { @Sendable [weak self] buffer, _ in
+            let sampler = OmniVoiceLevelSampler()
+            input.installTap(onBus: 0, bufferSize: 512, format: format) { @Sendable [weak self] buffer, _ in
                 request.append(buffer)
                 guard let samples = buffer.floatChannelData?.pointee else { return }
                 let frames = Int(buffer.frameLength)
@@ -208,7 +227,7 @@ struct OmniVoiceEditor: View {
                 }
                 // Map mean-square power logarithmically so quiet syllables remain visible.
                 let decibels = 10 * log10(max(Double(energy) / Double(frames), 1e-10))
-                let level = min(1, max(0, (decibels + 58) / 48))
+                guard let level = sampler.sample((decibels + 58) / 48, at: ProcessInfo.processInfo.systemUptime) else { return }
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == token, self.active else { return }
                     self.event?("level", nil, level)

@@ -379,7 +379,7 @@ actor MagpieWebProxyServer {
   private static var forbidden: MagpieProxyHTTPResponse { MagpieProxyHTTPResponse(status: 403, headers: [:], body: Data("Forbidden".utf8)) }
   static func isSPANavigation(_ path: String, method: String) -> Bool {
     guard ["GET", "HEAD"].contains(method) else { return false }
-    return !["/api/", "/assets/", "/.well-known/", "/mobile/", "/ws", "/favicon", "/manifest.webmanifest", "/apple-touch-icon", "/icon-", "/third-party-licenses.json"].contains(where: path.hasPrefix)
+    return !["/api/", "/assets/", "/attachments/", "/.well-known/", "/mobile/", "/ws", "/favicon", "/manifest.webmanifest", "/apple-touch-icon", "/icon-", "/third-party-licenses.json"].contains(where: path.hasPrefix)
   }
   static func stripLegacyShell(_ body: Data) -> Data {
     guard var text = String(data: body, encoding: .utf8) else { return body }
@@ -398,18 +398,19 @@ actor MagpieWebProxyServer {
     diagnostics(MagpieWebDiagnostic(requestID: id, generation: generation, route: .classify(target), phase: phase, source: source, status: status))
   }
   private func forwardHTTP(_ request: Request, spa: Bool, id: UUID) async throws -> MagpieProxyHTTPResponse {
-    guard request.method == "GET", MagpieWebAssetCache.immutablePath(request.target), request.body.isEmpty,
+    let media = MagpiePersistentMediaCache.webKey(request.target) != nil
+    guard request.method == "GET", media || MagpieWebAssetCache.immutablePath(request.target), request.body.isEmpty,
       request.headers["range"] == nil, request.headers["authorization"] == nil,
       request.headers["proxy-authorization"] == nil else {
       let response = try await httpForward(spa ? "/" : request.target, request.method, request.headers, request.body)
       diagnose(id, target: request.target, phase: .upstream, source: .upstream, status: response.status)
       return response
     }
-    if let cached = lifetime.asset(request.target) {
+    if !media, let cached = lifetime.asset(request.target) {
       diagnose(id, target: request.target, phase: .cacheHit, source: .memory, status: cached.status)
       return cached
     }
-    if let cached = await assetCache.read(namespace: assetNamespace, path: request.target) {
+    if !media, let cached = await assetCache.read(namespace: assetNamespace, path: request.target) {
       guard lifetime.isActive else { throw MagpieBridgeError.staleGeneration }
       diagnose(id, target: request.target, phase: .cacheHit, source: .disk, status: cached.status)
       return cached
@@ -421,7 +422,7 @@ actor MagpieWebProxyServer {
     do {
       let response = try await pending.task.value
       diagnose(id, target: request.target, phase: .upstream, source: .upstream, status: response.status)
-      let cacheable = MagpieWebAssetCache.permits(response)
+      let cacheable = !media && MagpieWebAssetCache.permits(response)
       lifetime.finishAsset(request.target, id: pending.id, response: cacheable ? response : nil)
       guard lifetime.isActive else { throw MagpieBridgeError.staleGeneration }
       if cacheable { await assetCache.write(namespace: assetNamespace, path: request.target, response: response) }
@@ -483,7 +484,11 @@ actor MagpieWebProxyServer {
     let reason = [200: "OK", 201: "Created", 204: "No Content", 206: "Partial Content", 302: "Found", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error"][response.status] ?? "Response"
     let upstreamCacheControl = response.headers.first { $0.key.lowercased() == "cache-control" }?.value
     let cacheControl: String
-    if response.status != 200 || !["GET", "HEAD"].contains(method) || !isStaticAsset(target) {
+    let type = response.headers.first { $0.key.lowercased() == "content-type" }?.value.lowercased() ?? ""
+    if method == "GET", MagpiePersistentMediaCache.webKey(target) != nil, MagpiePersistentMediaCache.permitsImage(response) {
+      cacheControl = "private, max-age=3600"
+    } else if response.status != 200 || !["GET", "HEAD"].contains(method) || !isStaticAsset(target)
+        || type.contains("html") || type.contains("json") || response.headers.keys.contains(where: { $0.lowercased() == "set-cookie" }) {
       cacheControl = "no-store"
     } else if let upstreamCacheControl,
       upstreamCacheControl.lowercased().contains("no-store") || upstreamCacheControl.lowercased().contains("private") {
