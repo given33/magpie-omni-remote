@@ -2,6 +2,7 @@ import XCTest
 import Foundation
 import Network
 import Security
+import SwiftUI
 import UIKit
 import T3MobileCore
 @testable import MagpieOmni
@@ -90,6 +91,78 @@ private final class RNBridgePermissionState: @unchecked Sendable {
   func cancel() { cancellations += 1 }
 }
 final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
+  func testToneConcentricRadiusClampsToTwoPoints() {
+    XCTAssertEqual(MagpieTone.concentricRadius(outer: 24, padding: 12), 12)
+    XCTAssertEqual(MagpieTone.concentricRadius(outer: 24, padding: 18), 6)
+    XCTAssertEqual(MagpieTone.concentricRadius(outer: 12, padding: 11), 2)
+    XCTAssertEqual(MagpieTone.concentricRadius(outer: 8, padding: 12), 2)
+  }
+
+  @MainActor private func renderRoot(_ store: T3DomainStore, scheme: ColorScheme = .light) {
+    let root = T3RootView().environment(store).environment(\.colorScheme, scheme)
+      .environment(\.magpieEmbeddedNavigation, true)
+    let controller = UIHostingController(rootView: root)
+    let size = CGSize(width: 375, height: 667)
+    controller.view.frame = CGRect(origin: .zero, size: size)
+    controller.view.layoutIfNeeded()
+    let measured = controller.sizeThatFits(in: size)
+    XCTAssertGreaterThan(measured.width, 0)
+    XCTAssertGreaterThan(measured.height, 0)
+    XCTAssertLessThanOrEqual(measured.width, size.width)
+  }
+
+  @MainActor func testRootRendersUnpairedAndOfflineWithAndWithoutStandby() async throws {
+    let domain = "T3RootRecovery." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let host = node()
+    let standby = PairedHost(host: HostIdentity(id: "backup", name: "Backup", role: .cloud), hosts: ["backup.invalid"],
+      fingerprint: host.fingerprint, deviceId: host.deviceId, token: host.token, family: nil)
+    let endpoint = try T3MobileCore.Endpoint("backup.invalid")
+    let scenarios: [[PairedHost]] = [[], [host], [host, standby]]
+    for pairs in scenarios {
+      let store = T3DomainStore(defaults: defaults, loadPairs: { pairs }, loadGrants: { [:] },
+        bridgeCoordinator: MagpieOmniBridgeCoordinator(credentials: { _ in host }), measure: { node in
+          if node == standby {
+            return T3Health(probe: Probe(endpoint: endpoint, latencyMs: 17, upstreamOk: true), sync: nil, lost: false)
+          }
+          return T3Health(probe: nil, sync: nil, lost: true)
+        })
+      for paired in pairs { _ = await store.refresh(paired) }
+      XCTAssertEqual(store.activeHostID, pairs.first?.host.id)
+      if !pairs.isEmpty { XCTAssertEqual(store.sample?.lost, true) }
+      XCTAssertEqual(store.manualStandby?.host.id, pairs.count == 2 ? standby.host.id : nil)
+      XCTAssertEqual(T3RootView.retryButtonVariant(for: store.manualStandby), pairs.count == 2 ? .secondary : .primary)
+      renderRoot(store)
+      renderRoot(store, scheme: .dark)
+    }
+  }
+
+  @MainActor func testRootRendersWhileRetryIsInFlight() async throws {
+    let domain = "T3RootRetry." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let host = node()
+    let started = expectation(description: "retry reached probe")
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: MagpieOmniBridgeCoordinator(credentials: { _ in host }), measure: { _ in
+        started.fulfill()
+        for await _ in gate { break }
+        return T3Health(probe: nil, sync: nil, lost: true)
+      })
+    let retry = Task { await store.retryConnection() }
+    await fulfillment(of: [started], timeout: 2)
+    XCTAssertTrue(store.retrying)
+    XCTAssertEqual(T3RootView.retryButtonVariant(for: store.manualStandby), .primary)
+    renderRoot(store)
+    release.finish()
+    await retry.value
+    XCTAssertFalse(store.retrying)
+    XCTAssertNotNil(store.problem)
+    renderRoot(store, scheme: .dark)
+  }
+
   private func node() -> PairedHost {
     PairedHost(host: HostIdentity(id: "host", name: "Fixture", role: .local), hosts: ["host.invalid"],
       fingerprint: Fingerprint.encode(Data(repeating: 7, count: 32)), deviceId: "device", token: String(repeating: "s", count: 43), family: nil)

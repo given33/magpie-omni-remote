@@ -99,13 +99,14 @@ struct ServerSwitcherSheet: View {
             }
             .overlay {
                 if switchingID != nil {
-                    VStack(spacing: 10) {
-                        ProgressView()
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small).tint(MagpieTone.ink)
                         Text(String(localized: "正在切换服务器…"))
-                            .font(.footnote)
-                            .foregroundStyle(MagpieTheme.textSecondary)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(MagpieTone.ink)
                     }
-                    .magpieLiquidCard(padding: 16, cornerRadius: 20)
+                    .padding(16)
+                    .magpieToneFloatingDialog(cornerRadius: 20)
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isModal)
                 }
@@ -118,30 +119,29 @@ struct ServerSwitcherSheet: View {
     }
 
     private func serverRow(_ connection: Connection, active: Bool) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(active ? MagpieTheme.greenSoft : MagpieTheme.pill)
-                    .frame(width: 44, height: 44)
-                Image(systemName: "server.rack")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(active ? MagpieTheme.green : MagpieTheme.textSecondary)
-            }
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return HStack(spacing: 12) {
+            Image(systemName: "server.rack")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(active ? MagpieTone.success : MagpieTone.inkSecondary)
+                .frame(width: 40, height: 40)
+                .background(active ? MagpieTone.success.opacity(0.09) : MagpieTone.subtle, in: shape)
+                .overlay(shape.strokeBorder(active ? MagpieTone.success.opacity(0.28) : MagpieTone.border, lineWidth: 0.75))
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(connection.name)
                         .font(.system(.subheadline, weight: .semibold))
-                        .foregroundStyle(MagpieTheme.textPrimary)
+                        .foregroundStyle(MagpieTone.ink)
                     if active {
-                        MagpieStatusChip(text: String(localized: "已连接"), color: MagpieTheme.green)
+                        MagpieStatusChip(text: String(localized: "已连接"), color: MagpieTone.success)
                     } else if switchingID == connection.id {
-                        MagpieStatusChip(text: String(localized: "正在连接"), color: MagpieTheme.accent)
+                        MagpieStatusChip(text: String(localized: "正在连接"), color: MagpieTone.inkMuted)
                     }
                 }
                 Text(connection.urlString)
                     .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(MagpieTheme.textSecondary)
+                    .foregroundStyle(MagpieTone.inkMuted)
                     .lineLimit(1)
             }
 
@@ -150,7 +150,7 @@ struct ServerSwitcherSheet: View {
             if active {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(MagpieTheme.green)
+                    .foregroundStyle(MagpieTone.success)
             } else if switchingID == connection.id {
                 ProgressView().controlSize(.small)
             } else {

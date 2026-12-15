@@ -26,22 +26,41 @@ struct T3PairingView: View {
                 }
                 if let link = try? PairLink(store.pairText) {
                     Section("与宿主面板核对安全码") {
-                        Text(link.host.name)
-                        Text(link.safetyCode).font(.title3.monospaced()).textSelection(.enabled)
-                        Button("安全码一致，配对") { Task {
-                            working = true; defer { working = false }
-                            do { try await store.pair(link); MagpieHaptics.success(); dismiss() }
-                            catch { problem = error.localizedDescription }
-                        } }.disabled(working)
+                        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        VStack(spacing: 12) {
+                            VStack(spacing: 6) {
+                                Text(link.host.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(MagpieTone.inkMuted)
+                                Text(link.safetyCode)
+                                    .font(.title2.monospaced().weight(.semibold))
+                                    .foregroundStyle(MagpieTone.ink)
+                                    .multilineTextAlignment(.center)
+                                    .textSelection(.enabled)
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity)
+                            .background(MagpieTone.subtle, in: shape)
+                            .overlay(shape.strokeBorder(MagpieTone.border, lineWidth: 0.75))
+                            Button {
+                                Task {
+                                    working = true; defer { working = false }
+                                    do { try await store.pair(link); MagpieHaptics.success(); dismiss() }
+                                    catch { problem = error.localizedDescription }
+                                }
+                            } label: {
+                                Text("安全码一致，配对").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(MagpieToneButtonStyle(variant: .primary))
+                            .disabled(working)
+                        }
                         if working { ProgressView("正在配对…").font(.footnote) }
                     }
                 } else if !store.pairText.isEmpty {
-                    Label("配对链接格式无效", systemImage: "exclamationmark.triangle")
-                        .font(.footnote).foregroundStyle(MagpieTheme.red)
+                    MagpieProblemBanner(kind: .error, message: String(localized: "配对链接格式无效"))
                 }
                 if let problem {
-                    Label(problem, systemImage: "exclamationmark.triangle")
-                        .font(.footnote).foregroundStyle(MagpieTheme.red)
+                    MagpieProblemBanner(kind: .error, message: problem)
                 }
             }.scrollContentBackground(.hidden).magpiePageBackground().navigationTitle("配对 T3 Code")
             .toolbar { Button("关闭") { dismiss() }.disabled(working) }

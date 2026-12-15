@@ -62,6 +62,7 @@ private struct MagpieLiquidSurfaceModifier: ViewModifier {
     var cornerRadius: CGFloat
     var tint: Color?
     var interactive: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -89,17 +90,18 @@ private struct MagpieLiquidSurfaceModifier: ViewModifier {
                     .overlay(shape.stroke(MagpieTheme.borderSubtle, lineWidth: 0.6))
             }
         } else {
-            // 列表卡片与内容面板：采用纯净 Apple 系统分组背景，零掉帧 120Hz 极速渲染
-            if let tint {
-                content
-                    .background(shape.fill(MagpieTheme.card))
-                    .background(shape.fill(tint.opacity(0.12)))
-                    .overlay(shape.stroke(tint.opacity(0.35), lineWidth: 0.6))
-            } else {
-                content
-                    .background(shape.fill(MagpieTheme.card))
-                    .overlay(shape.stroke(MagpieTheme.borderSubtle, lineWidth: 0.6))
-            }
+            content
+                .background {
+                    shape.fill(MagpieTone.surface)
+                    if let tint { shape.fill(tint.opacity(0.05)) }
+                }
+                .overlay(shape.strokeBorder(tint?.opacity(0.28) ?? MagpieTone.border, lineWidth: 0.65))
+                .overlay {
+                    if colorScheme == .dark {
+                        shape.strokeBorder(LinearGradient(colors: [MagpieTone.specularTop, .clear],
+                            startPoint: .top, endPoint: .center), lineWidth: 0.5)
+                    }
+                }
         }
     }
 
