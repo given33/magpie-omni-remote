@@ -287,6 +287,7 @@ struct T3Health: Sendable {
             }
         }
         successes[node.host.id] = result.probe?.upstreamOk == true ? (node, .now) : nil
+        let previous = health[node.host.id]
         health[node.host.id] = result
         if node.host.id == activeHostID {
             if result.lost && !result.revoked && automatic { observationPending = true }
@@ -294,6 +295,9 @@ struct T3Health: Sendable {
             if result.probe?.upstreamOk == true && !result.revoked {
                 recoveryDismissed = false
                 if !paintTimedOut, !switching { problem = nil }
+                if ready, previous?.lost == true || previous?.probe?.upstreamOk != true {
+                    bridgeCoordinator.wakeConnection()
+                }
             } else if result.revoked {
                 problem = T3LinkError.status(401).localizedDescription
             }
@@ -316,6 +320,10 @@ struct T3Health: Sendable {
         }
         if ready && !painted { resetReactNative() }
         await reconcileReactNative()
+        if !Task.isCancelled, activeHostID == node.host.id, ready, sample?.probe?.upstreamOk == true,
+           sample?.revoked != true, sample?.lost != true {
+            bridgeCoordinator.wakeConnection()
+        }
     }
     func taskNotifications(operation: String? = nil, server: String = "", deviceKey: String = "") async throws -> T3NotificationStatus {
         guard !switching, let node = active else { throw T3LinkError.noEndpoint }

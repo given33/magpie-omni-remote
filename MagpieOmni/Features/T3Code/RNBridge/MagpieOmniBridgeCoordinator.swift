@@ -46,6 +46,10 @@ import T3MobileCore
     dictionaryEventSink?("hostStateChanged", state?.dictionary ?? [:])
     if let eventSink { eventSink("hostStateChanged", (try? JSONEncoder().encode(state)) ?? Data("null".utf8)) }
   }
+  func wakeConnection() {
+    guard let activeState else { return }
+    emitHostState(activeState)
+  }
   private func matches(_ hostId: String, _ generation: Int) -> Bool {
     activeState?.hostId == hostId && activeState?.generation == generation
   }
@@ -70,6 +74,7 @@ import T3MobileCore
     let next = try await network.updateEndpoint(endpoint, sync: sync, current: current)
     guard activationRevision == revision, activeState == current else { throw MagpieBridgeError.staleGeneration }
     activeState = next
+    emitHostState(next)
     return next
   }
   func deactivate() async {

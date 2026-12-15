@@ -2,6 +2,7 @@ import XCTest
 import Foundation
 import Network
 import Security
+import UIKit
 import T3MobileCore
 @testable import MagpieOmni
 #if canImport(ExpoModulesCore)
@@ -541,6 +542,74 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     await coordinator.deactivate()
   }
 
+  @MainActor func testExpoAppDelegateRespondsToWindowSelector() throws {
+    let delegate = MagpieExpoAppDelegate()
+    XCTAssertTrue(delegate.responds(to: #selector(getter: UIApplicationDelegate.window)))
+    XCTAssertTrue(delegate.responds(to: #selector(setter: UIApplicationDelegate.window)))
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    delegate.window = window
+    XCTAssertNotNil(delegate.window)
+    delegate.window = nil
+  }
+
+  @MainActor func testWakeConnectionEmitsSameGenerationHostStateAndRetryWakesOnlineSession() async throws {
+    let host = node(), state = RNBridgePermissionState()
+    RNBridgeURLProtocol.install(Self.bootstrap)
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    })
+    let domain = "T3WakeTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, measure: { _ in state.health(endpoint: endpoint) })
+    var changes: [MagpieHostInitialProps?] = []
+    coordinator.eventSink = { name, data in
+      if name == "hostStateChanged" { changes.append(try? JSONDecoder().decode(MagpieHostInitialProps.self, from: data)) }
+    }
+    coordinator.wakeConnection()
+    XCTAssertTrue(changes.isEmpty)
+    _ = await store.refresh(host)
+    await store.reconcileReactNative()
+    let props = try XCTUnwrap(store.rnInitialProps)
+    try coordinator.notifyFirstPaint(.init(hostId: props.hostId, generation: props.generation))
+    changes.removeAll()
+    coordinator.wakeConnection()
+    XCTAssertEqual(changes, [props])
+
+    changes.removeAll()
+    state.setDisconnected(true)
+    await store.retryConnection()
+    XCTAssertTrue(changes.isEmpty)
+    XCTAssertTrue(store.painted)
+    state.setDisconnected(false)
+    await store.retryConnection()
+    XCTAssertFalse(changes.isEmpty)
+    XCTAssertTrue(changes.allSatisfy { $0 == props })
+    XCTAssertNil(store.problem)
+    XCTAssertTrue(store.ready && store.painted)
+    XCTAssertEqual(store.rnInitialProps, props)
+    XCTAssertEqual(coordinator.paintedSession?.generation, props.generation)
+
+    changes.removeAll()
+    await store.retryConnection()
+    XCTAssertEqual(changes, [props])
+    changes.removeAll()
+    _ = await store.refresh(host, force: true)
+    XCTAssertTrue(changes.isEmpty)
+    state.setDisconnected(true)
+    _ = await store.refresh(host, force: true)
+    XCTAssertTrue(changes.isEmpty)
+    state.setDisconnected(false)
+    _ = await store.refresh(host, force: true)
+    XCTAssertEqual(changes, [props])
+    coordinator.eventSink = nil
+    await coordinator.deactivate()
+  }
+
   @MainActor func testEndpointChangeRetainsPaintAndRoutesOriginalSurfaceRequestsThroughNewPin() async throws {
     actor Route {
       var endpoint: T3MobileCore.Endpoint
@@ -576,13 +645,15 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let previous = try XCTUnwrap(store.rnInitialProps)
     try coordinator.notifyFirstPaint(.init(hostId: previous.hostId, generation: previous.generation))
     try coordinator.notifyRouteChanged(.init(hostId: previous.hostId, generation: previous.generation, threadId: "draft", route: "/env/draft"))
-    var changes = 0
-    coordinator.eventSink = { name, _ in if name == "hostStateChanged" { changes += 1 } }
+    var changes: [MagpieHostInitialProps?] = []
+    coordinator.eventSink = { name, data in
+      if name == "hostStateChanged" { changes.append(try? JSONDecoder().decode(MagpieHostInitialProps.self, from: data)) }
+    }
     await route.select(alternate)
     _ = await store.refresh(host, force: true)
     await store.reconcileReactNative()
     let next = try XCTUnwrap(store.rnInitialProps)
-    XCTAssertEqual(changes, 0)
+    XCTAssertEqual(changes, [next])
     XCTAssertEqual(next.generation, previous.generation)
     XCTAssertEqual(coordinator.paintedSession?.generation, next.generation)
     XCTAssertEqual(next.httpBaseUrl, "https://alternate.invalid:8443/")
@@ -610,6 +681,7 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
       XCTFail("Accepted a different environment")
     } catch { XCTAssertEqual(error as? MagpieBridgeError, .identityRejected) }
     XCTAssertEqual(coordinator.getHostState(), next)
+    XCTAssertEqual(changes, [next])
     XCTAssertTrue(store.painted)
     coordinator.eventSink = nil
     await coordinator.deactivate()
@@ -886,6 +958,7 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     try coordinator.requestHostAction(.init(kind: .openPairing))
     XCTAssertTrue(store.pairing)
     observer.cancel(); await observer.value
+    coordinator.eventSink = nil
     await store.retryConnection()
     XCTAssertEqual(store.rnInitialProps, props); XCTAssertTrue(store.painted)
     await coordinator.deactivate()
