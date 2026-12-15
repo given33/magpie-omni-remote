@@ -51,9 +51,7 @@ actor MagpiePersistentMediaCache {
 
   static func validKey(_ key: String) -> Bool {
     !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && key.utf8.count <= 4096
-      && key.rangeOfCharacter(from: .controlCharacters) == nil && !key.contains("\\")
-      && !key.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
-      && key.range(of: #"%(?:00|2e|5c)"#, options: [.regularExpression, .caseInsensitive]) == nil
+      && key.rangeOfCharacter(from: .controlCharacters) == nil
   }
 
   private static func digest(_ namespace: String, _ key: String, web: Bool = false) -> String {

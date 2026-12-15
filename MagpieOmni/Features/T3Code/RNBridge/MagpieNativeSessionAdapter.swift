@@ -337,7 +337,7 @@ actor MagpieNativeSessionAdapter {
   }
   static func canonicalRequestPath(_ path: String, websocket: Bool = false) -> Bool {
     if !websocket, path.hasPrefix("/api/assets/"),
-      path.range(of: #"^/api/assets/(?:[A-Za-z0-9_-]+/)?[A-Za-z](?:%3[aA]|:)%(?:5[cC]|2[fF])[^/]+$"#, options: .regularExpression) != nil {
+      path.range(of: #"^/api/assets/(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/)?[A-Za-z](?:%3[aA]|:)%(?:5[cC]|2[fF])[^/]+$"#, options: .regularExpression) != nil {
       guard path.range(of: "%25|%2e", options: [.regularExpression, .caseInsensitive]) == nil,
         let encoded = path.split(separator: "/").last, let drivePath = String(encoded).removingPercentEncoding else { return false }
       return String(drivePath.dropFirst(3)).components(separatedBy: CharacterSet(charactersIn: "/\\")).allSatisfy { segment in
@@ -559,6 +559,16 @@ actor MagpieNativeSessionAdapter {
       return config
     } catch T3LinkError.status(404) { return nil }
   }
+  static func relativeEncodedPath(_ path: String, base: URL) throws -> String {
+    guard let prefix = URLComponents(url: base, resolvingAgainstBaseURL: false)?.percentEncodedPath else {
+      throw MagpieBridgeError.invalidRequest
+    }
+    let encodedPrefix = prefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let encodedBoundary = encodedPrefix.isEmpty ? "" : "/" + encodedPrefix
+    guard encodedBoundary.isEmpty || path == encodedBoundary || path.hasPrefix(encodedBoundary + "/")
+    else { throw MagpieBridgeError.invalidRequest }
+    return String(path.dropFirst(encodedBoundary.count))
+  }
   private func checkedURL(_ raw: String, websocket: Bool = false) throws -> URL {
     guard let base else { throw MagpieBridgeError.unavailable }
     let trimmedPrefix = base.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -568,11 +578,7 @@ actor MagpieNativeSessionAdapter {
       prefix.isEmpty || url.path == prefix || url.path.hasPrefix(prefix + "/"),
       !(parts.queryItems ?? []).contains(where: { ["token", "access_token", "cookie", "authorization", "dpop", "bearer"].contains($0.name.lowercased()) })
     else { throw MagpieBridgeError.invalidRequest }
-    let encodedPrefix = URLComponents(url: base, resolvingAgainstBaseURL: false)!.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    let encodedBoundary = encodedPrefix.isEmpty ? "" : "/" + encodedPrefix
-    guard encodedBoundary.isEmpty || parts.percentEncodedPath == encodedBoundary || parts.percentEncodedPath.hasPrefix(encodedBoundary + "/")
-    else { throw MagpieBridgeError.invalidRequest }
-    let relativePath = String(parts.percentEncodedPath.dropFirst(encodedBoundary.count))
+    let relativePath = try Self.relativeEncodedPath(parts.percentEncodedPath, base: base)
     let validPath = relativePath.hasPrefix("/api/assets/") || Self.auditedThreadSegment(relativePath, websocket: websocket) != nil
       ? Self.canonicalRequestPath(relativePath, websocket: websocket)
       : Self.canonicalPath(parts.percentEncodedPath)
@@ -965,11 +971,11 @@ actor MagpieNativeSessionAdapter {
     try checkPermission(url, method: "GET", permissions: state.permissions)
     var request = try makeRequest(url: url, method: "GET", headers: input.headers, timeoutMs: 60_000)
     request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-    let cacheKey = input.cacheKey.flatMap { $0.isEmpty ? nil : $0 }
+    let cacheKey = input.cacheKey
     let namespace = try mediaNamespace(input.hostId, input.generation)
-    guard let base, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-      let prefix = URLComponents(url: base, resolvingAgainstBaseURL: false)?.percentEncodedPath else { throw MagpieBridgeError.invalidRequest }
-    let target = String(parts.percentEncodedPath.dropFirst(max(0, prefix.count - 1))) + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
+    guard let base, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw MagpieBridgeError.invalidRequest }
+    let relativePath = try Self.relativeEncodedPath(parts.percentEncodedPath, base: base)
+    let target = relativePath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
     let webKey = MagpiePersistentMediaCache.webKey(target)
     if let cacheKey {
       guard MagpiePersistentMediaCache.validKey(cacheKey), request.value(forHTTPHeaderField: "Range") == nil,

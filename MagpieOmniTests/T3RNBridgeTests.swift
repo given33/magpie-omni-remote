@@ -11,6 +11,7 @@ import T3MobileCore
 #endif
 
 final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
+  static let loopbackAuthority = "127.0.0.1:8443"
   private static let lock = NSLock()
   nonisolated(unsafe) private static var stored: (@Sendable (RNBridgeURLProtocol) -> Void)?
   static func install(_ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) {
@@ -19,7 +20,10 @@ final class RNBridgeURLProtocol: URLProtocol, @unchecked Sendable {
   private static func handler() -> (@Sendable (RNBridgeURLProtocol) -> Void)? {
     lock.lock(); defer { lock.unlock() }; return stored
   }
-  override class func canInit(with request: URLRequest) -> Bool { request.url?.host?.hasSuffix(".invalid") == true }
+  override class func canInit(with request: URLRequest) -> Bool {
+    guard let url = request.url else { return false }
+    return url.host?.hasSuffix(".invalid") == true || url.absoluteString.hasPrefix("https://" + loopbackAuthority + "/")
+  }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() { Self.handler()?(self) }
   override func stopLoading() { Self.stopped.fulfill() }
@@ -181,8 +185,8 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     renderRoot(store, scheme: .dark)
   }
 
-  private func node() -> PairedHost {
-    PairedHost(host: HostIdentity(id: "host", name: "Fixture", role: .local), hosts: ["host.invalid"],
+  private func node(authority: String = "host.invalid") -> PairedHost {
+    PairedHost(host: HostIdentity(id: "host", name: "Fixture", role: .local), hosts: [authority],
       fingerprint: Fingerprint.encode(Data(repeating: 7, count: 32)), deviceId: "device", token: String(repeating: "s", count: 43), family: nil)
   }
   @MainActor func testRecoveryLocksActionsWhileSwitchingAndRestoresThemAfterFailure() async throws {
@@ -221,9 +225,10 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertTrue(store.pairing)
   }
   private func adapter(events: RNTransferEvents? = nil, mediaCache: MagpiePersistentMediaCache = .shared,
+                       authority: String = "host.invalid",
                        _ handler: @escaping @Sendable (RNBridgeURLProtocol) -> Void) -> MagpieNativeSessionAdapter {
     RNBridgeURLProtocol.install(handler)
-    let host = node()
+    let host = node(authority: authority)
     return MagpieNativeSessionAdapter(credentials: { _ in host }, sessionFactory: { config, delegate in
       config.protocolClasses = [RNBridgeURLProtocol.self]
       return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
@@ -321,12 +326,6 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertEqual(url.pathExtension, "png"); XCTAssertFalse(url.lastPathComponent.contains("picture"))
     let web = await cache.readWeb(namespace: "host|" + node().fingerprint, key: "/api/assets/picture")
     XCTAssertEqual(web?.body, Data([1, 2, 3]))
-    for key in ["", "../bad", "bad\nkey", "%2e%2e/file", String(repeating: "x", count: 4097)] {
-      do {
-        _ = try await network.getCachedMedia(.init(hostId: "host", generation: state.generation, cacheKey: key))
-        XCTFail("unsafe key accepted")
-      } catch { XCTAssertEqual(error as? MagpieBridgeError, .invalidRequest) }
-    }
     await network.deactivate()
     do { _ = try await network.getCachedMedia(lookup); XCTFail("stale generation accepted") }
     catch { XCTAssertEqual(error as? MagpieBridgeError, .staleGeneration) }
@@ -340,6 +339,30 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
       url: base + "/api/assets/picture", cacheKey: lookup.cacheKey))
     XCTAssertEqual(result.fileUri, url.absoluteString)
     await reopened.deactivate()
+  }
+
+  func testOpaqueMediaKeyBoundariesApplyBeforeDownloadAndLookup() async throws {
+    let network = adapter { request in
+      XCTAssertFalse(request.request.url!.path.contains("/api/assets/"))
+      Self.bootstrap(request)
+    }
+    let base = "https://host.invalid"
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: base, environmentId: "env")
+    for key in ["../bad", "./file", "%2e%2e/file", "%5c", String(repeating: "é", count: 2048)] {
+      XCTAssertTrue(MagpiePersistentMediaCache.validKey(key))
+    }
+    for key in ["", "   ", "bad\0key", "bad\nkey", String(repeating: "x", count: 4097), String(repeating: "é", count: 2049)] {
+      do {
+        _ = try await network.getCachedMedia(.init(hostId: "host", generation: state.generation, cacheKey: key))
+        XCTFail("invalid lookup key accepted")
+      } catch { XCTAssertEqual(error as? MagpieBridgeError, .invalidRequest) }
+      do {
+        _ = try await network.downloadToTempFile(.init(requestId: "invalid", hostId: "host", generation: state.generation,
+          url: base + "/api/assets/photo.png", cacheKey: key))
+        XCTFail("invalid download key accepted")
+      } catch { XCTAssertEqual(error as? MagpieBridgeError, .invalidRequest) }
+    }
+    await network.deactivate()
   }
 
   func testUnkeyedSmallImageSkipsProbeAndRemainsTemporary() async throws {
@@ -586,6 +609,14 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     await coordinator.deactivate()
   }
   func testPrefixAndCanonicalBoundaries() throws {
+    let asset = "/api/assets/photo%20one.png"
+    for (suffix, prefix) in [("", ""), ("/", ""), ("/t3", "/t3"), ("/t3/", "/t3")] {
+      let base = try XCTUnwrap(URL(string: "https://host.invalid" + suffix))
+      XCTAssertEqual(try MagpieNativeSessionAdapter.relativeEncodedPath(prefix + asset, base: base), asset)
+      if !prefix.isEmpty {
+        XCTAssertThrowsError(try MagpieNativeSessionAdapter.relativeEncodedPath("/t30" + asset, base: base))
+      }
+    }
     for prefix in ["t3-local", "t3-cloud"] {
       let base = try MagpieNativeSessionAdapter.normalizedBase("https://host.invalid/" + prefix)
       XCTAssertEqual(try MagpieNativeSessionAdapter.endpointURL(base, "/api/assets/a").absoluteString, "https://host.invalid/" + prefix + "/api/assets/a")
@@ -1635,10 +1666,16 @@ private final class RNBridgeChallengeSender: NSObject, URLAuthenticationChalleng
 
 extension T3RNBridgeTests {
   func testWindowsFileRPCAndInterruptPayloadsPreservePermissions() throws {
-    for path in ["/api/assets/C%3A%5Cfolder%5Cimage%20one.png", "/api/assets/id/D%3A%2Fdir%2Ffile"] {
+    for path in ["/api/assets/C%3A%5Cfolder%5Cimage%20one.png", "/api/assets/id/D%3A%2Fdir%2Ffile",
+                 "/api/assets/payload_1.sig_2/D%3A%5Cdir%5Cfile.md"] {
       XCTAssertTrue(MagpieNativeSessionAdapter.canonicalRequestPath(path))
       XCTAssertEqual(MagpiePersistentMediaCache.webKey(path), path)
       XCTAssertFalse(MagpieNativeSessionAdapter.canonicalRequestPath(path, websocket: true))
+    }
+    for segment in ["a..b", ".hidden", "a.", "a.b.c", "..", "a%2eb", "a%25b", "a%00b"] {
+      let path = "/api/assets/\(segment)/D%3A%5Cdir%5Cfile.md"
+      XCTAssertFalse(MagpieNativeSessionAdapter.canonicalRequestPath(path), segment)
+      XCTAssertNil(MagpiePersistentMediaCache.webKey(path), segment)
     }
     for suffix in ["..%5Cfile", "%2e%2e%5Cfile", "%255Cfile", "%00file", "dir%5C%5Cfile", "dir%2F..%2Ffile"] {
       XCTAssertFalse(MagpieNativeSessionAdapter.canonicalRequestPath("/api/assets/C%3A%5C" + suffix))
@@ -1897,20 +1934,39 @@ extension T3RNBridgeTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let upstream = expectation(description: "exactly one authenticated GET per image")
-    let paths = ["/api/assets/one?version=1", "/api/attachments/two.png", "/attachments/three.png"]
+    let authority = RNBridgeURLProtocol.loopbackAuthority
+    let base = "https://" + authority + "/t3"
+    let nativePath = "/api/assets/photo.png?version=1"
+    let nativeBytes = Data([4, 5, 6])
+    var nativeFileUri: String?
+    let paths = ["/api/assets/one?version=1", "/api/attachments/two.png", "/attachments/three.png", nativePath]
     upstream.expectedFulfillmentCount = paths.count
     upstream.assertForOverFulfill = true
-    for _ in 0..<2 {
-      let network = adapter(mediaCache: .init(directory: directory)) { request in
+    for activation in 0..<2 {
+      let network = adapter(mediaCache: .init(directory: directory), authority: authority) { request in
         let path = request.request.url!.path
         guard path.hasSuffix("/one") || path.hasSuffix(".png") else { return Self.bootstrap(request) }
         upstream.fulfill()
+        XCTAssertEqual(request.request.httpMethod, "GET")
+        XCTAssertTrue(path.hasPrefix("/t3/"))
+        if path.hasSuffix("/photo.png") { XCTAssertEqual(request.request.url?.absoluteString, base + nativePath) }
         XCTAssertNotNil(request.request.value(forHTTPHeaderField: "Authorization"))
         XCTAssertNil(request.request.value(forHTTPHeaderField: "Cookie"))
-        request.replyBytes(Data([1, 2, 3]), headers: ["content-type": "image/png", "etag": "\"image-v1\"",
+        request.replyBytes(path.hasSuffix("/photo.png") ? nativeBytes : Data([1, 2, 3]), headers: ["content-type": "image/png", "etag": "\"image-v1\"",
           "cache-control": "private, max-age=3600"])
       }
-      let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid/scoped", environmentId: "env")
+      let state = try await network.activateHost(hostId: "host", httpBaseUrl: base, environmentId: "env")
+      let lookup = MagpieBridgeCachedMediaRequest(hostId: "host", generation: state.generation,
+        cacheKey: #"t3-file:["env","t1","C:\\fixture\\photo.png","rev1"]"#)
+      if activation == 0 {
+        let download = try await network.downloadToTempFile(.init(requestId: "photo", hostId: "host", generation: state.generation,
+          url: base + nativePath, cacheKey: lookup.cacheKey))
+        nativeFileUri = download.fileUri
+      }
+      let cached = try await network.getCachedMedia(lookup)
+      XCTAssertEqual(cached?.fileUri, nativeFileUri)
+      let file = try XCTUnwrap(URL(string: try XCTUnwrap(cached?.fileUri)))
+      XCTAssertEqual(try Data(contentsOf: file), nativeBytes)
       let surface = try await network.prepareWebSurface(.init(hostId: "host", generation: state.generation, routePath: "/env/thread"))
       let entry = try XCTUnwrap(URL(string: surface.url))
       let config = URLSessionConfiguration.ephemeral
@@ -1927,7 +1983,8 @@ extension T3RNBridgeTests {
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
         let (body, reply) = try await client.data(for: request)
         let http = try XCTUnwrap(reply as? HTTPURLResponse)
-        XCTAssertEqual(body, Data([1, 2, 3])); XCTAssertEqual(http.statusCode, 200)
+        XCTAssertEqual(body, path == nativePath ? nativeBytes : Data([1, 2, 3]))
+        XCTAssertEqual(http.statusCode, 200)
         XCTAssertEqual(http.value(forHTTPHeaderField: "Cache-Control"), "private, max-age=3600")
         XCTAssertEqual(http.value(forHTTPHeaderField: "ETag"), "\"image-v1\"")
       }
@@ -1947,7 +2004,8 @@ extension T3RNBridgeTests {
       let wire = MagpieWebProxyServer.responseBytes(response, method: "GET", target: "/api/assets/one")
       XCTAssertTrue(String(decoding: wire, as: UTF8.self).contains("Cache-Control: no-store\r\n"))
     }
-    for target in ["/", "/api/auth/session", "/api/assets/../projects", "/api/attachments/upload/file", "/api/assets/%2f"] {
+    for target in ["/", "/api/auth/session", "/api/assets/../projects", "/api/attachments/upload/file", "/api/assets/%2f",
+                   "/api/assets/%2e%2e/file", "/api/assets/photo.png?authorization=fixture", "/api/assets/photo.png?wsTicket=fixture"] {
       XCTAssertNil(MagpiePersistentMediaCache.webKey(target))
     }
     XCTAssertFalse(MagpieWebProxyServer.isSPANavigation("/attachments/photo.png", method: "GET"))

@@ -5,6 +5,7 @@ import https from "node:https";
 import { once } from "node:events";
 import { LinkServer } from "../lib/link-server.mjs";
 import { pinnedAgent } from "../lib/pinned.mjs";
+import { requestUrl } from "../lib/t3-proxy.mjs";
 import { temp, port, mobile } from "./helpers.mjs";
 
 async function fixture(context, actions, handler) {
@@ -109,6 +110,28 @@ test("only static assets and validated read-only images receive a private cache 
   }
   const partial = await mobile(endpoint, pin, paths[1], { headers: { ...headers, range: "bytes=0-1" } });
   assert.equal(partial.headers["cache-control"], "no-store");
+});
+
+test("signed Windows asset paths preserve bytes on reads and reject malformed tokens and writes", async context => {
+  const seen = [];
+  const { endpoint, pin, headers } = await fixture(context, true, (request, response) => {
+    seen.push([request.method, request.url]);
+    response.writeHead(200, { "content-type": "text/markdown" }).end("fixture");
+  });
+  const path = "/api/assets/payload_1.sig_2/D%3A%5Cdir%5Cfile.md";
+  assert.equal(requestUrl(path).pathname, path);
+  for (const method of ["GET", "HEAD"]) {
+    const reply = await mobile(endpoint, pin, path, { method, headers });
+    assert.equal(reply.status, 200);
+    assert.equal(reply.text, method === "GET" ? "fixture" : "");
+  }
+  for (const segment of ["a..b", ".sig", "a.", "a.b.c", "..", "a%2eb", "a%25b", "a%00b"]) {
+    const invalid = `/api/assets/${segment}/D%3A%5Cdir%5Cfile.md`;
+    assert.throws(() => requestUrl(invalid), { status: 400 }, invalid);
+    assert.equal((await mobile(endpoint, pin, invalid, { headers })).status, 400, invalid);
+  }
+  assert.equal((await mobile(endpoint, pin, path, { method: "POST", headers })).status, 403);
+  assert.deepEqual(seen, [["GET", path], ["HEAD", path]]);
 });
 
 test("active uploads and downloads outlive the 30 second ordinary route deadline", { timeout: 50_000 }, async context => {

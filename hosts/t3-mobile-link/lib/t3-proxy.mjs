@@ -81,7 +81,7 @@ export function requestUrl(raw) {
       }
       if (!safe) throw new HttpError(400, "Noncanonical path");
     }
-  } else if (/^\/api\/assets\/(?:[\w-]+\/)?[a-z](?:%3a|:)%(?:5c|2f)[^/]+$/i.test(path) && path.startsWith("/api/assets/")) {
+  } else if (/^\/api\/assets\/(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\/)?[a-z](?:%3a|:)%(?:5c|2f)[^/]+$/i.test(path) && path.startsWith("/api/assets/")) {
     let drivePath;
     try { drivePath = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1)); }
     catch { throw new HttpError(400, "Invalid asset path"); }
