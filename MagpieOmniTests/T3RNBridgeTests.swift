@@ -1102,7 +1102,7 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertEqual(live.generation, 2)
     XCTAssertFalse(store.painted || store.hasPaintedSession)
     XCTAssertThrowsError(try coordinator.notifyFirstPaint(.init(hostId: "foreign", generation: 1)))
-    XCTAssertThrowsError(try coordinator.notifyRouteChanged(.init(hostId: "host", generation: 1, threadId: nil, route: "/")))
+    XCTAssertThrowsError(try coordinator.notifyRouteChanged(.init(hostId: "host", generation: 1, threadId: "thread-1", route: "/env/thread-1")))
     try coordinator.notifyFirstPaint(old)
     XCTAssertTrue(store.painted && store.hasPaintedSession)
     XCTAssertEqual(coordinator.paintedSession?.generation, live.generation)
