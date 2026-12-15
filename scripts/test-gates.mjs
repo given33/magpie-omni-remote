@@ -67,7 +67,7 @@ try {
       run('privacy', 1, [declaration.includes('import') && !declaration.includes('Web') ? `${rnHost}: RN Brownfield unapproved` : `${rnHost}: RN Brownfield prohibited outer web container`]);
     });
   }
-  for (const folder of ['T3Code', 'Loop', 'Agents']) {
+  for (const folder of ['T3Code', 'DSH', 'Agents']) {
     extra(`MagpieOmni/Features/${folder}/UntrustedContainer.swift`, 'import Web' + 'Kit\nstruct Extra: UIViewRepresentable {}', () => {
       run('privacy', 1, ['embedded web UI']);
       run('ios-compat', 1, ['prohibited web framework', 'non-SwiftUI presentation']);

@@ -2,13 +2,12 @@ import SwiftData
 import SwiftUI
 
 struct FleetPanel: View {
-    @Bindable var fleet: UnifiedFleetStore
+    let fleet: UnifiedFleetStore
     let connections: [Connection]
     let topology: OmniTopologySummary
     /// 交给壳层等当前 Sheet 退场后呈现配对界面。
     @Binding var pendingPairing: Bool
     @Environment(T3DomainStore.self) private var t3
-    @Environment(DSHDomainStore.self) private var dsh
     @Environment(AppModel.self) private var app
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -17,11 +16,9 @@ struct FleetPanel: View {
     @State private var cloud: UUID?
     @State private var message: String?
     @State private var adding = false
-    @State private var editingLoop: LoopNodeRole?
     @State private var switchingAll = false
 
     private let engines: [OmniDomain] = [.magpie, .t3code]
-    private var loop: LoopStore { .shared }
     private var nodes: [FleetNode] { fleet.nodes.filter { $0.service == domain } }
     private var busy: Bool {
         if switchingAll || fleet.switchingDomain != nil { return true }
@@ -44,8 +41,7 @@ struct FleetPanel: View {
                     if domain == .magpie { Button(String(localized: "添加 Magpie 连接")) { adding = true } }
                 }
                 if domain == .t3code {
-                    Section(String(localized: "T3 Code 接力")) {
-                        Toggle(String(localized: "断线后自动切换"), isOn: Binding(get: { t3.automatic }, set: { t3.automatic = $0 }))
+                    Section(String(localized: "T3 Code 宿主")) {
                         Button(String(localized: "配对 T3 Code 宿主")) { pendingPairing = true; dismiss() }
                         if let problem = t3.problem { Text(problem).foregroundStyle(MagpieTheme.amber) }
                     }
@@ -62,48 +58,18 @@ struct FleetPanel: View {
                                 }.accessibilityHint(String(localized: "移除配对"))
                             }
                         }
-                    }
-                    Section(String(localized: "Magpie 接力策略")) {
-                        Toggle(String(localized: "自动接力"), isOn: $fleet.policy.automatic)
-                        Toggle(String(localized: "局域网优先桌面"), isOn: $fleet.policy.preferLAN)
-                        Toggle(String(localized: "DSH 自动接力"), isOn: Binding(get: { dsh.automatic }, set: { dsh.automatic = $0 }))
                         if case .failed = fleet.state { Text(app.errorMessage ?? String(localized: "切换失败")) }
                         if let message { Text(message) }
                     }
                 }
-                Section {
-                    LoopNodeStatus(store: loop)
-                    ForEach(LoopNodeRole.allCases) { role in
-                        Button { loop.select(role) } label: {
-                            HStack {
-                                Label(role == .primary ? String(localized: "阿里云主控") : String(localized: "香港镜像"), systemImage: "cloud")
-                                Spacer()
-                                if loop.selected == role { Image(systemName: "checkmark") }
-                            }
-                        }
-                        .disabled(!loop.endpoints.contains(where: { $0.role == role }))
-                        Button(role == .primary ? String(localized: "设置主控节点") : String(localized: "设置镜像节点")) {
-                            editingLoop = role
-                        }
-                    }
-                    NavigationLink(String(localized: "打开 Loop 中心")) {
-                        LoopCenterView().environment(\.magpieEmbeddedNavigation, true)
-                    }
-                } header: {
-                    Text(String(localized: "Loop · 主控 ↔ 镜像"))
-                } footer: {
-                    Text(String(localized: "Loop 使用独立的云端主控与镜像，按需选择状态节点。"))
-                }
             }
-            .modifier(LoopObservation(store: loop))
-            .navigationTitle(String(localized: "设备接力"))
+            .navigationTitle(String(localized: "桌面与云端切换"))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(String(localized: "完成")) { dismiss() }
                 }
             }
             .sheet(isPresented: $adding) { ConnectionEditView() }
-            .sheet(item: $editingLoop) { role in LoopEndpointSheet(store: loop, initialRole: role) }
         }
     }
 

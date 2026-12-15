@@ -5,9 +5,9 @@ import SwiftUI
 /// credentials under *any* key. Only a short digest, a closed category and a Boolean persist.
 struct OmniPreviewRow: Codable, Identifiable, Sendable, Equatable {
     enum Kind: Int, Codable, Sendable, CaseIterable {
-        case session, project, thread, workflow, pullRequest
+        case session, project, thread
         var label: String {
-            switch self { case .session: "会话"; case .project: "项目"; case .thread: "线程"; case .workflow: "编排任务"; case .pullRequest: "PR" }
+            switch self { case .session: "会话"; case .project: "项目"; case .thread: "线程" }
         }
     }
     let kind: Kind
@@ -107,8 +107,7 @@ final class OmniSnapshotCache: Sendable {
 
 /// Offline read-only preview. The closed disk schema keeps only a category, a digest and an
 /// activity flag, so the surface summarises counts and status pills instead of printing an
-/// opaque digest as if it were a title. The `rows:` initialiser is unchanged so every existing
-/// DSH / T3 / Loop call site keeps compiling.
+/// opaque digest as if it were a title.
 struct OmniPreviewRows: View {
     private struct Bucket: Identifiable { let label: String; let count: Int; var id: String { label } }
 

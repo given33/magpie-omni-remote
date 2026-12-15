@@ -4,7 +4,6 @@ import SwiftUI
 // MARK: - 官方全量页面定义
 /// 包含 Magpie Remote 支持的所有功能页面及其元数据与目标视图。
 enum AppPage: String, Hashable, CaseIterable, Identifiable {
-    case loop
     case agents
     case sessions
     case library
@@ -27,7 +26,6 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
         case .sessions: return String(localized: "会话")
         case .library: return String(localized: "知识库")
         case .providers: return String(localized: "模型")
-        case .loop: return String(localized: "自动循环")
         case .routing: return String(localized: "路由历史")
         case .groups: return String(localized: "路由组")
         case .gateway: return String(localized: "网关")
@@ -46,7 +44,6 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
         case .sessions: return String(localized: "会话")
         case .library: return String(localized: "知识库")
         case .providers: return String(localized: "模型")
-        case .loop: return String(localized: "Loop")
         case .routing: return String(localized: "路由")
         case .groups: return String(localized: "路由组")
         case .gateway: return String(localized: "网关")
@@ -62,17 +59,16 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .agents: return String(localized: "智能体与执行器")
-        case .sessions: return String(localized: "T3 Code 项目、线程与 Loop")
+        case .sessions: return String(localized: "T3 Code 项目与线程")
         case .library: return String(localized: "技能、指令与记忆")
         case .providers: return String(localized: "模型接入与鉴权")
-        case .loop: return String(localized: "上游 PR、分级审查与双机发布")
         case .routing: return String(localized: "实时决策链与备选")
         case .groups: return String(localized: "策略与负载均衡")
         case .gateway: return String(localized: "调用密钥与权限")
         case .usage: return String(localized: "消耗与配额走势")
         case .masking: return String(localized: "敏感数据过滤")
         case .plugins: return String(localized: "扩展插件与市场")
-        case .settings: return String(localized: "连接、设备接力与全部偏好")
+        case .settings: return String(localized: "连接、设备切换与全部偏好")
         case .about: return String(localized: "版本、致谢与隐私")
         case .more: return String(localized: "全部页面与系统设置")
         }
@@ -84,7 +80,6 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
         case .sessions: return "bubble.left.and.bubble.right"
         case .library: return "books.vertical"
         case .providers: return "key.radiowaves.forward"
-        case .loop: return "arrow.triangle.2.circlepath"
         case .routing: return "arrow.triangle.branch"
         case .groups: return "square.3.layers.3d"
         case .gateway: return "server.rack"
@@ -104,7 +99,6 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
         case .sessions: return [Color.magpieBrand("0284c7"), Color.magpieBrand("2563eb")]
         case .library: return [Color.magpieBrand("8b5cf6"), Color.magpieBrand("7c3aed")]
         case .providers: return [Color.magpieBrand("f59e0b"), Color.magpieBrand("d97706")]
-        case .loop: return [MagpieTheme.accent, MagpieTheme.cyan]
         case .routing: return [Color.magpieBrand("9333ea"), Color.magpieBrand("6b21a8")]
         case .groups: return [Color.magpieBrand("0ea5e9"), Color.magpieBrand("0284c7")]
         case .gateway: return [Color.magpieBrand("ea580c"), Color.magpieBrand("c2410c")]
@@ -129,7 +123,6 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
         case .sessions: T3RootView()
         case .library: MagpiePageGate { LibraryView() }
         case .providers: MagpiePageGate { ProvidersView() }
-        case .loop: LoopCenterView()
         case .routing: MagpiePageGate { RoutingView() }
         case .groups: MagpiePageGate { GroupsView() }
         case .gateway: MagpiePageGate { GatewayView() }
@@ -143,7 +136,7 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
     }
 }
 
-/// Magpie 的连接状态只影响本域页面，T3 Code、Loop 与设置保持独立可达。
+/// Magpie 的连接状态只影响本域页面，T3 Code 与设置保持独立可达。
 private struct MagpiePageGate<Content: View>: View {
     @Environment(AppModel.self) private var app
     private let content: () -> Content

@@ -5,18 +5,15 @@ import T3MobileCore
 
 @Observable @MainActor
 private final class NetworkRoute {
-    private(set) var onLAN = false
     private(set) var revision = 0
     private var previous: NWPath?
     private let monitor = NWPathMonitor()
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
-            let local = path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
             Task { @MainActor in
                 guard let self else { return }
                 if let previous = self.previous, previous != path { self.revision &+= 1 }
                 self.previous = path
-                self.onLAN = local
             }
         }
         monitor.start(queue: DispatchQueue(label: "omni.fleet.route"))
@@ -44,7 +41,7 @@ struct OmniShell: View {
     @State private var lastInventory: MonitorKey?
     @State private var syncedNodes: [PairedHost] = []
     private enum Panel: Identifiable, Hashable {
-        case fleet, loopCenter, loop(OmniLoopLink), t3Pairing
+        case fleet, t3Pairing
         var id: Self { self }
     }
     @State private var panel: Panel?
@@ -80,31 +77,6 @@ struct OmniShell: View {
         .sheet(isPresented: $app.showingServerSwitcher) { ServerSwitcherSheet() }
         .sheet(item: $panel, onDismiss: { flushPairing() }) { item in
             switch item {
-            case .loop(let link):
-                NavigationStack {
-                    Group {
-                        switch link {
-                        case .workflow(let id): LoopWorkflowDetailView(store: .shared, id: id)
-                        case .pr(let key): LoopPRDetailView(store: .shared, key: key)
-                        }
-                    }
-                    .toolbar {
-                        // 深链直接打开的 Loop Sheet 没有系统返回按钮，必须自带「关闭」。
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(String(localized: "关闭")) { panel = nil }
-                        }
-                    }
-                }.modifier(LoopObservation(store: .shared))
-            case .loopCenter:
-                NavigationStack {
-                    LoopCenterView()
-                        .environment(\.magpieEmbeddedNavigation, true)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button(String(localized: "完成")) { panel = nil }
-                            }
-                        }
-                }
             case .t3Pairing:
                 T3PairingView()
             case .fleet:
@@ -114,13 +86,10 @@ struct OmniShell: View {
         }
         .environment(dsh).environment(t3).environment(fleet).environment(magpieSync)
         .environment(\.openFleetPanel, { panel = .fleet })
-        .environment(\.openLoopCenter, { panel = .loopCenter })
         .environment(\.fleetTopology, topology)
-        .modifier(LoopObservation(store: .shared))
         .onOpenURL { url in
-            guard let scheme = url.scheme?.lowercased(), ["t3mobile", "magpieomni"].contains(scheme) else { return }
-            if let link = OmniLoopLink(url: url) { panel = .loop(link); return }
-            if scheme == "t3mobile", url.host?.lowercased() == "pair" { requestPairing(link: url.absoluteString) }
+            guard url.scheme?.lowercased() == "t3mobile", url.host?.lowercased() == "pair" else { return }
+            requestPairing(link: url.absoluteString)
         }
         .onChange(of: scene, initial: true) { _, phase in
             dsh.taskPush.scene(phase == .active)
@@ -196,25 +165,14 @@ struct OmniShell: View {
                 if elapsed < 120 { await pathWake.wait(Double(120 - elapsed)) }
             }
             let adapter = MagpieFleetAdapter(app: app)
+            let peerAdapter = DSHFleetAdapter(store: dsh, automatic: false)
+            let t3Adapter = T3FleetAdapter(store: t3)
             while !Task.isCancelled {
-                let id = app.activeID ?? app.lastActiveID
                 async let magpieRefresh: Void = fleet.refresh(using: adapter)
-                let dshID = dsh.activeID
-                let peerAdapter = DSHFleetAdapter(store: dsh, automatic: true)
-                let t3Adapter = T3FleetAdapter(store: t3, automatic: true)
                 async let t3Refresh: Void = fleet.refresh(using: t3Adapter)
-                let hasDSH = !dsh.fleetNodes.isEmpty
-                if hasDSH { await fleet.refresh(using: peerAdapter) }
+                if !dsh.fleetNodes.isEmpty { await fleet.refresh(using: peerAdapter) }
                 await t3Refresh
                 await magpieRefresh
-                if hasDSH, !Task.isCancelled, dshID == dsh.activeID, dsh.automatic {
-                    await fleet.considerHandoff(from: dshID, onLAN: false, userSelected: nil, using: peerAdapter,
-                                                policyOverride: .init(automatic: true, preferLAN: false))
-                }
-                guard !Task.isCancelled else { return }
-                if !app.activationInFlight && (app.activeID ?? app.lastActiveID) == id {
-                    await fleet.considerHandoff(from: id, onLAN: route.onLAN, userSelected: app.manuallySelectedID, using: adapter)
-                }
                 guard !Task.isCancelled else { return }
                 lastFleetRefresh = .now
                 let unhealthy = fleet.nodes.contains { $0.service != .t3code && $0.health == .offline }
@@ -243,10 +201,6 @@ private struct OpenFleetPanelKey: EnvironmentKey {
     static var defaultValue: () -> Void { {} }
 }
 
-private struct OpenLoopCenterKey: EnvironmentKey {
-    static var defaultValue: () -> Void { {} }
-}
-
 private struct FleetTopologyKey: EnvironmentKey {
     static var defaultValue: OmniTopologySummary { .init(nodes: [], activeIDs: [:]) }
 }
@@ -255,11 +209,6 @@ extension EnvironmentValues {
     var openFleetPanel: () -> Void {
         get { self[OpenFleetPanelKey.self] }
         set { self[OpenFleetPanelKey.self] = newValue }
-    }
-
-    var openLoopCenter: () -> Void {
-        get { self[OpenLoopCenterKey.self] }
-        set { self[OpenLoopCenterKey.self] = newValue }
     }
 
     var fleetTopology: OmniTopologySummary {

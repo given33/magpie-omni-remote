@@ -12,7 +12,6 @@ struct T3SettingsView: View {
     @State private var probeResult: String?
     @State private var problem: String?
     var body: some View {
-        @Bindable var store = store
         NavigationStack { Form {
             Section {
                 ForEach(store.nodes, id: \.host.id) { node in
@@ -61,7 +60,7 @@ struct T3SettingsView: View {
                 }
             }
             if let host = store.activeHostID { T3BarkSection().id(host) }
-            Section("T3 节点") { Toggle("断线后自动切换", isOn: $store.automatic); Button("切换节点与查看租约") { handoff = true } }
+            Section("T3 节点") { Button("切换节点与查看租约") { handoff = true } }
             Button("撤销配对", role: .destructive) { revoke = true }
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle")

@@ -77,6 +77,26 @@ final class MoreNavigationAndServerSwitchTests: XCTestCase {
         XCTAssertFalse(switcher.contains("MagpiePressableStyle()"))
     }
 
+    func testHostManagementAndRecoveryRemainManual() throws {
+        let entries = [
+            ("Features/Settings/SettingsView.swift", ["Magpie 服务器管理", "配对 T3 Code 宿主", "桌面与云端切换",
+                                                      "ConnectionListView()", "T3PairingView()", "Button(action: openFleetPanel)"]),
+            ("App/FleetPanel.swift", ["全量切桌面", "全量切云端", "配对节点", "配对 T3 Code 宿主", "fleet.select(", "fleet.switchAll("]),
+            ("App/OmniShell.swift", ["FleetPanel(", "fleet.refresh(", "requestPairing(link: url.absoluteString)"]),
+            ("Features/T3Code/Views/T3SettingsView.swift", ["store.activate(node, automatic: false)", "添加本地或云端宿主",
+                                                           "探测 T3 服务", "T3BarkSection()", "切换节点与查看租约", "T3HandoffSheet()", "撤销配对"]),
+            ("Features/T3Code/Views/T3HandoffSheet.swift", ["fleet.select(", "relay.leaseState", "relay.syncedWorkspaces"]),
+            ("Features/T3Code/Views/T3RootView.swift", ["store.activate(target, automatic: false)"])
+        ]
+        for (path, required) in entries {
+            let view = try source("MagpieOmni/" + path)
+            for entry in required { XCTAssertTrue(view.contains(entry), "\(path) missing \(entry)") }
+            for removed in ["Loop", "自动循环", "自动接力", "局域网优先桌面", "断线后自动切换", ".automatic", ".preferLAN", "considerHandoff"] {
+                XCTAssertFalse(view.contains(removed), "\(path) still includes \(removed)")
+            }
+        }
+    }
+
     func testHostedTabsSurvivePresentedServerSwitchAndReturn() async throws {
         let suite = "hosted-switch-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -132,7 +152,7 @@ final class MoreNavigationAndServerSwitchTests: XCTestCase {
         app.activeID = UUID()
         app.apply(try JSONDecoder().decode(StateDTO.self, from: Data("{\"agents\":[],\"served\":0}".utf8)))
         let container = try ModelContainer(for: Connection.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        XCTAssertEqual(MorePage.allCases.count, 13)
+        XCTAssertEqual(MorePage.allCases.count, 12)
         for page in MorePage.allCases {
             for size in [CGSize(width: 390, height: 844), CGSize(width: 1024, height: 768)] {
                 let root = NavigationStack {

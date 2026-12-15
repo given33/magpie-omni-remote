@@ -2,8 +2,8 @@ import Foundation
 import Observation
 
 struct HandoffPolicy: Codable, Equatable {
-    var automatic = true
-    var preferLAN = true
+    var automatic = false
+    var preferLAN = false
 
     enum State: Equatable {
         case idle, switching(UUID), active(UUID), failed(UUID)
@@ -20,22 +20,6 @@ struct HandoffPolicy: Codable, Equatable {
             return peers.first { $0.role == .desktop }
         }
         return nil
-    }
-}
-
-/// Force the four relay defaults once; subsequent user choices are retained.
-enum RelayDefaults {
-    static let migrationKey = "omni.relayDefaults.migrated.v1"
-    static func migrate(in defaults: UserDefaults) {
-        guard !defaults.bool(forKey: migrationKey) else { return }
-        var policy = defaults.data(forKey: "omni.fleet.policy")
-            .flatMap { try? JSONDecoder().decode(HandoffPolicy.self, from: $0) } ?? .init()
-        policy.automatic = true
-        policy.preferLAN = true
-        defaults.set(try? JSONEncoder().encode(policy), forKey: "omni.fleet.policy")
-        defaults.set(true, forKey: "t3.automatic")
-        defaults.set(true, forKey: "dsh.automatic")
-        defaults.set(true, forKey: migrationKey)
     }
 }
 
@@ -113,23 +97,15 @@ extension T3FleetAdapter: FleetSwitchAdapter {
 final class UnifiedFleetStore {
     private(set) var nodes: [FleetNode] = []
     private(set) var state: HandoffPolicy.State = .idle
-    var policy: HandoffPolicy {
-        didSet { defaults.set(try? JSONEncoder().encode(policy), forKey: Self.policyKey) }
-    }
+    var policy = HandoffPolicy()
     private(set) var switchingDomain: OmniDomain?
     private(set) var lastReport: GlobalSwitchReport?
-    private let defaults: UserDefaults
-    private static let policyKey = "omni.fleet.policy"
     private var misses: [UUID: Int] = [:]
     private var manualIDs: [OmniDomain: UUID] = [:]
     private var revision = UUID()
     private var operation = UUID()
 
-    init(defaults: UserDefaults = .standard) {
-        RelayDefaults.migrate(in: defaults)
-        self.defaults = defaults
-        policy = defaults.data(forKey: Self.policyKey).flatMap { try? JSONDecoder().decode(HandoffPolicy.self, from: $0) } ?? .init()
-    }
+    init(defaults _: UserDefaults = .standard) {}
 
     func replaceNodes(_ inventory: [FleetNode]) {
         revision = UUID()
@@ -202,7 +178,7 @@ final class UnifiedFleetStore {
             manualIDs[adapter.domain] = target.id
             return .alreadyActive
         }
-        guard await adapter.activate(target) else { return .failed("接力未确认，请核对域内状态和回执") }
+        guard await adapter.activate(target) else { return .failed("切换未确认，请核对域内状态和回执") }
         manualIDs[adapter.domain] = target.id
         return .switched
     }

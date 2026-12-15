@@ -217,7 +217,6 @@ struct MoreView: View {
 // MARK: - 更多页面
 /// 「更多」页只是 `AppPage` 的另一组入口：标题、图标与颜色全部委托给 `AppPage`，不再各写一份。
 enum MorePage: String, Hashable, CaseIterable, Identifiable {
-    case loop
     case agents, sessions, library, providers
     case routing
     case groups
@@ -245,7 +244,6 @@ enum MorePage: String, Hashable, CaseIterable, Identifiable {
     @ViewBuilder
     var destination: some View {
         switch self {
-        case .loop: AppPage.loop.destination
         case .agents: AppPage.agents.destination
         case .sessions: AppPage.sessions.destination
         case .library: AppPage.library.destination

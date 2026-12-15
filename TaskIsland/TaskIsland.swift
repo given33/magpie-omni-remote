@@ -3,7 +3,7 @@ import SwiftUI
 import WidgetKit
 
 @main struct OmniTaskIslandBundle: WidgetBundle {
-    var body: some Widget { DSHTaskIsland(); OmniLoopIsland(); MagpieRouteTaskIsland() }
+    var body: some Widget { DSHTaskIsland(); MagpieRouteTaskIsland() }
 }
 
 // MARK: - DSH 任务实时活动
@@ -130,102 +130,6 @@ private struct DSHTaskBadge: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(color.opacity(0.16), in: Capsule())
-    }
-}
-
-// MARK: - Omni Loop 编排实时活动
-
-struct OmniLoopIsland: Widget {
-    static func icon(_ s: OmniLoopAttributes.ContentState) -> String {
-        switch s.phase {
-        case "completed": return "checkmark.circle.fill"
-        case "blocked", "failed", "error": return "exclamationmark.triangle.fill"
-        case "budget-paused": return "pause.circle.fill"
-        default: return "point.3.connected.trianglepath.dotted"
-        }
-    }
-
-    static func tint(_ s: OmniLoopAttributes.ContentState) -> Color {
-        switch s.phase {
-        case "completed": return OmniIslandPalette.green
-        case "blocked", "failed", "error": return OmniIslandPalette.red
-        case "budget-paused": return OmniIslandPalette.amber
-        default: return s.terminal ? OmniIslandPalette.amber : OmniIslandPalette.accent
-        }
-    }
-
-    /// 总步数未知或为 0 时用恒为 1 的分母显示空条，绝不出现 NaN；
-    /// 已知总步数时把完成数夹在 0…total，完成态与脏数据都不会越界。
-    static func progress(_ s: OmniLoopAttributes.ContentState) -> (value: Double, total: Double) {
-        let total = Double(max(s.totalSteps, 0))
-        guard total > 0 else { return (0, 1) }
-        return (min(Double(max(s.completedSteps, 0)), total), total)
-    }
-
-    static func steps(_ s: OmniLoopAttributes.ContentState) -> String {
-        "\(s.completedSteps)/\(s.totalSteps)"
-    }
-
-    var body: some WidgetConfiguration {
-        ActivityConfiguration(for: OmniLoopAttributes.self) { context in
-            OmniLoopBanner(attributes: context.attributes, state: context.state)
-                .widgetURL(context.attributes.link)
-        } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    Label("Loop", systemImage: Self.icon(context.state))
-                        .foregroundStyle(Self.tint(context.state))
-                        .lineLimit(1).minimumScaleFactor(0.75)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    Text(Self.steps(context.state))
-                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-                }
-                DynamicIslandExpandedRegion(.bottom) { Self.bottomRegion(context) }
-            } compactLeading: {
-                Image(systemName: Self.icon(context.state)).foregroundStyle(Self.tint(context.state))
-            } compactTrailing: {
-                Text(Self.steps(context.state))
-                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-            } minimal: {
-                Image(systemName: Self.icon(context.state)).foregroundStyle(Self.tint(context.state))
-            }
-            .widgetURL(context.attributes.link).keylineTint(Self.tint(context.state))
-        }
-    }
-
-    private static func bottomRegion(_ context: ActivityViewContext<OmniLoopAttributes>) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(context.attributes.title).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
-            Text(context.attributes.nodeLabel + " · " + context.state.detail).font(.caption).lineLimit(2)
-            Text(context.state.activeModel)
-                .font(.caption2)
-                .foregroundStyle(OmniIslandPalette.textSecondary)
-                .lineLimit(1).minimumScaleFactor(0.75)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct OmniLoopBanner: View {
-    let attributes: OmniLoopAttributes
-    let state: OmniLoopAttributes.ContentState
-
-    private var tint: Color { OmniLoopIsland.tint(state) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(attributes.title).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
-            Text("\(state.completedSteps)/\(state.totalSteps) · \(state.activeModel) · \(attributes.nodeLabel)")
-                .font(.caption).lineLimit(1).minimumScaleFactor(0.75)
-            Text(state.detail).font(.caption).lineLimit(2)
-            bar
-        }
-        .padding()
-    }
-
-    private var bar: some View {
-        let range = OmniLoopIsland.progress(state)
-        return ProgressView(value: range.value, total: range.total).tint(tint)
     }
 }
 

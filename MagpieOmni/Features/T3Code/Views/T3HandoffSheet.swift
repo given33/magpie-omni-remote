@@ -6,9 +6,7 @@ struct T3HandoffSheet: View {
     @Environment(UnifiedFleetStore.self) private var fleet
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        @Bindable var store = store
         NavigationStack { List {
-            Toggle("断线后自动切换", isOn: $store.automatic)
             Text("支持接力时继续当前会话，否则打开目标节点自己的工作区。")
                 .font(.footnote).foregroundStyle(.secondary)
             ForEach(store.nodes, id: \.host.id) { node in
@@ -58,7 +56,7 @@ struct T3HandoffSheet: View {
             if let problem = store.problem {
                 MagpieProblemBanner(kind: .error, message: problem)
             }
-        }.scrollContentBackground(.hidden).magpiePageBackground().navigationTitle("T3 节点与接力")
+        }.scrollContentBackground(.hidden).magpiePageBackground().navigationTitle("T3 节点切换")
         .toolbar { Button("关闭") { dismiss() } } }
     }
 }

@@ -31,7 +31,7 @@ enum ClientError: LocalizedError {
     var notice: String?
     var showPairing = false
     var incomingLink: String?
-    var automatic: Bool { didSet { defaults.set(automatic, forKey: "dsh.automatic") } }
+    var automatic = false
     let taskPush = TaskPushSettings()
     let defaults: UserDefaults
     private(set) var link: LinkSession?
@@ -54,10 +54,8 @@ enum ClientError: LocalizedError {
     }
 
     init(defaults: UserDefaults, devices: [PairedDesktop], familyOwners: [String: String]) {
-        RelayDefaults.migrate(in: defaults)
         self.defaults = defaults
         displayMode = defaults.string(forKey: "dsh.displayMode").flatMap(DisplayMode.init(rawValue:)) ?? .standard
-        automatic = (defaults.object(forKey: "dsh.automatic") as? Bool) ?? true
         self.devices = devices
         self.familyOwners = familyOwners
     }

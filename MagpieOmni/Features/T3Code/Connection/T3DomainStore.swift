@@ -140,10 +140,9 @@ struct T3Health: Sendable {
     var pairing = false
     var hostSettings = false
     var pairText = ""
-    var automatic: Bool { didSet {
-        defaults.set(automatic, forKey: "t3.automatic")
-        if !automatic { resetLossCount() }
-    } }
+    var automatic = false {
+        didSet { if !automatic { resetLossCount() } }
+    }
     private let defaults: UserDefaults
     let preview = OmniSnapshotPreview()
     private var policy = FailoverPolicy()
@@ -165,8 +164,7 @@ struct T3Health: Sendable {
         self.routes = routes
         self.handoffTransport = handoffTransport
         self.bridgeCoordinator = bridgeCoordinator
-        RelayDefaults.migrate(in: defaults)
-        self.defaults = defaults; automatic = (defaults.object(forKey: "t3.automatic") as? Bool) ?? true
+        self.defaults = defaults
         do { pairs = try loadPairs(); grants = try loadGrants() }
         catch { problem = error.localizedDescription }
         anchorID = pairs.first { $0.host.id == defaults.string(forKey: "t3.anchor") }?.host.id ?? pairs.first?.host.id
@@ -596,8 +594,6 @@ struct T3Health: Sendable {
             }
             let event = rnEvent
             await reconcileReactNative()
-            guard !Task.isCancelled, foreground, observerID == observation else { return }
-            await recoverUnavailableHost()
             guard !Task.isCancelled, foreground, observerID == observation else { return }
             if event != rnEvent { continue }
             let retry = active != nil && sample?.revoked != true && (!ready || sample?.lost == true || sample?.probe?.upstreamOk != true)

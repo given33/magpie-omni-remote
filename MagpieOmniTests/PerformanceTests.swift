@@ -448,8 +448,8 @@ final class PerformanceTests: XCTestCase {
         cache.purge("dsh:a")
         let deleted = await cache.load("dsh:a"), sibling = await cache.load("t3:a")
         XCTAssertNil(deleted); XCTAssertEqual(sibling, [])
-        for i in 0..<5 { cache.save("loop:\(i)", rows: Array(repeating: one, count: 300)) }
-        let bounded = await cache.load("loop:4"); XCTAssertEqual(bounded?.count, OmniSnapshotCache.rowLimit)
+        for index in 0..<5 { cache.save("t3:\(index)", rows: Array(repeating: one, count: 300)) }
+        let bounded = await cache.load("t3:4"); XCTAssertEqual(bounded?.count, OmniSnapshotCache.rowLimit)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).count, 2)
     }
 

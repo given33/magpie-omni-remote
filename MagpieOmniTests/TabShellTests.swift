@@ -22,6 +22,19 @@ final class TabShellTests: XCTestCase {
         return (store, defaults, key, cleanup)
     }
 
+    func testRetiredTabIsIgnoredInPinnedTabsAndSelection() {
+        XCTAssertNil(AppPage(rawValue: "loop"))
+        XCTAssertNil(MorePage(rawValue: "loop"))
+        let ctx = makeIsolatedStore(initialRaw: "loop,sessions,loop,settings")
+        defer { ctx.cleanup() }
+        XCTAssertEqual(ctx.store.pinnedTabs, [.sessions, .settings])
+        ctx.defaults.set("loop", forKey: "magpie.selectedTab")
+        XCTAssertEqual(ctx.store.restoredSelection(environment: [:]), .agents)
+        ctx.defaults.set("settings,loop", forKey: ctx.key)
+        let restored = TabStore(defaults: ctx.defaults, storageKey: ctx.key)
+        XCTAssertEqual(restored.pinnedTabs, TabStore.defaultPinned)
+    }
+
     func testSelectedTabSurvivesShellRecreation() {
         let ctx = makeIsolatedStore()
         defer { ctx.cleanup() }

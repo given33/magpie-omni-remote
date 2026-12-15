@@ -333,6 +333,8 @@ final class T3DomainTests: XCTestCase {
         let local = try T3MobileCore.Endpoint(desk.hosts[0]), remote = try T3MobileCore.Endpoint(cloud.hosts[0])
         let domain = "T3ManualStandbyTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain)); defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(true, forKey: "omni.relayDefaults.migrated.v1")
+        defaults.set(true, forKey: "t3.automatic")
         let coordinator = try bridge([(desk, localSync), (cloud, cloudSync)])
         let store = T3DomainStore(defaults: defaults, loadPairs: { [desk, cloud] }, loadGrants: { [:] },
             bridgeCoordinator: coordinator, handoffTransport: { _, _ in relay }, measure: { node in
@@ -340,7 +342,7 @@ final class T3DomainTests: XCTestCase {
                 return T3Health(probe: Probe(endpoint: node == desk ? local : remote, latencyMs: 5, upstreamOk: true),
                     sync: node == desk ? localSync : cloudSync, lost: false)
             })
-        store.automatic = false
+        XCTAssertFalse(store.automatic)
         _ = await store.refresh(desk)
         await store.reconcileReactNative()
         let previous = try XCTUnwrap(store.rnInitialProps)
@@ -354,6 +356,14 @@ final class T3DomainTests: XCTestCase {
         XCTAssertFalse(failed); XCTAssertNotNil(store.problem); XCTAssertFalse(store.switching)
         XCTAssertEqual(store.rnInitialProps, previous); XCTAssertTrue(store.painted)
         await availability.set(.cloud)
+        _ = await store.refresh(cloud, force: true)
+        for _ in 0..<2 {
+            _ = await store.refresh(desk, force: true)
+            await store.recoverUnavailableHost()
+            XCTAssertEqual(store.activeHostID, desk.host.id)
+            XCTAssertEqual(store.manualStandby, cloud)
+            XCTAssertNil(store.automaticTarget())
+        }
         let switched = await store.activate(cloud, automatic: false)
         let calls = await relay.calls
         XCTAssertTrue(switched); XCTAssertEqual(calls, ["checkpoint"])

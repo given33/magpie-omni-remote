@@ -24,22 +24,12 @@ struct SettingsView: View {
 // MARK: - 全软件设置入口
 
 private struct SettingsConnectionsSectionView: View {
-    @Environment(UnifiedFleetStore.self) private var fleet
     @Environment(T3DomainStore.self) private var t3
-    @Environment(DSHDomainStore.self) private var dsh
     @Environment(\.openFleetPanel) private var openFleetPanel
-    @Environment(\.openLoopCenter) private var openLoopCenter
-    @State private var sheet: Sheet?
-    private enum Sheet: String, Identifiable {
-        case pairing, primary, mirror
-        var id: Self { self }
-    }
+    @State private var showingPairing = false
 
     var body: some View {
-        @Bindable var fleet = fleet
-        @Bindable var t3 = t3
-        @Bindable var dsh = dsh
-        SettingsSectionContainer(String(localized: "连接与设备接力"), icon: "arrow.left.arrow.right", tint: MagpieTheme.cyan) {
+        SettingsSectionContainer(String(localized: "连接与设备"), icon: "arrow.left.arrow.right", tint: MagpieTheme.cyan) {
             NavigationLink {
                 ConnectionListView().environment(\.magpieEmbeddedNavigation, true)
             } label: {
@@ -47,51 +37,18 @@ private struct SettingsConnectionsSectionView: View {
                                   subtitle: String(localized: "支持 /omni-magpie/ 与 /local-magpie/ 路径前缀"), icon: "server.rack")
             }
             SettingsRowDividerView()
-            Button { t3.pairText = ""; sheet = .pairing } label: {
+            Button { t3.pairText = ""; showingPairing = true } label: {
                 SettingsCenterRow(title: String(localized: "配对 T3 Code 宿主"),
                                   subtitle: t3.active?.host.name ?? String(localized: "扫描或粘贴宿主配对链接"), icon: "qrcode")
             }
             SettingsRowDividerView()
             Button(action: openFleetPanel) {
                 SettingsCenterRow(title: String(localized: "桌面与云端切换"),
-                                  subtitle: String(localized: "Magpie、T3 Code 节点与接力状态"), icon: "desktopcomputer")
+                                  subtitle: String(localized: "Magpie 与 T3 Code 节点切换"), icon: "desktopcomputer")
             }
-            SettingsRowDividerView()
-            Button(action: openLoopCenter) {
-                SettingsCenterRow(title: String(localized: "Loop 中心"),
-                                  subtitle: String(localized: "任务、工作流与状态镜像"), icon: "arrow.trianglehead.2.clockwise")
-            }
-            SettingsRowDividerView()
-            Button { sheet = .primary } label: {
-                SettingsCenterRow(title: String(localized: "Loop 阿里云主控"),
-                                  subtitle: String(localized: "主控节点地址与设备凭据"), icon: "cloud")
-            }
-            SettingsRowDividerView()
-            Button { sheet = .mirror } label: {
-                SettingsCenterRow(title: String(localized: "Loop 香港镜像"),
-                                  subtitle: String(localized: "镜像节点地址与设备凭据"), icon: "cloud")
-            }
-            SettingsRowDividerView()
-            Toggle(String(localized: "Magpie 自动接力"), isOn: $fleet.policy.automatic)
-                .padding(16)
-            SettingsRowDividerView()
-            Toggle(String(localized: "局域网优先桌面"), isOn: $fleet.policy.preferLAN)
-                .padding(16)
-            SettingsRowDividerView()
-            Toggle(String(localized: "T3 Code 自动接力"), isOn: $t3.automatic)
-                .padding(16)
-            SettingsRowDividerView()
-            Toggle(String(localized: "DSH 自动接力"), isOn: $dsh.automatic)
-                .padding(16)
         }
         .buttonStyle(.plain)
-        .sheet(item: $sheet) { item in
-            switch item {
-            case .pairing: T3PairingView()
-            case .primary: LoopEndpointSheet(store: .shared, initialRole: .primary)
-            case .mirror: LoopEndpointSheet(store: .shared, initialRole: .mirror)
-            }
-        }
+        .sheet(isPresented: $showingPairing) { T3PairingView() }
     }
 }
 
@@ -142,7 +99,7 @@ private struct SettingsT3PreferencesSectionView: View {
             SettingsRowDividerView()
             Button { hostSettings = true } label: {
                 SettingsCenterRow(title: String(localized: "T3 宿主与 Family"),
-                                  subtitle: String(localized: "安全码、连接探测、接力与撤销配对"), icon: "server.rack")
+                                  subtitle: String(localized: "安全码、连接探测、切换与撤销配对"), icon: "server.rack")
             }
             .buttonStyle(.plain)
             .disabled(t3.active == nil)
@@ -162,7 +119,7 @@ private struct SettingsAboutPrivacySectionView: View {
                                   subtitle: String(localized: "关于 Magpie Omni Remote"), icon: "info.circle")
             }
             SettingsRowDividerView()
-            Text(String(localized: "设备凭据保存在本机钥匙串；连接与接力遵循各宿主的授权。"))
+            Text(String(localized: "设备凭据保存在本机钥匙串；连接与切换遵循各宿主的授权。"))
                 .font(.caption).foregroundStyle(MagpieTheme.textSecondary).padding(16)
         }.buttonStyle(.plain)
     }
@@ -256,7 +213,7 @@ struct SettingsPageContent: View {
                     MagpieSectionLabel(title: String(localized: "Magpie 设置"))
                     SettingsClientNavigationSectionView()
                     if app.client == nil {
-                        Text(String(localized: "连接 Magpie 后可修改服务器偏好；T3 Code 与 Loop 的连接和设置可独立使用。"))
+                        Text(String(localized: "连接 Magpie 后可修改服务器偏好；T3 Code 的连接和设置可独立使用。"))
                             .font(.callout).foregroundStyle(MagpieTheme.textSecondary)
                     }
                     magpieSettings.disabled(app.client == nil)
