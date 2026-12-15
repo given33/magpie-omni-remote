@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import SwiftUI
 import UIKit
 import XCTest
 @testable import MagpieOmni
@@ -50,6 +51,31 @@ final class TabShellTests: XCTestCase {
         XCTAssertEqual(ctx.store.restoredSelection(environment: [:]), .more)
         ctx.defaults.set("retired", forKey: "magpie.selectedTab")
         XCTAssertEqual(restored.restoredSelection(environment: [:]), .agents)
+    }
+
+    func testFloatingTabBarUsesNeutralPillsAndContrastingOutlines() {
+        let light = FloatingTabBarStyle(colorScheme: .light, reduceTransparency: false)
+        XCTAssertEqual(light.surface, .frosted(Color.white.opacity(0.62)))
+        XCTAssertEqual(light.outline, Color.black.opacity(0.11))
+        XCTAssertEqual(light.selectionFill, Color.white.opacity(0.96))
+        XCTAssertEqual(light.selectionBorder, Color.black.opacity(0.06))
+
+        let dark = FloatingTabBarStyle(colorScheme: .dark, reduceTransparency: false)
+        XCTAssertEqual(dark.surface, .frosted(Color(white: 0.14).opacity(0.70)))
+        XCTAssertEqual(dark.outline, Color.white.opacity(0.18))
+        XCTAssertEqual(dark.selectionFill, Color.white.opacity(0.16))
+        XCTAssertEqual(dark.selectionBorder, Color.white.opacity(0.14))
+    }
+
+    func testFloatingTabBarReducesTransparencyWithoutChangingSelectionOrOutline() {
+        for scheme in [ColorScheme.light, .dark] {
+            let frosted = FloatingTabBarStyle(colorScheme: scheme, reduceTransparency: false)
+            let solid = FloatingTabBarStyle(colorScheme: scheme, reduceTransparency: true)
+            XCTAssertEqual(solid.surface, .solid(MagpieTone.popover))
+            XCTAssertEqual(solid.outline, frosted.outline)
+            XCTAssertEqual(solid.selectionFill, frosted.selectionFill)
+            XCTAssertEqual(solid.selectionBorder, frosted.selectionBorder)
+        }
     }
 
     func testTabOverlapRejectsKeyboardAndRespectsClippedRoot() {

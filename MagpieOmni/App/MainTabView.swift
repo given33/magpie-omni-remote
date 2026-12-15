@@ -274,12 +274,66 @@ final class TabStore {
     }
 }
 
+struct FloatingTabBarStyle {
+    enum Surface: Equatable {
+        case frosted(Color)
+        case solid(Color)
+    }
+
+    let colorScheme: ColorScheme
+    let reduceTransparency: Bool
+
+    private var dark: Bool { colorScheme == .dark }
+
+    var surface: Surface {
+        if reduceTransparency { return .solid(MagpieTone.popover) }
+        return .frosted(dark ? Color(white: 0.14).opacity(0.70) : Color.white.opacity(0.62))
+    }
+
+    var outline: Color { dark ? Color.white.opacity(0.18) : Color.black.opacity(0.11) }
+    var selectionFill: Color { Color.white.opacity(dark ? 0.16 : 0.96) }
+    var selectionBorder: Color { dark ? Color.white.opacity(0.14) : Color.black.opacity(0.06) }
+}
+
+private extension FloatingTabBarStyle {
+    var barBackground: some View {
+        let shape = Capsule()
+        return Group {
+            switch surface {
+            case .solid(let color):
+                shape.fill(color)
+            case .frosted(let tint):
+                shape.fill(tint)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
+        }
+        .shadow(color: .black.opacity(dark ? 0.36 : 0.10), radius: dark ? 16 : 14, y: dark ? 6 : 5)
+        .shadow(color: .black.opacity(dark ? 0.22 : 0.05), radius: dark ? 4 : 3, y: 1)
+        .overlay(shape.stroke(outline, lineWidth: 0.75))
+        .overlay(shape.strokeBorder(
+            LinearGradient(colors: [Color.white.opacity(dark ? 0.16 : 0.92), .clear], startPoint: .top, endPoint: .bottom),
+            lineWidth: 0.9
+        ))
+        .allowsHitTesting(false)
+    }
+
+    var selectionPill: some View {
+        Capsule()
+            .fill(selectionFill)
+            .shadow(color: .black.opacity(dark ? 0 : 0.08), radius: 5, y: 2)
+            .overlay(Capsule().strokeBorder(selectionBorder, lineWidth: 0.5))
+            .allowsHitTesting(false)
+    }
+}
+
 // Each destination owns its NavigationStack. Keep pinned stacks mounted when changing tabs.
 struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var voiceOverlayVisible = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var keyboardVisible = false
     @ScaledMetric(relativeTo: .caption2) private var barHeight: CGFloat = 58
     @State private var store = TabStore.shared
@@ -439,7 +493,8 @@ struct MainTabView: View {
     }
 
     private var floatingBar: some View {
-        HStack(spacing: 0) {
+        let style = FloatingTabBarStyle(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        return HStack(spacing: 0) {
             ForEach(store.pinnedTabs + [.more]) { page in
                 let selected = compactSelection.wrappedValue == page
                 Button {
@@ -457,7 +512,9 @@ struct MainTabView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .foregroundStyle(selected ? MagpieTheme.accent : MagpieTheme.textSecondary)
-                    .background(MagpieTheme.accent.opacity(selected ? 0.12 : 0), in: Capsule())
+                    .background {
+                        if selected { style.selectionPill }
+                    }
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -466,9 +523,7 @@ struct MainTabView: View {
         }
         .padding(4)
         .frame(maxWidth: 460, minHeight: barHeight, maxHeight: barHeight)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.3), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.09), radius: 10, y: 3)
+        .background { style.barBackground }
         .padding(.horizontal, 14)
     }
 
@@ -491,6 +546,8 @@ struct MainTabView: View {
 struct TabBarCustomizationSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var store = TabStore.shared
 
     var body: some View {
@@ -648,7 +705,8 @@ struct TabBarCustomizationSheet: View {
     }
 
     private var miniPreviewBar: some View {
-        HStack(spacing: 6) {
+        let style = FloatingTabBarStyle(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        return HStack(spacing: 6) {
             ForEach(store.pinnedTabs) { tab in
                 VStack(spacing: 2) {
                     Image(systemName: tab.icon)
@@ -659,6 +717,9 @@ struct TabBarCustomizationSheet: View {
                 }
                 .foregroundStyle(tab == store.pinnedTabs.first ? MagpieTheme.accent : MagpieTheme.textMuted)
                 .frame(maxWidth: .infinity)
+                .background {
+                    if tab == store.pinnedTabs.first { style.selectionPill.padding(.vertical, -4) }
+                }
             }
 
             VStack(spacing: 2) {
@@ -672,8 +733,7 @@ struct TabBarCustomizationSheet: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.8))
+        .background { style.barBackground }
         .frame(maxWidth: 320)
     }
 
