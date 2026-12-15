@@ -166,4 +166,16 @@ final class SessionsViewModel {
             return nil
         }
     }
+
+    /// 读取上下文请求条目的完整纯文本（`GET /api/context/text`）。
+    func fetchContextText(client: MagpieAPIClient, id: String) async -> String? {
+        do {
+            let data = try await client.sendData(
+                .get("/api/context/text", query: [URLQueryItem(name: "id", value: id)])
+            )
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
 }

@@ -1043,6 +1043,214 @@ final class LibraryViewModel {
         )
     }
 
+    // MARK: - 上游扩展（安全扫描 / 技能源码 / 重分组 / Claude 插件检查 / MCP OAuth / Bili 设置 / 社区市场）
+
+    func regroupSkills(client: MagpieAPIClient) async -> Bool {
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            let resData = try await client.sendData(Endpoint.post("/api/library/skills/regroup"), timeout: 120)
+            if let updated = try? JSONDecoder().decode(LibraryDTO.self, from: resData),
+               updated.skills != nil {
+                library = updated
+                revision += 1
+            } else {
+                await refresh(client: client)
+            }
+            lastAction = String(localized: "已重新按仓库归类技能")
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func checkClaudePlugins(client: MagpieAPIClient) async -> Bool {
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            library = try await client.send(.post("/api/library/plugins/check"), as: LibraryDTO.self, timeout: 120)
+            revision += 1
+            lastAction = String(localized: "已检查 Claude 插件更新")
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func fetchSkillFile(client: MagpieAPIClient, name: String, file: String = "") async -> LibrarySkillFileDTO? {
+        var q = [URLQueryItem(name: "name", value: name)]
+        if !file.isEmpty { q.append(URLQueryItem(name: "file", value: file)) }
+        return try? await client.send(.get("/api/library/skill", query: q), as: LibrarySkillFileDTO.self)
+    }
+
+    func scanSkillsSummary(client: MagpieAPIClient) async -> [String: SkillScanSummaryDTO] {
+        (try? await client.send(.get("/api/library/check/skills"), as: [String: SkillScanSummaryDTO].self, timeout: 60)) ?? [:]
+    }
+
+    func scanSkill(client: MagpieAPIClient, name: String) async -> SkillScanReportDTO? {
+        try? await client.send(
+            .get("/api/library/check/skills", query: [URLQueryItem(name: "name", value: name)]),
+            as: SkillScanReportDTO.self,
+            timeout: 30
+        )
+    }
+
+    func scanServersSummary(client: MagpieAPIClient) async -> [String: SkillScanSummaryDTO] {
+        (try? await client.send(.get("/api/library/check/servers"), as: [String: SkillScanSummaryDTO].self, timeout: 60)) ?? [:]
+    }
+
+    func scanServer(client: MagpieAPIClient, name: String) async -> SkillScanReportDTO? {
+        try? await client.send(
+            .get("/api/library/check/servers", query: [URLQueryItem(name: "name", value: name)]),
+            as: SkillScanReportDTO.self,
+            timeout: 30
+        )
+    }
+
+    func startMCPSignIn(client: MagpieAPIClient, name: String, add: Bool = false, label: String = "") async -> LibraryMCPSignInStateDTO? {
+        errorMessage = nil
+        do {
+            struct Body: Encodable {
+                let Name: String
+                let Add: Bool
+                let Label: String
+            }
+            return try await client.send(
+                .post("/api/library/mcp-signin", body: Body(Name: name, Add: add, Label: label)),
+                as: LibraryMCPSignInStateDTO.self,
+                timeout: 30
+            )
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func pollMCPSignIn(client: MagpieAPIClient, id: String) async -> LibraryMCPSignInStateDTO? {
+        try? await client.send(.get("/api/library/mcp-signin/\(id)"), as: LibraryMCPSignInStateDTO.self)
+    }
+
+    func cancelMCPSignIn(client: MagpieAPIClient, id: String) async {
+        _ = try? await client.sendData(Endpoint.post("/api/library/mcp-signin/\(id)/cancel"))
+    }
+
+    func submitMCPSignInCallback(client: MagpieAPIClient, id: String, url: String) async -> Bool {
+        errorMessage = nil
+        do {
+            struct Body: Encodable { let URL: String }
+            _ = try await client.sendData(try Endpoint.post("/api/library/mcp-signin/\(id)/callback", body: Body(URL: url)))
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func signOutMCP(client: MagpieAPIClient, name: String) async -> Bool {
+        await perform(client: client, path: "/api/library/mcp-signout", body: ["Name": name])
+    }
+
+    func loadBiliSettings(client: MagpieAPIClient) async -> BiliSettingsViewDTO? {
+        do {
+            return try await client.send(.get("/api/library/bili/settings"), as: BiliSettingsViewDTO.self)
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func saveBiliSettings(client: MagpieAPIClient, change: BiliSettingsChangeRequest) async -> BiliSettingsViewDTO? {
+        errorMessage = nil
+        do {
+            return try await client.send(
+                .post("/api/library/bili/settings", body: change),
+                as: BiliSettingsViewDTO.self
+            )
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func loadShareState(client: MagpieAPIClient) async -> LibShareStateDTO? {
+        try? await client.send(.get("/api/library/share/state"), as: LibShareStateDTO.self)
+    }
+
+    func listShareMarket(
+        client: MagpieAPIClient,
+        kind: String,
+        sort: String,
+        query: String,
+        page: Int
+    ) async -> LibShareMarketDTO? {
+        errorMessage = nil
+        do {
+            struct Body: Encodable {
+                let kind: String
+                let sort: String
+                let q: String
+                let page: Int
+            }
+            return try await client.send(
+                .post("/api/library/share/list", body: Body(kind: kind, sort: sort, q: query, page: page)),
+                as: LibShareMarketDTO.self,
+                timeout: 30
+            )
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func getSharePage(client: MagpieAPIClient, kind: String, id: String) async -> LibSharePageDTO? {
+        errorMessage = nil
+        do {
+            struct Body: Encodable { let kind: String; let id: String }
+            return try await client.send(
+                .post("/api/library/share/get", body: Body(kind: kind, id: id)),
+                as: LibSharePageDTO.self,
+                timeout: 30
+            )
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func toggleShareLike(client: MagpieAPIClient, id: String, on: Bool) async -> Int? {
+        do {
+            struct Body: Encodable { let id: String; let on: Bool }
+            struct Res: Decodable { let likes: Int? }
+            let res: Res = try await client.send(
+                .post("/api/library/share/like", body: Body(id: id, on: on)),
+                as: Res.self
+            )
+            return res.likes
+        } catch {
+            return nil
+        }
+    }
+
+    func importSharedInstructions(client: MagpieAPIClient, id: String) async -> Bool {
+        await perform(client: client, path: "/api/library/instructions/from-market", body: ["ID": id])
+    }
+
+    func translateMarketAbouts(client: MagpieAPIClient, lang: String, items: [(name: String, text: String)]) async -> [String] {
+        guard !items.isEmpty else { return [] }
+        struct Item: Encodable { let name: String; let text: String }
+        struct Body: Encodable { let Lang: String; let Items: [Item] }
+        struct Res: Decodable { let texts: [String]? }
+        let body = Body(Lang: lang, Items: items.map { Item(name: $0.name, text: $0.text) })
+        let res = try? await client.send(.post("/api/library/market/translate", body: body), as: Res.self, timeout: 30)
+        return res?.texts ?? []
+    }
+
     @discardableResult
     private func perform(client: MagpieAPIClient, path: String, body: [String: Any]) async -> Bool {
         guard JSONSerialization.isValidJSONObject(body),

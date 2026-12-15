@@ -3,6 +3,14 @@ import XCTest
 @testable import T3MobileCore
 
 final class FailoverPolicyTests: XCTestCase {
+  func testImmediateRecoveryStillRequiresConfirmedLossAndTrustedPeer() throws {
+    let peer = Probe(endpoint: try Endpoint("cloud.invalid"), latencyMs: 4, upstreamOk: true)
+    var policy = FailoverPolicy()
+    XCTAssertFalse(policy.shouldSwitch(autoFailoverEnabled: true, current: nil, peer: peer, sameFamily: true, confirmedLoss: false, now: 0, immediate: true))
+    XCTAssertTrue(policy.shouldSwitch(autoFailoverEnabled: true, current: nil, peer: peer, sameFamily: false, independentlyPaired: true, confirmedLoss: true, now: 1, immediate: true))
+    policy.switched(at: 1)
+    XCTAssertFalse(policy.shouldSwitch(autoFailoverEnabled: true, current: nil, peer: peer, sameFamily: true, confirmedLoss: true, now: 2, immediate: true))
+  }
   func testDebounceGatesAndCooldown() throws {
     let e = try Endpoint("example.com")
     let up = Probe(endpoint: e, latencyMs: 5, upstreamOk: true)

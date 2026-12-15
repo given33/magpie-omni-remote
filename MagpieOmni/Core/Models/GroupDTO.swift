@@ -50,6 +50,7 @@ struct GroupDTO: Codable, Sendable, Identifiable, Hashable {
     var classifierMore: [String]?
     var intentSure: Double?
     var classifyPrompt: String?
+    var classifyImage: Bool?
     var effort: String?
     var template: String?
     var rules: JSONValue?
@@ -88,6 +89,74 @@ struct GroupDTO: Codable, Sendable, Identifiable, Hashable {
     var classifierFailed: GroupClassifierFailedDTO?
     var deciding: GroupDecidingDTO?
     var corrections: [GroupCorrectedDTO]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, ref, name, note, members, former, match, matched, placed
+        case routing, affinity, classifier, classifierMore, intentSure, classifyPrompt, classifyImage
+        case effort, template, rules, pick, review, unlists, sink, noSink, firstToken, patience
+        case off, disabled, keys, accounts, compact, levels, fast, ultra, weights, effortMaps
+        case family, redact, seen, auto, hidden, ready, holds, offers, shared, picked, decides
+        case memberInfo, patterns, routedAt, context, classifierFailed, deciding, corrections
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedID = (try? c.decode(String.self, forKey: .id)) ?? ""
+        self.id = decodedID
+        self.ref = (try? c.decodeIfPresent(String.self, forKey: .ref)) ?? (decodedID.isEmpty ? "" : "group/\(decodedID)")
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? decodedID
+        self.note = try? c.decodeIfPresent(String.self, forKey: .note)
+        self.members = try? c.decodeIfPresent([String].self, forKey: .members)
+        self.former = try? c.decodeIfPresent([String].self, forKey: .former)
+        self.match = try? c.decodeIfPresent([String].self, forKey: .match)
+        self.matched = try? c.decodeIfPresent([String].self, forKey: .matched)
+        self.placed = try? c.decodeIfPresent([String].self, forKey: .placed)
+        self.routing = try? c.decodeIfPresent(String.self, forKey: .routing)
+        self.affinity = try? c.decodeIfPresent(String.self, forKey: .affinity)
+        self.classifier = try? c.decodeIfPresent(String.self, forKey: .classifier)
+        self.classifierMore = try? c.decodeIfPresent([String].self, forKey: .classifierMore)
+        self.intentSure = try? c.decodeIfPresent(Double.self, forKey: .intentSure)
+        self.classifyPrompt = try? c.decodeIfPresent(String.self, forKey: .classifyPrompt)
+        self.classifyImage = try? c.decodeIfPresent(Bool.self, forKey: .classifyImage)
+        self.effort = try? c.decodeIfPresent(String.self, forKey: .effort)
+        self.template = try? c.decodeIfPresent(String.self, forKey: .template)
+        self.rules = try? c.decodeIfPresent(JSONValue.self, forKey: .rules)
+        self.pick = try? c.decodeIfPresent(String.self, forKey: .pick)
+        self.review = try? c.decodeIfPresent(String.self, forKey: .review)
+        self.unlists = try? c.decodeIfPresent(Bool.self, forKey: .unlists)
+        self.sink = try? c.decodeIfPresent(Bool.self, forKey: .sink)
+        self.noSink = try? c.decodeIfPresent(Bool.self, forKey: .noSink)
+        self.firstToken = try? c.decodeIfPresent(Int.self, forKey: .firstToken)
+        self.patience = try? c.decodeIfPresent(Int.self, forKey: .patience)
+        self.off = try? c.decodeIfPresent([String].self, forKey: .off)
+        self.disabled = try? c.decodeIfPresent(Bool.self, forKey: .disabled)
+        self.keys = try? c.decodeIfPresent([String].self, forKey: .keys)
+        self.accounts = try? c.decodeIfPresent([String].self, forKey: .accounts)
+        self.compact = try? c.decodeIfPresent(Int.self, forKey: .compact)
+        self.levels = try? c.decodeIfPresent([String].self, forKey: .levels)
+        self.fast = try? c.decodeIfPresent([String].self, forKey: .fast)
+        self.ultra = try? c.decodeIfPresent([String].self, forKey: .ultra)
+        self.weights = try? c.decodeIfPresent([String: Int].self, forKey: .weights)
+        self.effortMaps = try? c.decodeIfPresent([String: [String: String]].self, forKey: .effortMaps)
+        self.family = try? c.decodeIfPresent(String.self, forKey: .family)
+        self.redact = try? c.decodeIfPresent(String.self, forKey: .redact)
+        self.seen = try? c.decodeIfPresent([String].self, forKey: .seen)
+        self.auto = try? c.decodeIfPresent(Bool.self, forKey: .auto)
+        self.hidden = try? c.decodeIfPresent(Bool.self, forKey: .hidden)
+        self.ready = try? c.decodeIfPresent(Bool.self, forKey: .ready)
+        self.holds = try? c.decodeIfPresent([String].self, forKey: .holds)
+        self.offers = try? c.decodeIfPresent([String].self, forKey: .offers)
+        self.shared = try? c.decodeIfPresent([String].self, forKey: .shared)
+        self.picked = try? c.decodeIfPresent(String.self, forKey: .picked)
+        self.decides = try? c.decodeIfPresent(Bool.self, forKey: .decides)
+        self.memberInfo = try? c.decodeIfPresent([GroupMemberDTO].self, forKey: .memberInfo)
+        self.patterns = try? c.decodeIfPresent([JSONValue].self, forKey: .patterns)
+        self.routedAt = try? c.decodeIfPresent(String.self, forKey: .routedAt)
+        self.context = try? c.decodeIfPresent(Int.self, forKey: .context)
+        self.classifierFailed = try? c.decodeIfPresent(GroupClassifierFailedDTO.self, forKey: .classifierFailed)
+        self.deciding = try? c.decodeIfPresent(GroupDecidingDTO.self, forKey: .deciding)
+        self.corrections = try? c.decodeIfPresent([GroupCorrectedDTO].self, forKey: .corrections)
+    }
 
     var isAuto: Bool {
         auto == true || ref.hasPrefix("auto/")
@@ -173,6 +242,10 @@ struct GroupMemberDTO: Codable, Sendable, Identifiable, Hashable {
     /// 为空字符串或 nil 时支持单模型测试；`"decide"` / `"own-api"` 等不可单独测试。
     var modelTest: String?
     var released: String?
+    var offWhy: String?
+    var keptTo: String?
+    var makes: String?
+    var cards: String?
 
     var isReady: Bool { ready ?? false }
 
@@ -253,6 +326,7 @@ struct GroupGatewayKeyDTO: Codable, Sendable, Identifiable, Hashable {
 /// 官方模板（Add a template）。
 struct GroupTemplateDTO: Codable, Sendable, Identifiable, Hashable {
     var kind: String
+    var need: String?
     var group: GroupTemplateBodyDTO
 
     var id: String { kind }
@@ -374,11 +448,15 @@ struct GroupImportPlanDTO: Codable, Sendable, Hashable {
     var rules: Int?
     var dropped: Int?
     var classifier: String?
+    var classifierShared: String?
+    var classifierPicked: Bool?
+    var asks: Bool?
     var replaces: String?
     var empty: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case name, note, routing, match, members, rules, dropped, classifier, replaces, empty
+        case name, note, routing, match, members, rules, dropped, classifier
+        case classifierShared, classifierPicked, asks, replaces, empty
     }
 
     init(from decoder: Decoder) throws {
@@ -391,6 +469,9 @@ struct GroupImportPlanDTO: Codable, Sendable, Hashable {
         self.rules = try? c.decodeIfPresent(Int.self, forKey: .rules)
         self.dropped = try? c.decodeIfPresent(Int.self, forKey: .dropped)
         self.classifier = try? c.decodeIfPresent(String.self, forKey: .classifier)
+        self.classifierShared = try? c.decodeIfPresent(String.self, forKey: .classifierShared)
+        self.classifierPicked = try? c.decodeIfPresent(Bool.self, forKey: .classifierPicked)
+        self.asks = try? c.decodeIfPresent(Bool.self, forKey: .asks)
         self.replaces = try? c.decodeIfPresent(String.self, forKey: .replaces)
         self.empty = try? c.decodeIfPresent(Bool.self, forKey: .empty)
     }
@@ -407,6 +488,7 @@ struct GroupImportPlanMemberDTO: Codable, Sendable, Identifiable, Hashable {
 struct GroupImportedDTO: Codable, Sendable, Hashable {
     var group: GroupImportedGroupDTO?
     var missing: [String]?
+    var replaced: Bool?
 }
 
 /// 导入结果里的组摘要：字段全部宽松解码，避免未知结构导致整份响应失败。

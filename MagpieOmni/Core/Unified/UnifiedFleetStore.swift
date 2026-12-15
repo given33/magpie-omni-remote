@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 struct HandoffPolicy: Codable, Equatable {
-    var automatic = false
+    var automatic = true
     var preferLAN = true
 
     enum State: Equatable {
@@ -20,6 +20,22 @@ struct HandoffPolicy: Codable, Equatable {
             return peers.first { $0.role == .desktop }
         }
         return nil
+    }
+}
+
+/// Force the four relay defaults once; subsequent user choices are retained.
+enum RelayDefaults {
+    static let migrationKey = "omni.relayDefaults.migrated.v1"
+    static func migrate(in defaults: UserDefaults) {
+        guard !defaults.bool(forKey: migrationKey) else { return }
+        var policy = defaults.data(forKey: "omni.fleet.policy")
+            .flatMap { try? JSONDecoder().decode(HandoffPolicy.self, from: $0) } ?? .init()
+        policy.automatic = true
+        policy.preferLAN = true
+        defaults.set(try? JSONEncoder().encode(policy), forKey: "omni.fleet.policy")
+        defaults.set(true, forKey: "t3.automatic")
+        defaults.set(true, forKey: "dsh.automatic")
+        defaults.set(true, forKey: migrationKey)
     }
 }
 
@@ -54,7 +70,7 @@ struct OmniTopologySummary {
     }
     init(nodes: [FleetNode], activeIDs: [OmniDomain: UUID]) {
         let current = nodes.filter { activeIDs[$0.service] == $0.id }
-        active = Dictionary(uniqueKeysWithValues: current.map { ($0.service, $0) })
+        active = Dictionary(current.map { ($0.service, $0) }, uniquingKeysWith: { _, latest in latest })
         readyDomains = Set(current.filter { source in
             guard let family = source.familyID else { return false }
             let peers = nodes.filter { $0.service == source.service && $0.familyID == family && $0.role != source.role }
@@ -79,6 +95,7 @@ extension T3FleetAdapter: FleetSwitchAdapter {
         guard let host = store.nodes.first(where: { T3DomainStore.fleetID($0.host.id) == node.id }),
               let sync = store.health[host.host.id]?.sync else { return result }
         let degraded = ProbeResult(health: .degraded, latencyMs: result.latencyMs)
+        if store.pairs.contains(host), sync.upstreamOk { return result }
         guard sync.upstreamOk, (sync.relay?.conflicts ?? 0) == 0,
               sync.relay?.leaseState != "fenced" else { return degraded }
         if let source = store.active, source.host.id != host.host.id {
@@ -109,6 +126,7 @@ final class UnifiedFleetStore {
     private var operation = UUID()
 
     init(defaults: UserDefaults = .standard) {
+        RelayDefaults.migrate(in: defaults)
         self.defaults = defaults
         policy = defaults.data(forKey: Self.policyKey).flatMap { try? JSONDecoder().decode(HandoffPolicy.self, from: $0) } ?? .init()
     }
@@ -158,11 +176,14 @@ final class UnifiedFleetStore {
         let inventory = nodes.filter { $0.service == adapter.domain }
         let source = inventory.first { $0.id == id }
         guard id == nil || source != nil else { return .failed("当前节点已变更") }
-        let candidates = inventory.filter { node in
+        var candidates = inventory.filter { node in
             guard node.role == role else { return false }
             guard let source else { return true }
             if source.role == role { return node.id == source.id }
             return source.familyID != nil && source.familyID == node.familyID
+        }
+        if candidates.isEmpty, adapter.domain == .t3code, source?.role != role {
+            candidates = inventory.filter { $0.role == role }
         }
         guard candidates.count == 1, let target = candidates.first else {
             return .failed(candidates.isEmpty ? "没有匹配的目标节点" : "多个候选，请按域选择")

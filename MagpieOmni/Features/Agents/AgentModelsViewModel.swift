@@ -113,7 +113,7 @@ final class AgentModelsViewModel {
 
     /// 依 `ordered` 排序后的模型列表；未列出的按原顺序追加。
     func orderedList(visibleIDs: [String]) -> [String] {
-        let byID = Dictionary(uniqueKeysWithValues: models.map { ($0.id, $0) })
+        let byID = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         var seen = Set<String>()
         var out: [String] = []
         for id in ordered where byID[id] != nil && !seen.contains(id) {

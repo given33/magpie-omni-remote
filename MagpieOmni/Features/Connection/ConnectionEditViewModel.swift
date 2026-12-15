@@ -65,6 +65,18 @@ final class ConnectionEditViewModel {
         return (clean, foundKey)
     }
 
+    nonisolated static func inferredFleetRole(for url: URL) -> FleetNode.Role {
+        let path = url.path.lowercased()
+        if path.hasPrefix("/local-magpie") { return .desktop }
+        if path.hasPrefix("/omni-magpie") { return .cloud }
+        let host = (url.host ?? "").lowercased()
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local")
+            || host.hasPrefix("192.168.") || host.hasPrefix("10.") {
+            return .desktop
+        }
+        return .cloud
+    }
+
     var hasAnyCertificate: Bool {
         clientCertPEM != nil || clientKeyPEM != nil || caPEM != nil
     }
@@ -185,6 +197,9 @@ final class ConnectionEditViewModel {
         }
         connection.configurationRevision = UUID()
         connection.pinnedFingerprint = pin.isEmpty ? nil : pin
+        if connection.fleetRole == nil {
+            connection.fleetRole = Self.inferredFleetRole(for: url).rawValue
+        }
         // 证书按连接的真实 UUID 存储；新建连接时草稿用的是临时 UUID。
         let account = connection.id.uuidString
         if let validatedBundle {

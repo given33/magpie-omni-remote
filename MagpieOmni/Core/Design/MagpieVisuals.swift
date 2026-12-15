@@ -54,6 +54,39 @@ extension View {
     func magpiePageBackground() -> some View {
         background(MagpieAuroraBackground())
     }
+
+    func magpieToneFloatingDialog(cornerRadius: CGFloat = 24) -> some View {
+        modifier(MagpieToneFloatingDialog(cornerRadius: cornerRadius))
+    }
+}
+
+private struct MagpieToneFloatingDialog: ViewModifier {
+    let cornerRadius: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let dark = colorScheme == .dark
+        content
+            .background {
+                Group {
+                    if reduceTransparency {
+                        shape.fill(MagpieTone.popover)
+                    } else {
+                        shape.fill(.ultraThinMaterial)
+                            .overlay(shape.fill(MagpieTone.glassFloatingFill))
+                    }
+                }
+                .shadow(color: .black.opacity(dark ? 0.36 : 0.12), radius: 24, y: 12)
+                .shadow(color: .black.opacity(dark ? 0.26 : 0.07), radius: 4, y: 2)
+            }
+            .overlay(shape.stroke(MagpieTone.glassRim, lineWidth: 0.85).allowsHitTesting(false))
+            .overlay(shape.strokeBorder(
+                LinearGradient(colors: [MagpieTone.specularTop, .clear], startPoint: .top, endPoint: .center),
+                lineWidth: 1
+            ).allowsHitTesting(false))
+    }
 }
 
 // MARK: - 标题区
@@ -65,26 +98,26 @@ struct MagpiePageHeader: View {
     var tint: Color = MagpieTheme.accent
 
     var body: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(tint.gradient)
-                    .frame(width: 42, height: 42)
-
-                Image(systemName: icon)
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 38, height: 38)
+                .background(MagpieTone.subtle, in: shape)
+                .overlay(shape.strokeBorder(MagpieTone.border, lineWidth: 0.75))
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(MagpieFont.pageTitle)
-                    .foregroundStyle(MagpieTheme.textPrimary)
+                    .font(.title3.weight(.semibold))
+                    .tracking(-0.25)
+                    .foregroundStyle(MagpieTone.ink)
 
                 if let subtitle {
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(MagpieTheme.textSecondary)
+                        .foregroundStyle(MagpieTone.inkMuted)
                 }
             }
 
@@ -147,46 +180,97 @@ struct MagpieStatusChip: View {
         HStack(spacing: 4) {
             if let icon {
                 Image(systemName: icon)
-                    .font(MagpieFont.badgeIcon)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(color)
+                    .accessibilityHidden(true)
             } else {
                 Circle()
                     .fill(color)
-                    .frame(width: 5, height: 5)
+                    .frame(width: 5.5, height: 5.5)
+                    .accessibilityHidden(true)
             }
             Text(text)
-                .font(MagpieFont.chip)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(MagpieTone.inkSecondary)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
-        .background(color.opacity(0.12), in: Capsule())
-        .foregroundStyle(color)
+        .background(MagpieTone.subtle, in: Capsule())
+        .overlay(Capsule().strokeBorder(MagpieTone.border, lineWidth: 0.75))
     }
 }
 
-// MARK: - 主按钮（原生 Liquid Glass）
-struct MagpiePrimaryButtonStyle: ButtonStyle {
-    var tint: Color = MagpieTheme.accent
+enum MagpieToneButtonVariant: Equatable {
+    case primary, secondary, ghost, destructive
+}
+
+struct MagpieToneButtonStyle: ButtonStyle {
+    let variant: MagpieToneButtonVariant
 
     func makeBody(configuration: Configuration) -> some View {
-        MagpiePrimaryButton(configuration: configuration, tint: tint)
+        MagpieToneButton(configuration: configuration, variant: variant)
+    }
+}
+
+struct MagpiePrimaryButtonStyle: ButtonStyle {
+    var tint: Color = MagpieTone.primary
+
+    func makeBody(configuration: Configuration) -> some View {
+        MagpieToneButton(configuration: configuration, variant: .primary, tint: tint)
+    }
+}
+
+private struct MagpieToneButton: View {
+    let configuration: ButtonStyleConfiguration
+    let variant: MagpieToneButtonVariant
+    var tint: Color = MagpieTone.primary
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var fill: Color {
+        switch variant {
+        case .primary: tint
+        case .secondary: MagpieTone.surface
+        case .ghost: configuration.isPressed ? MagpieTone.subtle : .clear
+        case .destructive: MagpieTone.danger
+        }
     }
 
-    private struct MagpiePrimaryButton: View {
-        let configuration: Configuration
-        let tint: Color
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-        var body: some View {
-            configuration.label
-                .font(MagpieFont.button)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .background(tint.gradient, in: Capsule())
-                .opacity(configuration.isPressed ? 0.86 : 1)
-                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1, anchor: .center)
-                .animation(MagpieMotion.press(reduceMotion: reduceMotion), value: configuration.isPressed)
+    private var foreground: Color {
+        switch variant {
+        case .primary: tint == MagpieTone.primary ? MagpieTone.onPrimary : .white
+        case .secondary: MagpieTone.ink
+        case .ghost: MagpieTone.inkMuted
+        case .destructive: .white
         }
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        configuration.label
+            .font(.subheadline.weight(variant == .ghost ? .medium : .semibold))
+            .foregroundStyle(foreground)
+            .tint(foreground)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .frame(minHeight: MagpieCardMetrics.minimumHit)
+            .background {
+                shape.fill(fill)
+                    .shadow(color: .black.opacity(variant == .secondary ? 0.05 : 0), radius: 2, y: 1)
+            }
+            .overlay {
+                if variant == .secondary {
+                    shape.strokeBorder(MagpieTone.borderStrong, lineWidth: 0.85)
+                } else if variant == .primary || variant == .destructive {
+                    shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.24), .clear],
+                        startPoint: .top, endPoint: .center), lineWidth: 0.5)
+                }
+            }
+            .contentShape(shape)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.88 : 1) : 0.46)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.982 : 1)
+            .animation(MagpieMotion.press(reduceMotion: reduceMotion), value: configuration.isPressed)
     }
 }
 

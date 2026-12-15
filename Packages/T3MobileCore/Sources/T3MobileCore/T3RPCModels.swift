@@ -32,7 +32,7 @@ public enum T3Value: Codable, Sendable, Equatable {
 }
 extension T3Value: ExpressibleByStringLiteral, ExpressibleByDictionaryLiteral, ExpressibleByArrayLiteral {
     public init(stringLiteral value: String) { self = .string(value) }
-    public init(dictionaryLiteral elements: (String, Self)...) { self = .object(Dictionary(uniqueKeysWithValues: elements)) }
+    public init(dictionaryLiteral elements: (String, Self)...) { self = .object(Dictionary(elements, uniquingKeysWith: { _, latest in latest })) }
     public init(arrayLiteral elements: Self...) { self = .array(elements) }
 }
 

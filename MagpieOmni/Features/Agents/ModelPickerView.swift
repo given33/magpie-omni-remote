@@ -124,6 +124,15 @@ struct ModelPickerView: View {
                     .buttonStyle(.plain)
                 }
 
+                if isEffortField && !options.isEmpty {
+                    T4ReasoningEffortSlider(
+                        stops: options.map { T4EffortStop(id: $0.value, label: $0.displayName) },
+                        selectedID: field?.value ?? options.first?.value ?? "",
+                        onSelect: { select($0) }
+                    )
+                    .magpieCard(padding: 14, cornerRadius: 18)
+                }
+
                 // 选项列表
                 VStack(spacing: 0) {
                     ForEach(Array(filtered.enumerated()), id: \.element.id) { index, option in
@@ -358,6 +367,172 @@ struct ModelPickerView: View {
                 value: item.value
             ) {
                 dismiss()
+            }
+        }
+    }
+}
+
+
+// MARK: - t4code Capsule Reasoning Power Slider & EffortGlyph
+
+struct T4EffortStop: Identifiable, Equatable {
+    let id: String
+    let label: String
+}
+
+/// 1:1 port of t4code EffortGlyph (4 rising vertical bars, 2pt wide, 4pt step, no sparkle icons).
+struct T4EffortGlyph: View {
+    let levelID: String
+    let activeCount: Int
+    private let heights: [CGFloat] = [4, 6.5, 9.5, 12.5]
+
+    init(levelID: String) {
+        self.levelID = levelID
+        let id = levelID.lowercased()
+        if ["none", "off"].contains(id) { activeCount = 0 }
+        else if ["minimal", "low"].contains(id) { activeCount = 1 }
+        else if ["medium", "default", "normal"].contains(id) { activeCount = 2 }
+        else if ["high"].contains(id) { activeCount = 3 }
+        else { activeCount = 4 }
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(0..<4, id: \.self) { index in
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(index < activeCount ? Color.primary : Color.primary.opacity(0.24))
+                    .frame(width: 2, height: heights[index])
+            }
+        }
+        .frame(height: 14, alignment: .bottom)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 1:1 port of t4code ComposerModelEffort Capsule Reasoning Power Slider (neutral / cobalt / prism tiers).
+struct T4ReasoningEffortSlider: View {
+    let stops: [T4EffortStop]
+    let selectedID: String
+    let onSelect: (String) -> Void
+
+    private enum PowerTier { case neutral, cobalt, prism }
+
+    private var selectedIndex: Int {
+        stops.firstIndex { $0.id.caseInsensitiveCompare(selectedID) == .orderedSame } ?? 0
+    }
+
+    private var tier: PowerTier {
+        let id = selectedID.lowercased()
+        let prismIDs: Set<String> = ["max", "ultra", "ultracode", "ultrathink"]
+        let cobaltIDs: Set<String> = ["high", "xhigh", "extra_high", "extra-high", "extrahigh"]
+        if prismIDs.contains(id) || (stops.count >= 4 && selectedIndex == stops.count - 1 && !cobaltIDs.contains(id)) {
+            return .prism
+        }
+        if cobaltIDs.contains(id) || (stops.count > 1 && Double(selectedIndex) / Double(stops.count - 1) >= 0.65) {
+            return .cobalt
+        }
+        return .neutral
+    }
+
+    private var fillFraction: CGFloat {
+        guard stops.count > 1 else { return 1 }
+        let ratio = CGFloat(selectedIndex) / CGFloat(stops.count - 1)
+        let id = selectedID.lowercased()
+        if selectedIndex == 0 && (id == "none" || id == "off") { return 0.14 }
+        return 0.24 + ratio * 0.76
+    }
+
+    private var fillStyle: LinearGradient {
+        switch tier {
+        case .neutral:
+            return LinearGradient(
+                colors: [Color.secondary.opacity(0.35), Color.secondary.opacity(0.52)],
+                startPoint: .leading, endPoint: .trailing
+            )
+        case .cobalt:
+            return LinearGradient(
+                colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 0.15, green: 0.39, blue: 0.92)],
+                startPoint: .leading, endPoint: .trailing
+            )
+        case .prism:
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.39, green: 0.40, blue: 0.95),
+                    Color(red: 0.93, green: 0.28, blue: 0.60),
+                    Color(red: 0.02, green: 0.71, blue: 0.83),
+                ],
+                startPoint: .leading, endPoint: .trailing
+            )
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                T4EffortGlyph(levelID: selectedID)
+                Text(String(localized: "推理强度"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(MagpieTheme.textSecondary)
+                Spacer()
+                Text(stops.indices.contains(selectedIndex) ? stops[selectedIndex].label : selectedID)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(MagpieTheme.textPrimary)
+            }
+
+            GeometryReader { geo in
+                let trackWidth = max(geo.size.width, 1)
+                let fillWidth = max(26, trackWidth * fillFraction)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(height: 26)
+
+                    Capsule()
+                        .fill(fillStyle)
+                        .frame(width: fillWidth, height: 26)
+                        .overlay(alignment: .trailing) {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 20, height: 20)
+                                .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+                                .padding(.trailing, 3)
+                        }
+                        .animation(.spring(response: 0.24, dampingFraction: 0.82), value: selectedIndex)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onEnded { value in
+                            guard !stops.isEmpty else { return }
+                            let ratio = min(max(value.location.x / trackWidth, 0), 1)
+                            let idx = Int(round(ratio * CGFloat(max(stops.count - 1, 0))))
+                            let chosen = stops[min(max(idx, 0), stops.count - 1)]
+                            if chosen.id != selectedID {
+                                MagpieHaptics.light()
+                                onSelect(chosen.id)
+                            }
+                        }
+                )
+            }
+            .frame(height: 26)
+
+            HStack(spacing: 4) {
+                ForEach(stops) { stop in
+                    Button {
+                        if stop.id != selectedID {
+                            MagpieHaptics.light()
+                            onSelect(stop.id)
+                        }
+                    } label: {
+                        Text(stop.label)
+                            .font(.system(size: 11, weight: stop.id.caseInsensitiveCompare(selectedID) == .orderedSame ? .semibold : .regular))
+                            .foregroundStyle(stop.id.caseInsensitiveCompare(selectedID) == .orderedSame ? MagpieTheme.textPrimary : MagpieTheme.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }

@@ -92,6 +92,7 @@ struct PluginEntryDTO: Codable, Sendable, Identifiable, Hashable {
     var isGateway: Bool?
     var isMiddleware: Bool?
     var isAgent: Bool?
+    var isPage: Bool?
     var packageName: String?
     var serves: [String]?
     var moved: [String]?
@@ -101,6 +102,9 @@ struct PluginEntryDTO: Codable, Sendable, Identifiable, Hashable {
     var gatewayOnly: Bool?
     var middlewareOnly: Bool?
     var inMagpieOnly: Bool?
+    var autoUpdated: PluginUpdatedDTO?
+    var clashes: [PluginClashDTO]?
+    var panelReads: [String]?
     /// 插件的运行选项（`/api/plugins/options`）。
     var options: JSONValue?
     /// 其包建议的示例选项。
@@ -128,10 +132,20 @@ struct PluginEntryDTO: Codable, Sendable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case spec, name, ownName, version, latest, icon, error, off, providers, tools
-        case isGateway, isMiddleware, isAgent, packageName = "package", serves, moved, commit, head, named
-        case gatewayOnly, middlewareOnly, inMagpieOnly
+        case isGateway, isMiddleware, isAgent, isPage, packageName = "package", serves, moved, commit, head, named
+        case gatewayOnly, middlewareOnly, inMagpieOnly, autoUpdated, clashes, panelReads
         case options, optionsExample
     }
+}
+
+/// 插件声明的冲突警告（`pluginClashJSON`）。
+struct PluginClashDTO: Codable, Sendable, Identifiable, Hashable {
+    var kind: String?
+    var name: String?
+    var other: String?
+    var note: String?
+
+    var id: String { "\(kind ?? "")|\(name ?? "")|\(other ?? "")" }
 }
 
 /// 插件所暴露的 MCP 工具定义
@@ -374,6 +388,27 @@ struct PluginPageDTO: Codable, Sendable, Identifiable, Hashable {
     var keepAlive: Bool?
 
     var id: String { key.isEmpty ? spec : key }
+
+    var displayTitle: String {
+        if let zh = titles?["zh"], !zh.isEmpty { return zh }
+        if !title.isEmpty { return title }
+        return name
+    }
+}
+
+/// 插件嵌入到现有页面插槽的面板（`GET /api/plugin-panels`）。
+struct PluginPanelDTO: Codable, Sendable, Identifiable, Hashable {
+    var spec: String
+    var name: String
+    var key: String
+    var slot: String
+    var title: String
+    var titles: [String: String]?
+    var url: String
+    var reads: [String]?
+    var providers: [String]?
+
+    var id: String { key.isEmpty ? "\(spec)|\(slot)" : key }
 
     var displayTitle: String {
         if let zh = titles?["zh"], !zh.isEmpty { return zh }

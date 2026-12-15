@@ -10,9 +10,28 @@ struct MagpieIconView: View {
 
     private static let darkPlateAssets: Set<String> = ["rtk"]
 
+    /// 纯 `currentColor` 单色矢量图标（在暗色模式下自动反色为白色，对齐 Magpie 桌面端）。
+    private static let monochromeAssets: Set<String> = [
+        "ai21", "aiand", "aionui", "anthropic", "aws", "baseten", "bub", "cc-haha",
+        "cerebras", "chutes", "cline", "commandcode", "coze", "cursor", "devin",
+        "factory", "feynman", "friendli", "fx", "giteeai", "github", "githubcopilot",
+        "glama", "gmicloud", "goose", "grok", "groq", "hermes", "inference", "jina",
+        "kigi", "kilo", "kilocode", "kimi", "lambda", "liquid", "llamacpp", "llmapi",
+        "lmstudio", "longcat", "mimocode", "moonshot", "mu", "nebius", "nousresearch",
+        "obsidian", "oi", "ollama", "omlx", "omo", "omp", "openai", "opencode",
+        "openrouter", "openwebui", "paimon", "parasail", "pi", "poe", "prime-agent",
+        "qoder", "raycast", "reka", "replicate", "roocode", "stepfun", "synthetic",
+        "tinycast", "trae", "vercel", "vscode", "windsurf", "xai", "xiaomimimo",
+        "yi", "zai", "zed", "zenmux", "zeroone"
+    ]
+
+    static func hasAsset(for icon: String?, name: String) -> Bool {
+        resolveAssetName(for: icon, name: name) != nil
+    }
+
     var body: some View {
         Group {
-            if let assetName = resolveAssetName(for: icon, name: name) {
+            if let assetName = Self.resolveAssetName(for: icon, name: name) {
                 if Self.darkPlateAssets.contains(assetName) {
                     ZStack {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -31,6 +50,13 @@ struct MagpieIconView: View {
                             .padding(size * 0.14)
                     }
                     .frame(width: size, height: size)
+                } else if Self.monochromeAssets.contains(assetName) {
+                    Image(assetName)
+                        .resizable()
+                        .renderingMode(.template)
+                        .foregroundStyle(MagpieTheme.textPrimary)
+                        .scaledToFit()
+                        .frame(width: size, height: size)
                 } else {
                     Image(assetName)
                         .resizable()
@@ -87,7 +113,7 @@ struct MagpieIconView: View {
     }
 
     /// 根据 magpie 服务端返回的 icon 字符串解析已导入的 Asset 资源名称。
-    private func resolveAssetName(for icon: String?, name: String) -> String? {
+    static func resolveAssetName(for icon: String?, name: String) -> String? {
         var candidates: [String] = []
 
         if let icon, !icon.isEmpty {
@@ -101,16 +127,18 @@ struct MagpieIconView: View {
             } else if raw.hasSuffix(".png") {
                 raw = String(raw.dropLast(4))
             }
-            candidates.append(raw)
-            candidates.append("\(raw)-color")
-            if raw.hasSuffix("-color") {
-                candidates.append(String(raw.dropLast(6)))
+            let lowerRaw = raw.lowercased()
+            candidates.append(contentsOf: [raw, "\(raw)-color", lowerRaw, "\(lowerRaw)-color"])
+            if lowerRaw.hasSuffix("-color") {
+                candidates.append(String(lowerRaw.dropLast(6)))
             }
         }
 
         // 基于 name 与 icon 的常见品牌别名猜测
         let lowerName = "\(icon ?? "") \(name)".lowercased()
-        if lowerName.contains("antigravity") {
+        if lowerName.contains("workbuddy") {
+            candidates.append("workbuddy-color")
+        } else if lowerName.contains("antigravity") {
             candidates.append("antigravity-color")
         } else if lowerName.contains("claude") {
             candidates.append(contentsOf: ["claudecode-color", "claude-color", "anthropic"])
@@ -150,6 +178,8 @@ struct MagpieIconView: View {
             candidates.append("qwen-color")
         } else if lowerName.contains("grok") || lowerName.contains("xai") {
             candidates.append("xai")
+        } else if lowerName.contains("copilot-app") || lowerName.contains("copilot app") || lowerName.contains("copilot desktop") {
+            candidates.append(contentsOf: ["copilot-app", "copilot-color", "githubcopilot"])
         } else if lowerName.contains("copilot") {
             candidates.append(contentsOf: ["copilot-color", "githubcopilot", "github-color"])
         } else if lowerName.contains("cursor") {
@@ -160,6 +190,30 @@ struct MagpieIconView: View {
             candidates.append("groq-color")
         } else if lowerName.contains("ollama") {
             candidates.append("ollama")
+        } else if lowerName.contains("llama.cpp") || lowerName.contains("llama-server") || lowerName.contains("llamacpp") {
+            candidates.append("llamacpp")
+        } else if lowerName.contains("teleai") || lowerName.contains("星辰") {
+            candidates.append("teleai-color")
+        } else if lowerName.contains("tinycast") {
+            candidates.append("tinycast")
+        } else if lowerName.contains("cc-haha") || lowerName.contains("cchaha") {
+            candidates.append("cc-haha")
+        } else if lowerName.contains("ai&") || lowerName.contains("aiand") {
+            candidates.append("aiand")
+        } else if lowerName.contains("pi-desktop") || lowerName.contains("pi desktop") {
+            candidates.append("pi-desktop")
+        } else if lowerName.contains("popagent") {
+            candidates.append("popagent")
+        } else if lowerName.contains("feynman") {
+            candidates.append("feynman")
+        } else if lowerName.contains("hindsight") {
+            candidates.append("hindsight")
+        } else if lowerName.contains("lobehub") {
+            candidates.append("lobehub-color")
+        } else if lowerName.contains("synthetic") {
+            candidates.append("synthetic")
+        } else if lowerName.contains("meta") {
+            candidates.append("meta-color")
         } else if lowerName.contains("openrouter") {
             candidates.append("openrouter")
         }

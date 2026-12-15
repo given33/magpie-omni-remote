@@ -7,14 +7,21 @@
   "titlePrefix": "[upstream:t3code]",
   "oldSha": "b32924316a2412c10d57ab7e66cb01b69e50a396",
   "newSha": "b32924316a2412c10d57ab7e66cb01b69e50a396",
-  "release": null,
+  "release": "personal-2026.11.30",
   "commits": [],
   "modules": [
     "T3MobileCore",
     "t3-mobile-link"
   ],
-  "conflictPreflight": "baseline",
+  "conflictPreflight": "unchanged",
   "requiresCloudDeploy": false,
   "services": [],
-  "forkHealth": null
+  "forkHealth": {
+    "officialRelease": "v0.1.13",
+    "officialSha": "bc0f04da94f64b5e487c598761a43b4cf06b2ac9",
+    "forkVsRelease": "ahead",
+    "candidateSha": null,
+    "candidateStatus": "absent",
+    "pr": null
+  }
 }

@@ -13,5 +13,10 @@
   "extraHosts": [],
   "tunnels": [
     "https://t3.example.invalid"
-  ]
+  ],
+  "magpie": {
+    "url": "https://magpie.example.invalid/",
+    "keyFile": "/etc/t3-cloud/magpie-web-key",
+    "name": "云端 Magpie"
+  }
 }

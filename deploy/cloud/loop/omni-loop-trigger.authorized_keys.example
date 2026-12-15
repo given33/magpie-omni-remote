@@ -1,0 +1,1 @@
+restrict,command="/usr/bin/sudo -n /usr/local/sbin/omni-loop-trigger" ssh-ed25519 REPLACE_WITH_DEDICATED_TRIGGER_PUBLIC_KEY

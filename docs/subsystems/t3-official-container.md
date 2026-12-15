@@ -1,52 +1,55 @@
-# T3 Code 官方前端容器
+# T3 sessions: RN Brownfield host and native bridge
 
-## 来源与变更
+The sessions tab mounts the official `T3Sessions` React Native application inside the existing SwiftUI navigation hierarchy. The former external browser and cookie-session container have been removed. Magpie/DSH/Loop presentation, native four-tab defaults, five-slot configuration, SwiftData connections, Keychain pairing, TaskIsland and native RPC/failover/handoff remain separate responsibilities.
 
-来源为 `given33/t3code-mobile-open` 的 `main`，本次通过 `gh api` 读取并固定；完整修订见 `upstream/LOCK.json` 的 `importedSources`。保留 MIT 许可于 `upstream/licenses/t3code-mobile-open-MIT.txt`。这里的“官方前端”指宿主提供的 T3 Code 页面，客户端不复制或重写其列表、线程、工作流、子代理或右侧面板。
+## Environment and host selection
 
-| 上游文件 | 本地实现 | 必要适配 |
-|---|---|---|
-| `ios/T3Mobile/App/OfficialWebView.swift` | `MagpieOmni/Features/T3Code/Views/OfficialWebView.swift` | 使用现有 observable `T3DomainStore`、共享 `T3PinPolicy` 和系统背景色；去除独立 App 的截图缓存；补全 `openRoute` 和 `voiceEvent` 原生调用 |
-| `ios/T3Mobile/Connection/BrowserSession.swift` | `MagpieOmni/Features/T3Code/Connection/BrowserSession.swift` | 消除 `Endpoint`、错误类型命名冲突；保留完整 Cookie 校验、宿主加公钥的数据仓隔离以及撤销配对时的数据清理 |
-| `ios/T3Mobile/App/VoiceDictation.swift` | `MagpieOmni/Features/T3Code/Views/VoiceDictation.swift` | 增加 T3 命名前缀；接入当前会话 ID 检查、后台停止与 bridge 语音事件 |
-| `ios/T3Mobile/Connection/PinnedTransport.swift` | `Connection/T3PinnedTransport.swift`、`T3APIClient.swift` | 复用已存在的连接池、原生 RPC 和叶证书 P-256 SPKI 策略；新增官方 `webSession` 请求 |
-| `ios/T3Mobile/App/PairingView.swift`、`QRCapture.swift` | 保留 `Views/T3PairingView.swift` 与共享 `QRCapture` | 沿用扫码、手电筒、粘贴、显示安全码及原生 Keychain 配对流程，避免重复相机实现 |
+The official mobile registry manages additional directly paired HTTPS/WSS environments in its own secure storage. Only the active native host uses the pinned Magpie bridge. Selecting a direct environment does not change native pairing, bridge permissions or the eleven initial properties.
 
-上游 `ios/Core` 与本地 `Packages/T3MobileCore` 已逐文件比较：`Pairing.swift`、`FailoverPolicy.swift` 及协议测试/多数 fixtures 一致；本地保留证书有效期检查、Apple 原生 CryptoKit、原生 RPC 模型、线程路由和既有兼容测试。没有引入上游 Linux 的 COpenSSL 系统模块，也没有增加 App 第三方依赖。
+On cold launch, a previously authenticated, pin-scoped read-only preview may remain visible after confirmed network loss. When the initial bridge snapshot is empty, the preview can mount a direct-only registry without a native registration, native requests, dictation or route callbacks. Revocation removes the preview. Recovery requires fresh native verification and a new generation.
 
-## 运行与安全边界
+Fleet, Settings and the connection screen can select an independently paired T3 host. Activation rechecks the pinned endpoint and opens the destination's own workspace. A reciprocal relay with a matching checkpoint takes precedence. Once handoff starts, a validated receipt is required. A family grant alone never authorizes an independent switch. With automatic switching enabled, two distinct confirmed losses permit an online standby, preferring a ready relay, then the last manually selected cloud and other clouds. The 30-second cooldown applies after a switch. Revocation and uncertain probes do not count as loss.
 
-`RootView → MainTabView → sessions → T3RootView` 不依赖 Magpie 已连接。未配对时显示单一原生引导，扫码或粘贴由 `T3PairingView` 完成。已配对时，Fleet 提供当前宿主的已固定地址和健康状态，原生 `POST /mobile/v1/web-session` 使用 Keychain 中的 bearer 授权，仅将服务器的短期 Cookie 注入独立数据仓。
+## File transfers
 
-Cookie 必须只有一个、宿主限定、路径 `/`、Secure、HttpOnly、SameSite Strict，Max-Age 在 1 至 3600 秒内且未过期。数据仓键包含宿主 ID 和固定公钥；换公钥不继承旧网页数据；撤销配对时清理相关路由和浏览数据，独立配对的兄弟宿主不受影响。原生请求、网页 TLS challenge、下载均使用同一个 `T3PinPolicy`；叶证书算法、公钥、有效期及 P-256 SPKI 由现有 Core 验证。
+The pinned bridge uses a separate ephemeral session for file transfers. Explicit downloads of potentially large files use a HEAD probe to enable two to six parallel byte ranges for assets of at least 4 MiB. The workers validate the response range, length and available validators before accepting the file. A failed probe or incompatible range response falls back to a single download task. Uploads stream directly from an app-owned file. Each `transferProgress` event carries request, host and generation identifiers, direction, byte counts and bytes per second. Quick Look and the Files picker receive local URLs. This event requires no new initial property or RPC.
 
-保留官方子资源内容规则：只允许当前 HTTPS/WSS authority。导航和消息要求当前会话、可信主框、HTTPS、相同主机与端口，并拒绝子框导航；仅用户明确点开的外部 HTTPS 链接交给系统浏览器。下载禁止重定向，临时文件受完整文件保护并在预览结束后清除。`t3Mobile` 消息经过 32 KiB 限制和 `BridgeEvent` 解码，支持 ready、route、theme、ui、ws、authExpired。页面主题仍由官方前端管理。
+`getCachedMedia({hostId, generation, cacheKey})` returns `{fileUri, mimeType?, byteLength}` or null without network access. `downloadToTempFile` accepts an optional stable `cacheKey`. Keyed misses and recognized image filenames skip HEAD. Concurrent requests for one key share a GET. The caller must change the key when the resource changes. The cache hashes the host ID, pinned fingerprint and key, keeps protected files and metadata under `Library/Caches/MagpieMediaCache`, and evicts least recently used entries within 512 MiB. Files above 32 MiB and writes that cannot be persisted retain temporary-file semantics. Teardown clears the temporary directory. Cached URLs can expire through eviction or OS cleanup.
 
-原生桥接包含 `toggleSidebar`、`openRoute`、`insertDraft`、`setKeyboard`、`reconnect`、`voiceEvent`。语音只在设备上识别，只插入当前会话的草稿，不自动发送。宿主切换或退到后台停止识别。
+The link host forwards lengths and validators. Active asset downloads and attachment uploads have a 60-second inactivity timeout. Other routes retain a 30-second deadline. Run `npm --prefix hosts/t3-mobile-link test` for proxy coverage and `T3RNBridgeTests` on Apple hardware for the native session.
 
-Family 仍由 `T3DomainStore` / `T3FleetAdapter` 负责：双向身份验证、健康检查、checkpoint、目标 claim 及目标环境路由校验。切换成功后将目标路由写入目标宿主加公钥对应的路由槽；新容器在首次页面脚本执行前恢复该路由。没有把 DSH 增加为独立会话 Tab；DSH 功能以其实际接入的 T3 宿主前端为准。DSH Core、宿主协议与安全实现保留，供已有传输和 Live Activity 兼容使用。
+## Integration status for R99
 
-## 页面结构审查清单
+Live provider registration now uses the Podfile-generated `MagpieAutolinkedModulesProvider` and the host's `ExpoModulesProvider` subclass. `OmniShell` observes the React Native store, and Settings reads its permission and first-paint state. The lifecycle below describes the integrated contract. Windows repository gates do not prove CocoaPods generation, Xcode compilation or runtime module registration; those still require the pinned Apple-host workflow and device verification.
 
-| 底栏 / 页面 | 内容与入口 | 顶栏 |
-|---|---|---|
-| Agents | 原版 Agent 列表、运行与模型管理；未连接 Magpie 时进入连接管理 | 原有操作、右上 Fleet |
-| 用量 | 原版使用量、消耗与配额视图；未连接时进入连接管理 | 原有操作、右上 Fleet |
-| 路由 | 原版实时路由、决策链与备选 | 原有操作、右上 Fleet |
-| 会话 | 未配对：T3 配对引导；已配对：宿主 T3 全页面，侧栏、线程、工作流、子代理及 Diff/文件/终端/PR 由该前端提供 | 左：T3 侧栏；右：Loop、设备听写、Fleet。使用系统工具栏，不增加外层顶部 inset |
-| 更多 | 原版服务器摘要与全部功能网格；统一进入“设置中心” | 右上 Fleet |
-| 更多 → 设置中心 | Magpie 服务器管理、T3 配对、桌面/云端 Fleet、Loop 主控与镜像、两个自动接力开关；Magpie 设置、T3 状态、关于与隐私 | 保留原版系统导航；Magpie 断开仅禁用其服务器偏好 |
-| T3 → Loop | 原生 Loop 中心：工作流、路由层级、PR、审查、部署、Lessons 与 digests，含详情深链 | 系统 Sheet 关闭/完成；不使用网页容器 |
-| Fleet | Magpie 与 T3 独立宿主、Family、全量切桌面/云端、Loop 状态和入口 | 原生 Sheet，支持跨 Sheet 配对 |
+## Lifecycle
 
-所有页面结构来自源码接线审查，不是模拟器截图或真机运行证明。官方前端实际功能受已部署宿主版本和权限控制。
+`MagpieOmniApp` installs `MagpieExpoAppDelegate` while retaining `OmniShell` and its SwiftData model container. `OmniShell` starts `T3DomainStore.observeReactNative()` at user-initiated priority. On cold start the independently paired host verifies hello, descriptor and sync concurrently in one pinned session. The store applies that health result before publishing live state. Fleet checks join the same request. A failed preferred address falls back to the address race. A 401 clears the preview and stops automatic attempts. Family-only grants still require reciprocal validation. Teardown is serialized before replacement activation.
 
-## 门禁与验证
+The loading indicator is confined to the period without a mounted surface. A preview upgraded in place on the same host and environment carries its first paint into the live generation. If the preview has yet to report, its first paint can arrive once during the first second of that upgrade. Live paint or teardown closes the window. Routes, transport events and all privileged calls retain their generation checks. On regular-width devices the sessions detail starts with the Magpie sidebar collapsed and provides a leading-edge toggle. The surface measures actual bottom overlap whenever its container or safe area changes.
 
-`check-privacy.mjs` 和 `check-ios-compat.mjs` 只放行上述两个确切容器路径，且共享 `t3-web-container.mjs` 验证证书策略、数据仓、Cookie、主框与来源检查及 bridge。其他目录或 T3 目录内新增文件仍拒绝网页 UI。`test-gates.mjs` 包含其他目录、同目录未授权文件及删除 pin/origin/frame/resource 检查的反例。
+`T3ReactNativeHost` retains one Expo factory, delegate and root surface. `T3ReactNativeTabView` attaches that surface to a retained modal presenter, measures the bottom safe-area/tab inset, and forwards appearance changes. Keyboard transitions retain the stable inset for the current window size. `setVoiceOverlayVisible(Bool)` fades the bottom bar and disables hit testing without changing the surface layout. Host changes, detachment and leaving the foreground restore the bar. Detaching a tab does not create a second runtime. Host properties and events contain identifiers, permissions and presentation data only.
 
-`check-omni-project.py` 保留 XcodeGen、iOS 17、ATS、零远程依赖、DSH/T3 传输固定与重定向检查、48 个 RPC 权限对照、Loop Keychain/元数据约束及 `LESSONS.md` 不进入跨项目记忆的拒绝用例；前端断言更新为原版五槽与官方容器。
+## Expo 58 registration
 
-本地执行记录见 `docs/verification/t3-official-embed.md`。Apple 主机仍需编译、XCTest，并在 iOS 17/26、紧凑/常规布局下检查配对、侧栏、键盘、草稿、附件、系统下载预览、Family 接力和 Loop。此任务仅本地验证，不触发发布工作流或 IPA。
+The real API is `ModulesProvider.getModuleClasses() -> [ExpoModuleTupleType]`, where each tuple is `(module: AnyModule.Type, name: String?)`. `ExpoReactNativeFactoryDelegate` has no modules-provider override. Expo's Objective-C factory creates a private `AppContext` in `host:didInitializeRuntime:` and invokes `registerNativeModules()`. That calls `AppContext.modulesProvider()` and registers the generated `ExpoModulesProvider` through `moduleRegistry.register(fromProvider:)`.
 
-UI-1 的十个壳层文件逐字节保留；规划者确认的唯一必要适配是设置中心的 T3 偏好分区：移除不再生效的原生工作流/终端默认值，显示真实网页会话与能力，并由该唯一设置中心进入宿主/Family/撤销配对详情。
+The native bridge must therefore enter that generated provider while preserving every autolinked module. A separate, unused `AppContext` or delegate method with an invented signature cannot register the live Hermes runtime. No swizzle, KVC or modification of installed Expo sources is permitted. The CocoaPods integration and its local provider must be verified against the pinned Expo 58 sources before a workspace build.
+
+## Security boundary
+
+`RNBridge/MagpieNativeSessionAdapter.swift` owns ephemeral URLSession instances and the generation-scoped request/socket/file registries. It reuses `T3PinPolicy` and leaf P-256 SPKI fingerprint verification. It disables cookies, credentials and response caches, rejects HTTP redirects and 3xx responses, validates environment/host identity, restricts URLs to the active HTTPS/WSS authority and path prefix, rejects encoded traversal, and checks RPC/media permissions. Sockets use short-lived scoped tickets; persistent paired credentials stay in Keychain and native request headers. Deactivation cancels in-flight work and removes owned temporary files.
+
+The internal details WebUI uses a generation-scoped loopback entry and HttpOnly cookie. Every upstream HTTP request, including immutable hashed assets, requires native device authentication to the paired authority. After authorization, full image GETs under `/api/assets/`, `/api/attachments/` and `/attachments/` can reuse the host-scoped media cache for one hour. The link proxy requires a validator for private image caching. Range requests, cookie-bearing responses, documents and control APIs stay outside this cache. The immutable bundle cache retains its separate policy. Credentials and upstream cookies never enter the document or RN props.
+
+For an explicitly enabled diagnostic run, `MAGPIE_WEB_DIAGNOSTICS=1` records only typed route class, phase, cache source, HTTP status, generation and a fresh random request UUID to the `web-surface` OSLog category. It is off by default. HTTP success and WebSocket upgrade are not DOM readiness or proof of live Agents authentication; those must be correlated with the renderer's actual ready/deadline result, without logging its route or content.
+
+The coordinator rejects old-generation events and calls except for the single preview paint described under Lifecycle. Dictation uses the existing native speech driver and cancels on host changes. Bridge errors do not include endpoint credentials or server payloads. Neither initialProps nor the embedded resolver may introduce Clerk or other unapproved authentication/native modules.
+
+`scripts/t3-web-container.mjs` retains its historical filename but now audits only this RN boundary, its native transport and core fingerprint dependency. The iOS gate grants exact Expo/React imports to the named boundary files and one UIKit representable to the tab surface; sibling pages retain pure SwiftUI and repository-local dependency rules. No outer web presentation is permitted. The pinned official app may retain approved internal RN renderer modules, as recorded in `scripts/t3-rn-lock.json`.
+
+## Verification and siblings
+
+Run the complete command set in [DEVELOPMENT.md](../../DEVELOPMENT.md). Isolated negative gate tests cover bad pins, redirect acceptance, cross-prefix access, stale generation, credential props, unapproved modules, Clerk and outer-browser regressions. XCTest covers native adapter behavior and store/host/coordinator wiring. Windows can audit Swift syntax and the actual Expo API signatures; Xcode 26 compilation, CocoaPods generation, runtime module lookup and device presentation still require an Apple host.
+
+Sibling contracts: native T3 RPC and failover in `Connection/`, paired credentials in `T3SecretStore`, SwiftUI fleet/settings, the DSH host protocol, and the independent `TaskIsland` extension. Changing this surface does not grant permission to alter those contracts.

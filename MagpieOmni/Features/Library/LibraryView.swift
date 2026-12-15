@@ -105,6 +105,18 @@ struct LibraryModalState {
     var editingServer: LibraryServerEditTarget?
     var showingCreateSkill = false
     var showingMarket = false
+    var showingSecurityScan = false
+    var securityScanTarget: LibrarySecurityScanTarget?
+    var viewingSkillFilesName: String?
+    var oauthServerName: String?
+    var showingShareMarket = false
+    var showingBiliSettings = false
+}
+
+struct LibrarySecurityScanTarget: Identifiable {
+    let id = UUID()
+    let kind: String
+    let name: String
 }
 
 struct LibraryServerEditTarget: Identifiable {
@@ -248,13 +260,45 @@ private struct LibraryToolbarMenu: View {
                 } label: {
                     Label(String(localized: "更新全部技能"), systemImage: "arrow.down.circle")
                 }
+                Button {
+                    if let client = app.client {
+                        Task { _ = await viewModel.regroupSkills(client: client) }
+                    }
+                } label: {
+                    Label(String(localized: "按仓库重新归类技能"), systemImage: "folder.badge.gearshape")
+                }
+                Button {
+                    if let client = app.client {
+                        Task { _ = await viewModel.checkClaudePlugins(client: client) }
+                    }
+                } label: {
+                    Label(String(localized: "检查 Claude 插件更新"), systemImage: "puzzlepiece.extension")
+                }
+            }
+
+            if tab == .bili {
+                Button {
+                    modals.showingBiliSettings = true
+                } label: {
+                    Label(String(localized: "压缩与摘要模型设置…"), systemImage: "slider.horizontal.3")
+                }
             }
 
             Divider()
             Button {
+                modals.showingSecurityScan = true
+            } label: {
+                Label(String(localized: "安全扫描（技能与 MCP）…"), systemImage: "checkmark.shield")
+            }
+            Button {
                 modals.showingMarket = true
             } label: {
-                Label(String(localized: "浏览市场…"), systemImage: "storefront")
+                Label(String(localized: "浏览技能 / MCP 市场…"), systemImage: "storefront")
+            }
+            Button {
+                modals.showingShareMarket = true
+            } label: {
+                Label(String(localized: "社区规则与指令市场…"), systemImage: "globe")
             }
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -306,7 +350,7 @@ private struct LibraryActiveSectionView: View {
         case .rtk:
             LibraryRTKSection().environment(piRTK)
         case .bili:
-            LibraryBiliSection().environment(piRTK)
+            LibraryBiliSection(onOpenSettings: { modals.showingBiliSettings = true }).environment(piRTK)
         case .browser:
             LibraryBrowserSection().environment(piRTK)
         }
@@ -485,6 +529,20 @@ private struct LibraryPresentationsModifier: ViewModifier {
                         guard let client = app.client else { return }
                         await viewModel.setSkillRouterDirect(client: client, name: skill.name, direct: direct)
                     },
+                    onViewFiles: {
+                        modals.selectedSkill = nil
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(220))
+                            modals.viewingSkillFilesName = skill.name
+                        }
+                    },
+                    onScanSkill: {
+                        modals.selectedSkill = nil
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(220))
+                            modals.securityScanTarget = LibrarySecurityScanTarget(kind: "skills", name: skill.name)
+                        }
+                    },
                     onRemove: {
                         guard let client = app.client else { return false }
                         await viewModel.removeSkill(client: client, name: skill.name)
@@ -521,6 +579,20 @@ private struct LibraryPresentationsModifier: ViewModifier {
                     onToggleRouter: { on in
                         guard let client = app.client else { return }
                         await viewModel.setServerRouter(client: client, name: latestServer.name, on: on)
+                    },
+                    onOAuth: {
+                        modals.selectedServer = nil
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(220))
+                            modals.oauthServerName = latestServer.name
+                        }
+                    },
+                    onScanServer: {
+                        modals.selectedServer = nil
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(220))
+                            modals.securityScanTarget = LibrarySecurityScanTarget(kind: "servers", name: latestServer.name)
+                        }
                     },
                     onRemove: {
                         guard let client = app.client else { return false }
@@ -567,6 +639,37 @@ private struct LibraryPresentationsModifier: ViewModifier {
             .sheet(isPresented: $modals.showingMarket) {
                 LibraryMarketSheet(initialKind: tab == .servers ? "servers" : "skills")
                     .environment(viewModel)
+            }
+            .sheet(isPresented: $modals.showingSecurityScan) {
+                LibrarySecurityScanSheet(viewModel: viewModel)
+            }
+            .sheet(item: $modals.securityScanTarget) { target in
+                LibrarySecurityScanSheet(viewModel: viewModel, initialTarget: (target.kind, target.name))
+            }
+            .sheet(isPresented: Binding(
+                get: { modals.viewingSkillFilesName != nil },
+                set: { if !$0 { modals.viewingSkillFilesName = nil } }
+            )) {
+                if let name = modals.viewingSkillFilesName {
+                    LibrarySkillFileViewerSheet(skillName: name, viewModel: viewModel)
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { modals.oauthServerName != nil },
+                set: { if !$0 { modals.oauthServerName = nil } }
+            )) {
+                if let name = modals.oauthServerName {
+                    LibraryMCPOAuthSheet(serverName: name, viewModel: viewModel)
+                }
+            }
+            .sheet(isPresented: $modals.showingShareMarket) {
+                LibraryShareMarketSheet(
+                    initialKind: tab == .instructions ? "instructions" : "rules",
+                    viewModel: viewModel
+                )
+            }
+            .sheet(isPresented: $modals.showingBiliSettings) {
+                LibraryBiliSettingsSheet(viewModel: viewModel)
             }
     }
 }
@@ -1220,6 +1323,8 @@ private struct LibrarySkillDetailSheet: View {
     let onSaveAgents: ([String]) async -> Void
     let onToggleHere: (Bool) async -> Void
     let onToggleDirectRouter: (Bool) async -> Void
+    let onViewFiles: () -> Void
+    let onScanSkill: () -> Void
     let onRemove: () async -> Bool
 
     @Environment(\.dismiss) private var dismiss
@@ -1236,6 +1341,8 @@ private struct LibrarySkillDetailSheet: View {
         onSaveAgents: @escaping ([String]) async -> Void,
         onToggleHere: @escaping (Bool) async -> Void,
         onToggleDirectRouter: @escaping (Bool) async -> Void,
+        onViewFiles: @escaping () -> Void,
+        onScanSkill: @escaping () -> Void,
         onRemove: @escaping () async -> Bool
     ) {
         self.skill = skill
@@ -1244,6 +1351,8 @@ private struct LibrarySkillDetailSheet: View {
         self.onSaveAgents = onSaveAgents
         self.onToggleHere = onToggleHere
         self.onToggleDirectRouter = onToggleDirectRouter
+        self.onViewFiles = onViewFiles
+        self.onScanSkill = onScanSkill
         self.onRemove = onRemove
         _selected = State(initialValue: Set(skill.agents ?? []))
         _isOff = State(initialValue: skill.isOff)
@@ -1331,6 +1440,24 @@ private struct LibrarySkillDetailSheet: View {
                             .foregroundStyle(MagpieTheme.textSecondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .magpieCard()
+                    }
+
+                    HStack(spacing: 10) {
+                        Button(action: onViewFiles) {
+                            Label(String(localized: "查看源码文件"), systemImage: "doc.text.magnifyingglass")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button(action: onScanSkill) {
+                            Label(String(localized: "安全扫描"), systemImage: "checkmark.shield")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
@@ -1498,6 +1625,8 @@ private struct LibraryServerDetailSheet: View {
     let onToggleOn: (Bool) async -> Void
     let onSaveAgents: ([String]) async -> Void
     let onToggleRouter: (Bool) async -> Void
+    let onOAuth: () -> Void
+    let onScanServer: () -> Void
     let onRemove: () async -> Bool
 
     @Environment(\.dismiss) private var dismiss
@@ -1518,6 +1647,8 @@ private struct LibraryServerDetailSheet: View {
         onToggleOn: @escaping (Bool) async -> Void,
         onSaveAgents: @escaping ([String]) async -> Void,
         onToggleRouter: @escaping (Bool) async -> Void,
+        onOAuth: @escaping () -> Void,
+        onScanServer: @escaping () -> Void,
         onRemove: @escaping () async -> Bool
     ) {
         self.server = server
@@ -1528,6 +1659,8 @@ private struct LibraryServerDetailSheet: View {
         self.onToggleOn = onToggleOn
         self.onSaveAgents = onSaveAgents
         self.onToggleRouter = onToggleRouter
+        self.onOAuth = onOAuth
+        self.onScanServer = onScanServer
         self.onRemove = onRemove
         _selected = State(initialValue: Set(server.agents ?? []))
         _isEnabled = State(initialValue: !server.isPaused)
@@ -1643,6 +1776,26 @@ private struct LibraryServerDetailSheet: View {
                         }
                     }
                     .magpieCard()
+
+                    HStack(spacing: 10) {
+                        if server.isRemote {
+                            Button(action: onOAuth) {
+                                Label(String(localized: "OAuth 登录 / 退出"), systemImage: "person.badge.key.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+
+                        Button(action: onScanServer) {
+                            Label(String(localized: "安全扫描"), systemImage: "checkmark.shield")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
+                    }
 
                     if let env = server.env, !env.isEmpty {
                         MagpieMaskedKeyValueCard(title: String(localized: "环境变量 (env)"), items: env)

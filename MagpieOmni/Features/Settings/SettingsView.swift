@@ -26,7 +26,9 @@ struct SettingsView: View {
 private struct SettingsConnectionsSectionView: View {
     @Environment(UnifiedFleetStore.self) private var fleet
     @Environment(T3DomainStore.self) private var t3
+    @Environment(DSHDomainStore.self) private var dsh
     @Environment(\.openFleetPanel) private var openFleetPanel
+    @Environment(\.openLoopCenter) private var openLoopCenter
     @State private var sheet: Sheet?
     private enum Sheet: String, Identifiable {
         case pairing, primary, mirror
@@ -36,6 +38,7 @@ private struct SettingsConnectionsSectionView: View {
     var body: some View {
         @Bindable var fleet = fleet
         @Bindable var t3 = t3
+        @Bindable var dsh = dsh
         SettingsSectionContainer(String(localized: "连接与设备接力"), icon: "arrow.left.arrow.right", tint: MagpieTheme.cyan) {
             NavigationLink {
                 ConnectionListView().environment(\.magpieEmbeddedNavigation, true)
@@ -54,6 +57,11 @@ private struct SettingsConnectionsSectionView: View {
                                   subtitle: String(localized: "Magpie、T3 Code 节点与接力状态"), icon: "desktopcomputer")
             }
             SettingsRowDividerView()
+            Button(action: openLoopCenter) {
+                SettingsCenterRow(title: String(localized: "Loop 中心"),
+                                  subtitle: String(localized: "任务、工作流与状态镜像"), icon: "arrow.trianglehead.2.clockwise")
+            }
+            SettingsRowDividerView()
             Button { sheet = .primary } label: {
                 SettingsCenterRow(title: String(localized: "Loop 阿里云主控"),
                                   subtitle: String(localized: "主控节点地址与设备凭据"), icon: "cloud")
@@ -67,7 +75,13 @@ private struct SettingsConnectionsSectionView: View {
             Toggle(String(localized: "Magpie 自动接力"), isOn: $fleet.policy.automatic)
                 .padding(16)
             SettingsRowDividerView()
+            Toggle(String(localized: "局域网优先桌面"), isOn: $fleet.policy.preferLAN)
+                .padding(16)
+            SettingsRowDividerView()
             Toggle(String(localized: "T3 Code 自动接力"), isOn: $t3.automatic)
+                .padding(16)
+            SettingsRowDividerView()
+            Toggle(String(localized: "DSH 自动接力"), isOn: $dsh.automatic)
                 .padding(16)
         }
         .buttonStyle(.plain)
@@ -106,8 +120,8 @@ private struct SettingsT3PreferencesSectionView: View {
     @State private var hostSettings = false
 
     private var permission: String {
-        guard let session = t3.session else { return String(localized: "未连接") }
-        return session.actions ? String(localized: "可写") : String(localized: "只读")
+        guard let initialProps = t3.rnInitialProps else { return String(localized: "未连接") }
+        return initialProps.permissions.actions ? String(localized: "可写") : String(localized: "只读")
     }
 
     var body: some View {
@@ -115,14 +129,14 @@ private struct SettingsT3PreferencesSectionView: View {
             LabeledContent(String(localized: "当前宿主"), value: t3.active?.host.name ?? String(localized: "未配对"))
                 .padding(16)
             SettingsRowDividerView()
-            LabeledContent(String(localized: "网页状态"), value: t3.session == nil ? String(localized: "未连接") :
-                           t3.ready ? String(localized: "网页已就绪") : String(localized: "正在载入网页"))
+            LabeledContent(String(localized: "React Native 会话"), value: t3.rnInitialProps == nil ? String(localized: "未连接") :
+                           t3.painted ? String(localized: "会话已就绪") : String(localized: "正在载入会话"))
                 .padding(16)
             SettingsRowDividerView()
             LabeledContent(String(localized: "连接权限"), value: permission)
                 .padding(16)
             SettingsRowDividerView()
-            LabeledContent(String(localized: "终端权限"), value: t3.session?.actions == true && t3.session?.terminal == true ?
+            LabeledContent(String(localized: "终端权限"), value: t3.rnInitialProps?.permissions.actions == true && t3.rnInitialProps?.permissions.terminal == true ?
                            String(localized: "可用") : String(localized: "未授权"))
                 .padding(16)
             SettingsRowDividerView()
@@ -186,6 +200,11 @@ struct SettingsModalState: Sendable {
     var showingSecurity = false
     var showingPrivacyModel = false
     var showingBackupImport = false
+    var showingAutoBackup = false
+    var showingCloudSync = false
+    var showingHelperModels = false
+    var showingSearchAndCheckin = false
+    var showingAdvancedGateway = false
     var showingServerWhatsNew = false
     var showingBackupSheet = false
     var pendingBackupPath: String?
@@ -328,13 +347,19 @@ struct SettingsPageContent: View {
             SettingsObservabilitySectionView(viewModel: viewModel)
             SettingsBackupSectionView(
                 backupError: modals.backupError,
+                onOpenAutoBackup: { modals.showingAutoBackup = true },
                 onOpenBackup: { modals.openBackupSheet() },
                 onOpenImport: { modals.showingBackupImport = true }
+            )
+            SettingsUpstreamHubSectionView(
+                onOpenHelperModels: { modals.showingHelperModels = true },
+                onOpenSearchAndCheckin: { modals.showingSearchAndCheckin = true },
+                onOpenAdvancedGateway: { modals.showingAdvancedGateway = true }
             )
             SettingsDavsyncSectionView(
                 davsyncStatus: modals.davsyncStatus,
                 davsyncResult: modals.davsyncResult,
-                onOpenDavsync: openDavsync
+                onOpenDavsync: { modals.showingCloudSync = true }
             )
             SettingsAboutSectionView(
                 viewModel: viewModel,
@@ -529,6 +554,21 @@ private struct SettingsExtendedSheetsModifier: ViewModifier {
             }
             .sheet(isPresented: $modals.showingServerWhatsNew) {
                 SettingsServerWhatsNewSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingAutoBackup) {
+                SettingsAutoBackupSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingCloudSync) {
+                SettingsCloudSyncSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingHelperModels) {
+                SettingsHelperModelsSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingSearchAndCheckin) {
+                SettingsSearchAndCheckinSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingAdvancedGateway) {
+                SettingsAdvancedGatewayAndAlertsSheet(viewModel: viewModel)
             }
     }
 }
@@ -1546,11 +1586,23 @@ private struct SettingsObservabilitySectionView: View {
 
 private struct SettingsBackupSectionView: View {
     let backupError: String?
+    let onOpenAutoBackup: () -> Void
     let onOpenBackup: () -> Void
     let onOpenImport: () -> Void
 
     var body: some View {
         SettingsSectionContainer(String(localized: "备份与恢复"), icon: "externaldrive.fill", tint: MagpieTheme.cyan) {
+            SettingsNavRowView(
+                title: String(localized: "定时自动备份与 iCloud Drive"),
+                subtitle: String(localized: "配置自动备份频率、保留份数、iCloud 目录及一键快照恢复"),
+                icon: "clock.arrow.circlepath",
+                tint: MagpieTheme.green,
+                verticalPadding: 13,
+                action: onOpenAutoBackup
+            ) {
+                EmptyView()
+            }
+            SettingsRowDividerView()
             SettingsNavRowView(
                 title: String(localized: "导出备份到服务器"),
                 subtitle: String(localized: "打包提供方、方案快照、Agent 与知识库设置，写入服务器 Downloads 目录"),
@@ -1586,21 +1638,64 @@ private struct SettingsBackupSectionView: View {
     }
 }
 
+private struct SettingsUpstreamHubSectionView: View {
+    let onOpenHelperModels: () -> Void
+    let onOpenSearchAndCheckin: () -> Void
+    let onOpenAdvancedGateway: () -> Void
+
+    var body: some View {
+        SettingsSectionContainer(String(localized: "多模态、搜索与进阶控制"), icon: "slider.horizontal.3", tint: MagpieTheme.accent) {
+            SettingsNavRowView(
+                title: String(localized: "多模态与辅助模型（STT / TTS / 翻译 / 起草）"),
+                subtitle: String(localized: "配置语音转写、语音合成、视觉/生图、简洁输出、命名规则与上下文上限"),
+                icon: "waveform.and.mic",
+                tint: MagpieTheme.accent,
+                verticalPadding: 13,
+                action: onOpenHelperModels
+            ) {
+                EmptyView()
+            }
+            SettingsRowDividerView()
+            SettingsNavRowView(
+                title: String(localized: "联网搜索、网页抓取与每日签到"),
+                subtitle: String(localized: "管理搜索 API、web_fetch 阅读器及 WorkBuddy / Trae / MiniMax / 中转站签到"),
+                icon: "magnifyingglass.circle.fill",
+                tint: MagpieTheme.cyan,
+                verticalPadding: 13,
+                action: onOpenSearchAndCheckin
+            ) {
+                EmptyView()
+            }
+            SettingsRowDividerView()
+            SettingsNavRowView(
+                title: String(localized: "Bark / 钉钉推送、Codex 预热与访问白名单"),
+                subtitle: String(localized: "配置 Bark / 钉钉 / Server 酱、Codex 层级与预热、接入密码、IP/CORS 与镜像"),
+                icon: "bell.badge.fill",
+                tint: MagpieTheme.amber,
+                verticalPadding: 13,
+                action: onOpenAdvancedGateway
+            ) {
+                EmptyView()
+            }
+        }
+    }
+}
+
 private struct SettingsDavsyncSectionView: View {
     let davsyncStatus: JSONValue?
     let davsyncResult: String?
     let onOpenDavsync: () -> Void
 
     var body: some View {
-        SettingsSectionContainer(String(localized: "WebDAV 同步"), icon: "arrow.triangle.2.circlepath", tint: MagpieTheme.purple) {
+        SettingsSectionContainer(String(localized: "云端同步"), icon: "arrow.triangle.2.circlepath", tint: MagpieTheme.purple) {
             Button(action: onOpenDavsync) {
                 HStack(spacing: 12) {
                     SettingsGlyphView(icon: "arrow.triangle.2.circlepath", tint: MagpieTheme.purple)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "WebDAV 同步设置"))
+                        Text(String(localized: "WebDAV / S3 / Git / Azure 云端同步"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(MagpieTheme.textPrimary)
-                        Text(String(localized: "将提供方与方案快照备份到 WebDAV 服务器并在多设备间同步"))
+                        Text(String(localized: "支持变更预览、撤销同步、仅跟随云端与 Azure Blob 等多后端同步"))
                             .font(.caption2)
                             .foregroundStyle(MagpieTheme.textMuted)
                             .fixedSize(horizontal: false, vertical: true)

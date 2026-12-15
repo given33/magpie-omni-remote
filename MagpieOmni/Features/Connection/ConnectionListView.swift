@@ -6,6 +6,8 @@ import SwiftData
 struct ConnectionListView: View {
     @Query(sort: \Connection.sortOrder) private var connections: [Connection]
     @Environment(AppModel.self) private var app
+    @Environment(T3DomainStore.self) private var t3
+    @Environment(MagpieHostSync.self) private var magpieSync
     @Environment(\.modelContext) private var context
     @State private var showAdd = false
     @State private var editing: Connection?
@@ -18,6 +20,22 @@ struct ConnectionListView: View {
                 VStack(spacing: 20) {
                     // MARK: - 官方品牌 Header
                     brandHeader
+                    Button {
+                        Task { await magpieSync.synchronize(nodes: t3.nodes, context: context, app: app, manual: true) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text(String(localized: "从 T3 宿主同步"))
+                            Spacer()
+                            if magpieSync.syncing { ProgressView().controlSize(.small) }
+                        }
+                        .padding(16)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(magpieSync.syncing || t3.nodes.isEmpty)
+                    if let notice = magpieSync.notice {
+                        Text(notice).font(.footnote).foregroundStyle(MagpieTheme.amber)
+                    }
 
                     // MARK: - 错误提示条
                     if app.phase == .error, let message = app.errorMessage {
@@ -97,7 +115,6 @@ struct ConnectionListView: View {
                 Button(String(localized: "完成"), role: .cancel) { deletionError = nil }
             } message: { Text(deletionError ?? "") }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { FleetToolbarButton() }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         showAdd = true
@@ -115,7 +132,7 @@ struct ConnectionListView: View {
                     return
                 }
                 #endif
-                if app.phase == .idle, !app.isConnected {
+                if app.phase == .idle, !app.isConnected, !app.activationInFlight {
                     let target = connections.first(where: { $0.id == app.lastActiveID }) ?? (connections.count == 1 ? connections.first : nil)
                     if let target {
                         await app.activate(id: target.id, name: target.name, urlString: target.urlString, fingerprint: target.pinnedFingerprint, manual: false)
@@ -294,6 +311,7 @@ struct ConnectionListView: View {
         context.delete(connection)
         do {
             try context.save()
+            app.removePreview(id: id)
             if app.activeID == id { app.disconnect() }
             ClientCertificateStore.delete(for: id.uuidString)
             KeychainStore.delete(for: id.uuidString)

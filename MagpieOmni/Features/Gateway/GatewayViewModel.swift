@@ -67,6 +67,7 @@ final class GatewayViewModel {
     var accounts: [GatewayModelDTO] = []
     var accountWindows: [GatewayAccountWindowDTO] = []
     var accountGroups: [GatewayAccountGroupDTO] = []
+    var mcpServers: [GatewayMCPServerDTO] = []
     var agentsOff = AgentsOffDTO()
     var callDetail: GatewayCallDetailDTO?
     var gatewayFixNotice: String?
@@ -272,7 +273,39 @@ final class GatewayViewModel {
         await loadGateway(client: client)
         await loadModels(client: client)
         await loadAccountWindows(client: client)
+        await loadMCPServers(client: client)
         await loadAgentsOff(client: client)
+    }
+
+    /// 获取可按网关密钥授权的 MCP 服务与工具清单（`GET /api/caller-keys/mcp`）。
+    func loadMCPServers(client: MagpieAPIClient) async {
+        if let res = try? await client.send(.get("/api/caller-keys/mcp"), as: GatewayMCPServersResponseDTO.self) {
+            mcpServers = res.servers
+        }
+    }
+
+    /// 设置某个网关密钥的 MCP 服务/工具访问白名单（`POST /api/caller-keys/mcp-key`）。
+    /// `mcp` 为空表示允许全部；`["-"]` 表示禁止所有 MCP；其他元素为 `"server"` 或 `"server/tool"`。
+    func setMCP(client: MagpieAPIClient, keyID: String, mcp: [String]) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable {
+                var key: String
+                var mcp: [String]
+            }
+            let res: GatewayKeysResponseDTO = try await client.send(
+                .post("/api/caller-keys/mcp-key", body: Body(key: keyID, mcp: mcp)),
+                as: GatewayKeysResponseDTO.self
+            )
+            self.keys = res.keys
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
     }
 
     func loadAgentsOff(client: MagpieAPIClient) async {

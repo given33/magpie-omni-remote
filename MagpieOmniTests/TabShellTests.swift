@@ -22,6 +22,38 @@ final class TabShellTests: XCTestCase {
         return (store, defaults, key, cleanup)
     }
 
+    func testSelectedTabSurvivesShellRecreation() {
+        let ctx = makeIsolatedStore()
+        defer { ctx.cleanup() }
+        XCTAssertEqual(ctx.store.restoredSelection(environment: [:]), .agents)
+        ctx.store.saveSelection(.sessions)
+        let restored = TabStore(defaults: ctx.defaults, storageKey: ctx.key)
+        XCTAssertEqual(restored.restoredSelection(environment: [:]), .sessions)
+        XCTAssertEqual(restored.restoredSelection(environment: ["MAGPIE_DEV_TAB": "invalid"]), .sessions)
+        #if DEBUG
+        XCTAssertEqual(restored.restoredSelection(environment: ["MAGPIE_DEV_TAB": "usage"]), .usage)
+        #endif
+        restored.saveSelection(.more)
+        XCTAssertEqual(ctx.store.restoredSelection(environment: [:]), .more)
+        ctx.defaults.set("retired", forKey: "magpie.selectedTab")
+        XCTAssertEqual(restored.restoredSelection(environment: [:]), .agents)
+    }
+
+    func testTabOverlapRejectsKeyboardAndRespectsClippedRoot() {
+        let window = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let bar = CGRect(x: 12, y: 754, width: 366, height: 62)
+        let floating = CGRect(x: 16, y: 752, width: 358, height: 54)
+        func overlap(_ frame: CGRect?, root: CGRect) -> CGFloat {
+            T3ReactNativeContainerView.bottomOverlap(root: root, window: window, windowSafeBottom: 34, tabBar: frame)
+        }
+        XCTAssertEqual(overlap(bar, root: window), 90)
+        XCTAssertEqual(overlap(floating, root: window), 92)
+        XCTAssertEqual(overlap(nil, root: window), 34)
+        XCTAssertEqual(overlap(bar.offsetBy(dx: 0, dy: -200), root: window), 34)
+        XCTAssertEqual(overlap(bar.offsetBy(dx: 0, dy: -310), root: window), 34)
+        XCTAssertEqual(overlap(bar, root: CGRect(x: 0, y: 0, width: 390, height: 754)), 0)
+    }
+
     func testTabStoreDefaultAndCaps() {
         let ctx = makeIsolatedStore()
         defer { ctx.cleanup() }

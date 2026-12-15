@@ -117,7 +117,7 @@ extension DSHDomainStore {
 struct DSHFleetAdapter: OmniServiceAdapter {
     let domain = OmniDomain.dsh
     let store: DSHDomainStore
-    var automatic = false
+    var automatic = true
     func probe(_ node: FleetNode) async -> ProbeResult {
         guard node.service == .dsh, let device = await store.device(node.id) else { return .init(health: .degraded) }
         let lease = PinnedTransport.lease(device); defer { withExtendedLifetime(lease) {} }

@@ -1,4 +1,6 @@
+import { magpieConfig, magpiePayload } from "./magpie.mjs";
 import { Relay } from "./sync/handoff.mjs";
+import { TaskBark } from "./task-bark.mjs";
 import { injectShell } from "./mobile-shell.mjs";
 import https from "node:https";
 import { createRequire } from "node:module";
@@ -9,7 +11,7 @@ import { endpoint, hosts, Limit, PairCode } from "./pair-link.mjs";
 import { familyRoute } from "./family.mjs";
 import { probePeer } from "./pinned.mjs";
 import { HttpError, readState, writeState } from "./state.mjs";
-import { Proxy, checkOrigin, requestUrl } from "./t3-proxy.mjs";
+import { Proxy, checkOrigin, requestUrl, transferIdleMs, transferRoute } from "./t3-proxy.mjs";
 import { shellJs, shellCss } from "./mobile-shell.mjs";
 const appVersion = createRequire(import.meta.url)("../package.json").version;
 const defaults = {
@@ -82,6 +84,8 @@ async function body(req) {
 export class LinkServer {
   constructor(ctx, initial = {}) {
     this.ctx = ctx;
+    this.magpie = magpieConfig(initial.magpie);
+    this.magpieLimit = new Limit(90, 60000);
     this.dir = ctx.stateDir;
     this.cfg = config({
       ...initial,
@@ -91,6 +95,7 @@ export class LinkServer {
     this.devices = new Devices(this.dir);
     this.relay = new Relay(ctx, initial.taskSync, undefined, () => this.cfg.enabled && this.cfg.actions);
     this.proxy = new Proxy(ctx, (threadId) => this.relay.mayWrite(threadId));
+    this.bark = new TaskBark(this);
     this.pair = new PairCode();
     this.helloLimit = new Limit(90, 60000);
     this.pairLimit = new Limit(100, 60000);
@@ -151,7 +156,7 @@ export class LinkServer {
         cert: this.ident.cert,
         minVersion: "TLSv1.2",
         headersTimeout: 10000,
-        requestTimeout: 30000,
+        requestTimeout: 0,
       },
       (req, res) => {
         this.handle(req, res).catch((e) => {
@@ -174,22 +179,18 @@ export class LinkServer {
           checkOrigin(req);
           const cfg = this.cfg;
           const ticketOnly = !req.headers.authorization && !req.headers.cookie;
-          let d;
-          if (ticketOnly) {
-            const value = url.searchParams.get("wsTicket");
-            const issued = [...this.tickets].find(([, ticket]) => ticket.value === value && ticket.until > Date.now());
-            d = issued && this.devices.all().find((device) => device.id === issued[0]);
-            if (!d) throw new HttpError(401, "Mobile socket authentication required");
-          } else d = this.devices.auth(req.headers);
-          if (url.searchParams.has("wsTicket")) {
-            const ticket = this.tickets.get(d.id);
-            this.tickets.delete(d.id);
-            if (
-              !ticket ||
-              ticket.value !== url.searchParams.get("wsTicket") ||
-              ticket.until <= Date.now()
-            )
-              throw new HttpError(401, "Invalid mobile socket ticket");
+          let d = ticketOnly ? null : this.devices.auth(req.headers);
+          if (ticketOnly || url.searchParams.has("wsTicket")) {
+            const use = url.pathname === "/ws" ? "rpc" :
+              ["/ws/voice", "/api/preview-stream/ws"].includes(url.pathname) ? "media" : null;
+            const values = url.searchParams.getAll("wsTicket");
+            if (!use || values.length !== 1) throw new HttpError(401, "Invalid mobile socket ticket");
+            const value = values[0];
+            if (!d) d = this.devices.all().find(device => this.tickets.get(device.id)?.[use].has(value));
+            const bucket = d && this.tickets.get(d.id)?.[use];
+            const until = bucket?.get(value);
+            if (!until || until <= Date.now()) throw new HttpError(401, "Invalid mobile socket ticket");
+            bucket.delete(value);
           }
           return this.proxy.upgrade(req, socket, head, url, cfg, d.id, () => {
             if (!ticketOnly) return this.validate(req, d, cfg);
@@ -222,6 +223,7 @@ export class LinkServer {
     }, 24 * 60 * 60 * 1000).unref();
     s.once("close", () => clearInterval(renew));
     this.server = s;
+    this.bark.start();
     this.pair.refresh();
   }
   validate(req, d, cfg) {
@@ -247,6 +249,7 @@ export class LinkServer {
       const before = this.cfg,
         next = config({ ...before, ...patch });
       this.cfg = next;
+      this.bark.stop();
       this.proxy.invalidate();
       try {
         if (next.enabled) await this.start();
@@ -258,6 +261,8 @@ export class LinkServer {
         if (!before.enabled) await this.stop();
         else await this.start();
         throw e;
+      } finally {
+        this.bark.start();
       }
     });
     this.queue = run.catch(() => {});
@@ -265,10 +270,12 @@ export class LinkServer {
   }
   revoke(id) {
     this.devices.revoke(id);
+    this.bark.remove(id);
     this.tickets.delete(id);
     this.proxy.invalidate(id);
   }
   async stop() {
+    this.bark.stop();
     this.proxy.invalidate();
     this.pair.code = null;
     this.devices.cookies.clear();
@@ -287,6 +294,12 @@ export class LinkServer {
     const path = url.pathname,
       m = req.method,
       address = req.socket.remoteAddress;
+    if (transferRoute(path, m)) {
+      res.setTimeout(transferIdleMs, () => res.destroy());
+    } else {
+      const deadline = setTimeout(() => res.destroy(), 30_000).unref();
+      res.once("close", () => clearTimeout(deadline));
+    }
     if (m === "GET" && path === "/mobile/v1/hello") {
       this.helloLimit.take(address);
       const authenticated = Boolean(req.headers.authorization || req.headers.cookie);
@@ -313,7 +326,22 @@ export class LinkServer {
         ...this.devices.add(b.name ?? b.deviceName),
       });
     }
-    const d = this.devices.auth(req.headers, path === "/mobile/v1/web-session");
+    const notifications = path === "/mobile/v1/task-notifications";
+    const d = this.devices.auth(req.headers, notifications || path === "/mobile/v1/web-session");
+    if (notifications) {
+      if (!this.cfg.actions) throw new HttpError(403, "Device authorization required");
+      if (m === "GET") return send(res, 200, this.bark.status(d.id));
+      if (m !== "POST") throw new HttpError(405, "Method not allowed");
+      const cfg = this.cfg;
+      const input = await body(req);
+      this.validate(req, d, cfg);
+      return send(res, 200, await this.bark.configure(d.id, input));
+    }
+    if (path === "/mobile/v1/magpie" && m === "GET") {
+      this.magpieLimit.take(d.id);
+      if (!this.cfg.actions) throw new HttpError(403, "Read-only device");
+      return send(res, 200, await magpiePayload(this.magpie, this.host().role));
+    }
     if (path === "/mobile/v1/web-session" && m === "POST") {
       res.setHeader(
         "set-cookie",
@@ -399,13 +427,18 @@ export class LinkServer {
     // release a real T3 ticket: /ws independently authenticates the mobile cookie.
     if (
       m === "POST" &&
-      ["/api/auth/websocket-ticket", "/api/auth/websocket-ticket/rpc"].includes(
+      ["/api/auth/websocket-ticket", "/api/auth/websocket-ticket/rpc", "/api/auth/websocket-ticket/media"].includes(
         path,
       )
     ) {
       const value = randomBytes(24).toString("base64url"),
         until = Date.now() + 30000;
-      this.tickets.set(d.id, { value, until });
+      const buckets = this.tickets.get(d.id) ?? { rpc: new Map(), media: new Map() };
+      const bucket = path.endsWith("/media") ? buckets.media : buckets.rpc;
+      for (const [key, expires] of bucket) if (expires <= Date.now()) bucket.delete(key);
+      if (bucket.size >= 8) bucket.delete(bucket.keys().next().value);
+      bucket.set(value, until);
+      this.tickets.set(d.id, buckets);
       return send(res, 200, {
         ticket: value,
         expiresAt: new Date(until).toISOString(),

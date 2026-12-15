@@ -136,7 +136,7 @@ enum AppPage: String, Hashable, CaseIterable, Identifiable {
         case .usage: MagpiePageGate { UsageView() }
         case .masking: MagpiePageGate { MaskingView() }
         case .plugins: MagpiePageGate { PluginsView() }
-        case .settings: SettingsView()
+        case .settings: ServerNavigationRoot { SettingsView() }
         case .about: AboutView()
         case .more: MoreView()
         }
@@ -153,12 +153,48 @@ private struct MagpiePageGate<Content: View>: View {
     }
 
     var body: some View {
-        if app.isConnected {
-            content().id(app.activeID)
+        if app.state != nil {
+            ServerNavigationRoot { content() }
+        } else if app.phase == .loading || app.activationInFlight {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(String(localized: "正在连接…"))
+                    .font(.subheadline)
+                    .foregroundStyle(MagpieTheme.textSecondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ConnectionListView()
         }
     }
+}
+
+private struct ServerNavigationRoot<Content: View>: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.magpieEmbeddedNavigation) private var embedded
+    @State private var navPath = NavigationPath()
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if embedded {
+            content()
+        } else {
+            NavigationStack(path: $navPath) {
+                content()
+                    .environment(\.magpieEmbeddedNavigation, true)
+                    .id(app.activeID)
+            }
+            .onChange(of: app.activeID) { _, _ in
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { navPath = NavigationPath() }
+            }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var magpieFloatingBarHeight: CGFloat = 0
 }
 
 // MARK: - 底部 TabBar 自定义存储中心
@@ -208,6 +244,17 @@ final class TabStore {
         AppPage.allCases.filter { $0 != .more && !pinnedTabs.contains($0) }
     }
 
+    func restoredSelection(environment: [String: String] = ProcessInfo.processInfo.environment) -> AppPage {
+        #if DEBUG
+        if let raw = environment["MAGPIE_DEV_TAB"], let page = AppPage(rawValue: raw) { return page }
+        #endif
+        return defaults.string(forKey: "magpie.selectedTab").flatMap(AppPage.init(rawValue:)) ?? .agents
+    }
+
+    func saveSelection(_ page: AppPage) {
+        defaults.set(page.rawValue, forKey: "magpie.selectedTab")
+    }
+
     func pinTab(_ page: AppPage) {
         guard page != .more else { return }
         guard !pinnedTabs.contains(page) else { return }
@@ -236,14 +283,15 @@ final class TabStore {
 
 // Each destination owns its NavigationStack. Keep pinned stacks mounted when changing tabs.
 struct MainTabView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var voiceOverlayVisible = false
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var keyboardVisible = false
+    @ScaledMetric(relativeTo: .caption2) private var barHeight: CGFloat = 58
     @State private var store = TabStore.shared
-    @State private var selection: AppPage = {
-        #if DEBUG
-        if let raw = ProcessInfo.processInfo.environment["MAGPIE_DEV_TAB"], let page = AppPage(rawValue: raw) { return page }
-        #endif
-        return .agents
-    }()
+    @State private var selection = TabStore.shared.restoredSelection()
+    @State private var splitVisibility: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
         Group {
@@ -252,7 +300,7 @@ struct MainTabView: View {
             } else {
                 // iPad 侧栏：按「底部栏 / 全部页面 / 系统」分组。
                 // 详情不再 `.id(selection)`——那会在每次切换时重建整个目标视图并强杀列表滚动位置。
-                NavigationSplitView {
+                NavigationSplitView(columnVisibility: $splitVisibility) {
                     List(selection: Binding<AppPage?>(get: { selection }, set: { if let page = $0 { selection = page } })) {
                         Section(String(localized: "底部栏")) {
                             ForEach(store.pinnedTabs) { page in
@@ -271,33 +319,164 @@ struct MainTabView: View {
                         }
                     }
                     .navigationTitle("Magpie")
+                    .toolbar {
+                        if selection == .sessions {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("收起侧栏", systemImage: "sidebar.left") { setSidebar(open: false) }
+                            }
+                        }
+                    }
                 } detail: {
                     selection.destination
+                        .overlay(alignment: .leading) {
+                            if selection == .sessions { sessionSidebarButton }
+                        }
+                }
+                .onChange(of: selection, initial: true) { _, page in
+                    splitVisibility = page == .sessions ? .detailOnly : .automatic
                 }
             }
         }
+        .onAppear {
+            MagpieOmniBridgeCoordinator.shared.onVoiceOverlayVisibilityChanged = { visible in
+                let host = T3ReactNativeHost.shared
+                let active = visible && host.isForeground && host.activeContainer?.window != nil
+                voiceOverlayVisible = active
+                if #available(iOS 26.0, *) { host.setVoiceOverlayVisible(active) }
+            }
+        }
+        .onChange(of: selection) { _, page in
+            store.saveSelection(page)
+            if page != .sessions { MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(false) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(false) }
+        }
+        .onDisappear {
+            MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(false)
+            MagpieOmniBridgeCoordinator.shared.onVoiceOverlayVisibilityChanged = nil
+        }
         .tint(MagpieTheme.accent)
+    }
+
+    private func setSidebar(open: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            splitVisibility = open ? .all : .detailOnly
+        }
+    }
+
+    private var sessionSidebarButton: some View {
+        let collapsed = splitVisibility == .detailOnly
+        return Button { setSidebar(open: collapsed) } label: {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(MagpieTone.inkSecondary)
+                .frame(width: 34, height: 44)
+                .magpieLiquidCapsule(interactive: true)
+                .frame(width: 44, height: 52)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(collapsed ? "打开 Magpie 侧栏" : "收起 Magpie 侧栏")
+        .keyboardShortcut("s", modifiers: [.command, .control])
+        .padding(.leading, 3)
     }
 
     @ViewBuilder private var compactTabs: some View {
         if #available(iOS 26.0, *) {
             TabView(selection: compactSelection) {
                 ForEach(store.pinnedTabs) { page in
-                    Tab(page.shortTitle, systemImage: page.icon, value: page) { page.destination }
+                    Tab(value: page) {
+                        page.destination
+                    } label: {
+                        Label {
+                            Text(page.shortTitle)
+                                .fontWeight(.regular)
+                        } icon: {
+                            Image(systemName: page.icon)
+                                .font(.system(size: 18, weight: .regular))
+                                .environment(\.symbolVariants, .none)
+                        }
+                    }
                 }
-                Tab(AppPage.more.shortTitle, systemImage: AppPage.more.icon, value: AppPage.more) {
+                Tab(value: AppPage.more) {
                     MoreView()
+                } label: {
+                    Label {
+                        Text(AppPage.more.shortTitle)
+                            .fontWeight(.regular)
+                    } icon: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 18, weight: .regular))
+                            .environment(\.symbolVariants, .none)
+                    }
                 }
             }
-            .tabBarMinimizeBehavior(.onScrollDown)
+            .tabBarMinimizeBehavior(selection == .sessions ? .never : .onScrollDown)
         } else {
             TabView(selection: compactSelection) {
-                ForEach(store.pinnedTabs) { page in
-                    page.destination.tabItem { Label(page.shortTitle, systemImage: page.icon) }.tag(page)
+                ForEach(store.pinnedTabs + [.more]) { page in
+                    page.destination
+                        .safeAreaPadding(.bottom, page == .sessions || keyboardVisible ? 0 : barHeight + 12)
+                        .environment(\.magpieFloatingBarHeight, barHeight + 2)
+                        .toolbar(.hidden, for: .tabBar)
+                        .tag(page)
                 }
-                MoreView().tabItem { Label(AppPage.more.shortTitle, systemImage: AppPage.more.icon) }.tag(AppPage.more)
+            }
+            .overlay(alignment: .bottom) {
+                if !keyboardVisible {
+                    floatingBar.padding(.bottom, 2)
+                        .opacity(voiceOverlayVisible ? 0 : 1)
+                        .allowsHitTesting(!voiceOverlayVisible)
+                        .accessibilityHidden(voiceOverlayVisible)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: voiceOverlayVisible)
+                        .transition(.opacity)
+                }
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                let screen = UIScreen.main
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    keyboardVisible = frame.minY < screen.bounds.maxY && frame.height > 0
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+        }
+    }
+
+    private var floatingBar: some View {
+        HStack(spacing: 0) {
+            ForEach(store.pinnedTabs + [.more]) { page in
+                let selected = compactSelection.wrappedValue == page
+                Button {
+                    guard !selected else { return }
+                    MagpieHaptics.selection()
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { selection = page }
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: page == .more && !selected ? "ellipsis.circle" : page.icon)
+                            .font(.system(size: 18, weight: selected ? .medium : .regular))
+                        Text(page.shortTitle)
+                            .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .foregroundStyle(selected ? MagpieTheme.accent : MagpieTheme.textSecondary)
+                    .background(MagpieTheme.accent.opacity(selected ? 0.12 : 0), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .padding(4)
+        .frame(maxWidth: 460, minHeight: barHeight, maxHeight: barHeight)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.3), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.09), radius: 10, y: 3)
+        .padding(.horizontal, 14)
     }
 
     private var compactSelection: Binding<AppPage> {
@@ -318,6 +497,7 @@ struct MainTabView: View {
 // MARK: - 底部栏自定义配置 Sheet
 struct TabBarCustomizationSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var store = TabStore.shared
 
     var body: some View {
@@ -357,7 +537,7 @@ struct TabBarCustomizationSheet: View {
                             if store.pinnedTabs.count > TabStore.minPinned {
                                 Button {
                                     MagpieHaptics.light()
-                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
                                         store.unpinTab(page)
                                     }
                                 } label: {
@@ -402,7 +582,7 @@ struct TabBarCustomizationSheet: View {
                                 if store.pinnedTabs.count < TabStore.maxPinned {
                                     Button {
                                         MagpieHaptics.light()
-                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
                                             store.pinTab(page)
                                         }
                                     } label: {
@@ -430,7 +610,7 @@ struct TabBarCustomizationSheet: View {
                 Section {
                     Button(role: .destructive) {
                         MagpieHaptics.medium()
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
                             store.resetToDefault()
                         }
                     } label: {

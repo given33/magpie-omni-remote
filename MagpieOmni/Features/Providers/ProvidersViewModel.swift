@@ -19,19 +19,37 @@ final class ProvidersViewModel {
     var agyMoveNotice: String?
     /// 最近一次切号返回的 agy 切换/等待状态（`provider.AgyPick`）。
     var agyPickNotice: ProviderDTO.AgyPickDTO?
+    /// 用户自定义 Provider 分组（#7230）。
+    var providerGroups: [ProviderGroupDTO] = []
+    var codexDaemon: String?
+    var codexApp: String?
+    var codexProjects = false
     var isLoading = false
     var errorMessage: String?
     var testResult: String?
     var isOperating = false
 
-    func load(client: MagpieAPIClient) async {
-        isLoading = true
+    func load(client: MagpieAPIClient, app: AppModel? = nil) async {
+        let token = app?.activationToken ?? UUID()
+        guard app == nil || app?.acceptsPrefetch(from: client, token: token) == true else { return }
+        let cached = app?.prefetchedProviders
+        if let cached { apply(cached) }
+        isLoading = cached == nil && providers.isEmpty
         errorMessage = nil
         do {
             let res = try await client.send(.get("/api/providers"), as: ProvidersResponseDTO.self)
+            guard !Task.isCancelled,
+                  app == nil || app?.acceptsPrefetch(from: client, token: token) == true else {
+                isLoading = false
+                return
+            }
             apply(res)
+            app?.prefetchedProviders = res
         } catch {
-            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            if !Task.isCancelled, cached == nil, providers.isEmpty,
+               app == nil || app?.acceptsPrefetch(from: client, token: token) == true {
+                errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            }
         }
         isLoading = false
     }
@@ -43,6 +61,12 @@ final class ProvidersViewModel {
         self.withdrawn = res.withdrawn ?? []
         self.noNew = res.noNew ?? []
         self.agyMove = res.agyMove ?? []
+        if let gs = res.providerGroups {
+            self.providerGroups = gs
+        }
+        self.codexDaemon = res.codexDaemon
+        self.codexApp = res.codexApp
+        self.codexProjects = res.codexProjects == true
     }
 
     func toggle(client: MagpieAPIClient, id: String, turnOn: Bool) async {
@@ -864,6 +888,316 @@ final class ProvidersViewModel {
             )
             MagpieHaptics.success()
             return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    // MARK: - 自定义分组 / 预算 / 模型媒体与高级覆盖 / 专项登录 / 账号导入导出 / 应用导入
+
+    func saveProviderGroups(client: MagpieAPIClient, groups: [ProviderGroupDTO]) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct Body: Encodable { let groups: [ProviderGroupDTO] }
+        struct Res: Decodable { let providerGroups: [ProviderGroupDTO]? }
+        do {
+            let res: Res = try await client.send(
+                .post("/api/providers/groups", body: Body(groups: groups)),
+                as: Res.self
+            )
+            self.providerGroups = res.providerGroups ?? groups
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func foldProviderGroup(client: MagpieAPIClient, id: String, folded: Bool) async {
+        struct Body: Encodable { let id: String; let folded: Bool }
+        struct Res: Decodable { let providerGroups: [ProviderGroupDTO]? }
+        if let idx = providerGroups.firstIndex(where: { $0.id == id }) {
+            providerGroups[idx].folded = folded
+        }
+        if let res: Res = try? await client.send(
+            .post("/api/providers/groups/fold", body: Body(id: id, folded: folded)),
+            as: Res.self
+        ), let updated = res.providerGroups {
+            self.providerGroups = updated
+        }
+    }
+
+    func deleteProviders(client: MagpieAPIClient, ids: [String]) async -> Bool {
+        guard !ids.isEmpty else { return false }
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct Body: Encodable { let ids: [String] }
+        do {
+            let res: ProvidersResponseDTO = try await client.send(
+                .post("/api/providers/delete", body: Body(ids: ids)),
+                as: ProvidersResponseDTO.self
+            )
+            apply(res)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// 设置或清除 API Key Provider 的日/周/月预算（`POST /api/provider/budget`）。
+    func setBudget(
+        client: MagpieAPIClient,
+        providerID: String,
+        period: String,
+        usd: Double?,
+        cny: Double? = nil
+    ) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct SpendPayload: Encodable {
+            let usd: Double
+            let cny: Double?
+        }
+        struct Body: Encodable {
+            let id: String
+            let period: String
+            let spend: SpendPayload?
+        }
+        let spend: SpendPayload?
+        if let cny, cny > 0 {
+            spend = SpendPayload(usd: usd ?? 0, cny: cny)
+        } else if let usd, usd > 0 {
+            spend = SpendPayload(usd: usd, cny: nil)
+        } else {
+            spend = nil
+        }
+        do {
+            let res: ProvidersResponseDTO = try await client.send(
+                .post("/api/provider/budget", body: Body(id: providerID, period: period, spend: spend)),
+                as: ProvidersResponseDTO.self
+            )
+            apply(res)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// 写入单个模型的覆盖偏好（媒体角色 `speech`/`transcription`/`image`/`video`、推理决策模型 `effortBy`、速度档 `tier` 等）。
+    func saveModelPref(
+        client: MagpieAPIClient,
+        providerID: String,
+        modelID: String,
+        pref: ProviderModelPrefDTO
+    ) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct Body: Encodable {
+            let id: String
+            let modelPrefs: [String: ProviderModelPrefDTO]
+        }
+        do {
+            let res: ProvidersResponseDTO = try await client.send(
+                .post("/api/provider/save", body: Body(id: providerID, modelPrefs: [modelID: pref])),
+                as: ProvidersResponseDTO.self
+            )
+            apply(res)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func setProviderToggleAction(client: MagpieAPIClient, providerID: String, action: String, field: String, value: Bool) async -> Bool {
+        await simpleActionResult(client: client, path: "/api/provider/\(action)", body: ["id": providerID, field: value])
+    }
+
+    func setAccountAlias(client: MagpieAPIClient, providerID: String, account: String, alias: String) async -> Bool {
+        await simpleActionResult(client: client, path: "/api/provider/accountname", body: ["id": providerID, "account": account, "alias": alias])
+    }
+
+    func unrest(client: MagpieAPIClient, key: String) async -> Bool {
+        struct Body: Encodable { let key: String }
+        do {
+            _ = try await client.sendData(try Endpoint.post("/api/gateway/unrest", body: Body(key: key)))
+            await load(client: client)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func runCodexDaemonAction(client: MagpieAPIClient, action: String) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            let res: ProvidersResponseDTO = try await client.send(
+                .post("/api/codex/daemon/\(action)"),
+                as: ProvidersResponseDTO.self,
+                timeout: 120
+            )
+            apply(res)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    // MARK: - OpenCode / Mistral / Qianwen / StepFun / Qianfan 专项登录与账号导入导出
+
+    func startOpenCodeSignIn(client: MagpieAPIClient) async -> (url: String, code: String)? {
+        struct Res: Decodable { let url: String; let code: String }
+        do {
+            let r: Res = try await client.send(.post("/api/opencode/signin"), as: Res.self, timeout: 25)
+            return (r.url, r.code)
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func pollOpenCodeSignIn(client: MagpieAPIClient) async -> (state: String, error: String?)? {
+        struct Res: Decodable { let state: String; let error: String? }
+        guard let r: Res = try? await client.send(.get("/api/opencode/signin"), as: Res.self) else { return nil }
+        return (r.state, r.error)
+    }
+
+    func signOutOpenCode(client: MagpieAPIClient) async -> Bool {
+        isOperating = true
+        defer { isOperating = false }
+        do {
+            let res: ProvidersResponseDTO = try await client.send(.post("/api/opencode/signout"), as: ProvidersResponseDTO.self)
+            apply(res)
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func saveVendorSession(client: MagpieAPIClient, vendor: String, providerID: String, text: String) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct Body: Encodable { let Text: String }
+        do {
+            let res: ProvidersResponseDTO = try await client.send(
+                .post("/api/\(vendor)/\(providerID)/session", body: Body(Text: text)),
+                as: ProvidersResponseDTO.self,
+                timeout: 25
+            )
+            apply(res)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func signOutVendorSession(client: MagpieAPIClient, vendor: String, providerID: String) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            let res: ProvidersResponseDTO = try await client.send(
+                .post("/api/\(vendor)/\(providerID)/signout"),
+                as: ProvidersResponseDTO.self
+            )
+            apply(res)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func exportSignIns(client: MagpieAPIClient, agent: String, format: String, users: [String] = []) async -> String? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct Body: Encodable { let Agent: String; let Format: String; let Users: [String] }
+        struct Res: Decodable { let path: String?; let count: Int? }
+        do {
+            let r: Res = try await client.send(
+                .post("/api/signin/export", body: Body(Agent: agent, Format: format, Users: users)),
+                as: Res.self,
+                timeout: 45
+            )
+            MagpieHaptics.success()
+            return r.path ?? String(localized: "已导出 \(r.count ?? 0) 个账号到服务器 Downloads")
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func importSignIns(client: MagpieAPIClient, agent: String, files: [String], accessOnly: Bool = false) async -> [ImportedAccountDTO]? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct Body: Encodable { let Agent: String; let Files: [String]; let AccessOnly: Bool }
+        struct Res: Decodable { let imported: [ImportedAccountDTO]? }
+        do {
+            let r: Res = try await client.send(
+                .post("/api/signin/import", body: Body(Agent: agent, Files: files, AccessOnly: accessOnly)),
+                as: Res.self,
+                timeout: 180
+            )
+            await load(client: client)
+            MagpieHaptics.success()
+            return r.imported ?? []
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    // MARK: - 从其他应用导入（GET/POST /api/importapps）
+
+    func loadImportApps(client: MagpieAPIClient) async -> [ImportAppSourceDTO] {
+        do {
+            return try await client.send(.get("/api/importapps"), as: [ImportAppSourceDTO].self, timeout: 30)
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return []
+        }
+    }
+
+    func importFromApps(client: MagpieAPIClient, picks: [(source: String, ref: String)]) async -> [String]? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        struct Pick: Encodable { let source: String; let ref: String }
+        struct Body: Encodable { let Picks: [Pick] }
+        struct Res: Decodable { let added: [String]?; let state: ProvidersResponseDTO? }
+        do {
+            let r: Res = try await client.send(
+                .post("/api/importapps", body: Body(Picks: picks.map { Pick(source: $0.source, ref: $0.ref) })),
+                as: Res.self,
+                timeout: 60
+            )
+            if let st = r.state { apply(st) } else { await load(client: client) }
+            MagpieHaptics.success()
+            return r.added ?? []
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
             return nil

@@ -27,11 +27,11 @@ struct GroupMemberOrderSheet: View {
     @State private var primed = false
 
     private var infoByID: [String: GroupMemberDTO] {
-        Dictionary(uniqueKeysWithValues: memberInfo.map { ($0.id, $0) })
+        Dictionary(memberInfo.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     }
 
     private var modelByID: [String: GroupModelRefDTO] {
-        Dictionary(uniqueKeysWithValues: modelCatalog.map { ($0.id, $0) })
+        Dictionary(modelCatalog.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     }
 
     private var normalizedInitialMembers: [String] {

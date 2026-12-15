@@ -1,5 +1,129 @@
 import Foundation
 import Observation
+import SwiftUI
+
+// MARK: - 插件分类与排序（对齐官方 plugins.js / plugins.css）
+
+enum PluginKindFilter: String, CaseIterable, Identifiable, Hashable {
+    case all
+    case provider
+    case middleware
+    case agent
+    case tools
+    case page
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return String(localized: "全部")
+        case .provider: return String(localized: "提供方")
+        case .middleware: return String(localized: "中间件")
+        case .agent: return String(localized: "智能体")
+        case .tools: return String(localized: "工具")
+        case .page: return String(localized: "页面")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .all: return "square.grid.2x2"
+        case .provider: return "powerplug"
+        case .middleware: return "slider.horizontal.below.square.and.square.filled"
+        case .agent: return "terminal"
+        case .tools: return "wrench.and.screwdriver"
+        case .page: return "rectangle.on.rectangle"
+        }
+    }
+
+    /// 克制的语义着色（对齐原版 plugins.css .pm-chip.kind.*，避免刺眼实心色块）。
+    var semanticTint: Color {
+        switch self {
+        case .all: return MagpieTheme.textSecondary
+        case .provider: return MagpieTheme.accent
+        case .middleware: return MagpieTheme.cyan
+        case .agent: return MagpieTheme.amber
+        case .tools: return MagpieTheme.purple
+        case .page: return MagpieTheme.textSecondary
+        }
+    }
+
+    static func of(_ listing: PluginListingDTO) -> PluginKindFilter {
+        switch listing.kind?.lowercased() {
+        case "middleware", "hooks": return .middleware
+        case "agent": return .agent
+        case "tools": return .tools
+        case "page": return .page
+        default: return .provider
+        }
+    }
+
+    static func of(_ entry: PluginEntryDTO) -> PluginKindFilter {
+        if entry.isMiddleware == true { return .middleware }
+        if entry.isAgent == true { return .agent }
+        if entry.isPage == true { return .page }
+        if let tools = entry.tools, !tools.isEmpty, (entry.providers ?? []).isEmpty { return .tools }
+        return .provider
+    }
+}
+
+enum PluginSortOrder: String, CaseIterable, Identifiable, Hashable {
+    case popular
+    case weekly
+    case likes
+    case name
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .popular: return String(localized: "综合热度")
+        case .weekly: return String(localized: "每周下载")
+        case .likes: return String(localized: "点赞最多")
+        case .name: return String(localized: "名称 A-Z")
+        }
+    }
+}
+
+struct PluginWeeklyPicks: Sendable {
+    let featured: PluginListingDTO
+    let topUsed: [PluginListingDTO]
+    let topLiked: [PluginListingDTO]
+    let usesNpmDownloads: Bool
+}
+
+enum PluginFormat {
+    static func compactCount(_ value: Int) -> String {
+        if value >= 1_000_000 {
+            let m = Double(value) / 1_000_000.0
+            return String(format: value >= 10_000_000 ? "%.0fM" : "%.1fM", m)
+        }
+        if value >= 1_000 {
+            let k = Double(value) / 1_000.0
+            return String(format: value >= 10_000 ? "%.0fK" : "%.1fK", k)
+        }
+        return "\(max(0, value))"
+    }
+
+    static func isGitSpec(_ spec: String) -> Bool {
+        let lower = spec.lowercased()
+        if lower.hasPrefix("github:") || lower.hasPrefix("gitlab:") || lower.hasPrefix("bitbucket:")
+            || lower.hasPrefix("git+") || lower.hasPrefix("git://") {
+            return true
+        }
+        guard let url = URLComponents(string: spec),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              ["github.com", "gitlab.com"].contains(host),
+              url.user == nil, url.password == nil, url.port == nil,
+              url.path.hasPrefix("/") else { return false }
+        return true
+    }
+
+    static func isLocalPath(_ spec: String) -> Bool {
+        spec.hasPrefix("/") || spec.hasPrefix("./") || spec.hasPrefix("../") || spec.hasPrefix("file://")
+    }
+}
 
 @Observable
 @MainActor
@@ -12,6 +136,7 @@ final class PluginsViewModel {
     var changesByPackage: [String: [PluginChangeDTO]] = [:]
     var builtins: [BuiltinPluginDTO] = []
     var pluginPages: [PluginPageDTO] = []
+    var pluginPanels: [PluginPanelDTO] = []
     var pluginCounts: [String: PluginStatCountDTO] = [:]
     var likedPlugins: Set<String> = []
     var hasBun = false
@@ -401,6 +526,32 @@ final class PluginsViewModel {
         }
     }
 
+    func loadPanels(client: MagpieAPIClient) async {
+        if let res = try? await client.send(.get("/api/plugin-panels"), as: [PluginPanelDTO].self) {
+            pluginPanels = res
+        }
+    }
+
+    /// 折叠或展开桌面侧边栏里的「插件页面」分组（`POST /api/plugin-pages/fold`）。
+    func foldPages(client: MagpieAPIClient, app: AppModel, folded: Bool) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable { let Folded: Bool }
+            let updated: SettingsDTO = try await client.send(
+                .post("/api/plugin-pages/fold", body: Body(Folded: folded)),
+                as: SettingsDTO.self
+            )
+            app.syncSettings(updated)
+            MagpieHaptics.light()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
     func arrangePages(client: MagpieAPIClient, order: [String]) async -> Bool {
         isOperating = true
         errorMessage = nil
@@ -414,6 +565,158 @@ final class PluginsViewModel {
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
             return false
+        }
+    }
+
+    // MARK: - 商店精选、筛选与排序（对齐原版 pluginweek.js / plugins.js）
+
+    var updateCount: Int {
+        max(availableUpdates.count, pendingWaits.count)
+    }
+
+    func installedEntry(for packageName: String) -> PluginEntryDTO? {
+        plugins.first { $0.packageName == packageName || $0.spec == packageName }
+    }
+
+    func listing(for entry: PluginEntryDTO) -> PluginListingDTO? {
+        let pkg = entry.packageName ?? entry.spec
+        return listings.first { $0.packageName == pkg || $0.packageName == entry.spec }
+    }
+
+    func usersCount(for packageName: String) -> Int {
+        pluginCounts[packageName]?.users ?? 0
+    }
+
+    func likesCount(for packageName: String) -> Int {
+        pluginCounts[packageName]?.likes ?? 0
+    }
+
+    /// 每日轮换「本周精选」：今日插件 + 最常用/周下载榜 + 最受欢迎榜（对齐原版 `pluginweek.js`）。
+    func weeklyPicks(referenceDate: Date = Date()) -> PluginWeeklyPicks? {
+        guard listings.count >= 2 else { return nil }
+        let byHot: (PluginListingDTO, PluginListingDTO) -> Bool = { lhs, rhs in
+            let lu = self.usersCount(for: lhs.packageName), ru = self.usersCount(for: rhs.packageName)
+            if lu != ru { return lu > ru }
+            let lw = lhs.npm?.weekly ?? 0, rw = rhs.npm?.weekly ?? 0
+            if lw != rw { return lw > rw }
+            let ll = self.likesCount(for: lhs.packageName), rl = self.likesCount(for: rhs.packageName)
+            if ll != rl { return ll > rl }
+            return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+        }
+
+        let used = listings.filter { usersCount(for: $0.packageName) > 0 }.sorted(by: byHot)
+        let downloaded = used.isEmpty
+            ? listings.filter { ($0.npm?.weekly ?? 0) > 0 }.sorted { ($0.npm?.weekly ?? 0) > ($1.npm?.weekly ?? 0) }
+            : []
+        let liked = listings.filter { likesCount(for: $0.packageName) > 0 }.sorted { lhs, rhs in
+            let ll = likesCount(for: lhs.packageName), rl = likesCount(for: rhs.packageName)
+            if ll != rl { return ll > rl }
+            return byHot(lhs, rhs)
+        }
+
+        let eligible = !used.isEmpty ? used : (!downloaded.isEmpty ? downloaded : listings)
+        guard !eligible.isEmpty else { return nil }
+
+        let communityUninstalled = eligible.filter { $0.community == true && !isInstalled($0) }
+        let pool = Array((communityUninstalled.isEmpty ? eligible : communityUninstalled).prefix(14))
+        let dayBucket = max(0, Int(referenceDate.timeIntervalSince1970 / 86_400))
+        let featured = pool[dayBucket % pool.count]
+
+        return PluginWeeklyPicks(
+            featured: featured,
+            topUsed: Array((used.isEmpty ? downloaded : used).prefix(4)),
+            topLiked: Array(liked.prefix(4)),
+            usesNpmDownloads: used.isEmpty
+        )
+    }
+
+    func discoverKindCounts(search: String) -> [PluginKindFilter: Int] {
+        let base = matchedListings(search: search)
+        var counts: [PluginKindFilter: Int] = [.all: base.count]
+        for item in base {
+            counts[PluginKindFilter.of(item), default: 0] += 1
+        }
+        return counts
+    }
+
+    func installedKindCounts(search: String) -> [PluginKindFilter: Int] {
+        let base = matchedInstalled(search: search)
+        var counts: [PluginKindFilter: Int] = [.all: base.count]
+        for item in base {
+            counts[PluginKindFilter.of(item), default: 0] += 1
+        }
+        return counts
+    }
+
+    func filteredListings(search: String, kind: PluginKindFilter, sort: PluginSortOrder) -> [PluginListingDTO] {
+        var list = matchedListings(search: search)
+        if kind != .all {
+            list = list.filter { PluginKindFilter.of($0) == kind }
+        }
+        switch sort {
+        case .popular:
+            list.sort { lhs, rhs in
+                let lu = usersCount(for: lhs.packageName), ru = usersCount(for: rhs.packageName)
+                if lu != ru { return lu > ru }
+                let lw = lhs.npm?.weekly ?? 0, rw = rhs.npm?.weekly ?? 0
+                if lw != rw { return lw > rw }
+                let ll = likesCount(for: lhs.packageName), rl = likesCount(for: rhs.packageName)
+                if ll != rl { return ll > rl }
+                return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+            }
+        case .weekly:
+            list.sort { lhs, rhs in
+                let lw = lhs.npm?.weekly ?? 0, rw = rhs.npm?.weekly ?? 0
+                if lw != rw { return lw > rw }
+                return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+            }
+        case .likes:
+            list.sort { lhs, rhs in
+                let ll = likesCount(for: lhs.packageName), rl = likesCount(for: rhs.packageName)
+                if ll != rl { return ll > rl }
+                let lu = usersCount(for: lhs.packageName), ru = usersCount(for: rhs.packageName)
+                if lu != ru { return lu > ru }
+                return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+            }
+        case .name:
+            list.sort { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        }
+        return list
+    }
+
+    func filteredInstalled(search: String, kind: PluginKindFilter) -> [PluginEntryDTO] {
+        var list = matchedInstalled(search: search)
+        if kind != .all {
+            list = list.filter { PluginKindFilter.of($0) == kind }
+        }
+        list.sort { lhs, rhs in
+            if lhs.hasUpdate != rhs.hasUpdate { return lhs.hasUpdate }
+            if lhs.isOff != rhs.isOff { return !lhs.isOff }
+            return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+        }
+        return list
+    }
+
+    private func matchedListings(search: String) -> [PluginListingDTO] {
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return listings }
+        return listings.filter {
+            $0.displayName.lowercased().contains(q)
+                || $0.packageName.lowercased().contains(q)
+                || $0.summaryText.lowercased().contains(q)
+                || ($0.npm?.publisher?.lowercased().contains(q) ?? false)
+                || ($0.providers ?? []).joined(separator: " ").lowercased().contains(q)
+        }
+    }
+
+    private func matchedInstalled(search: String) -> [PluginEntryDTO] {
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return plugins }
+        return plugins.filter {
+            $0.displayName.lowercased().contains(q)
+                || $0.spec.lowercased().contains(q)
+                || ($0.packageName?.lowercased().contains(q) ?? false)
+                || ($0.providers ?? []).joined(separator: " ").lowercased().contains(q)
         }
     }
 }

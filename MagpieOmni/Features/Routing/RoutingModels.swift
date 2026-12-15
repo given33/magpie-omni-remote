@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import UIKit
 import SwiftUI
 import Observation
 
@@ -195,6 +197,32 @@ struct GatewayRouteDTO: Decodable, Sendable, Identifiable, Hashable {
         self.usage = try? c.decodeIfPresent([GatewayUsageItemDTO].self, forKey: .usage)
     }
 
+    /// 顶层 provider 可能只是路由组首成员，实际提供方以执行记录为准。
+    var actualProvider: String? {
+        func nonempty(_ value: String?) -> String? {
+            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+            return value
+        }
+
+        // 优先成功的尝试；重试仍在进行或全部失败时显示最后一次实际尝试。
+        let attempt = tries?.last(where: {
+            guard let status = $0.status else { return false }
+            return (200..<300).contains(status) && nonempty($0.error) == nil
+        }) ?? tries?.last
+        if let value = nonempty(attempt?.id) ?? nonempty(attempt?.provider) { return value }
+        if let value = usage?.reversed().compactMap({ nonempty($0.provider) }).first { return value }
+        // 有执行记录但缺少身份时宁可显示未知，也不把计划中的提供方当作实际提供方。
+        guard (tries?.isEmpty ?? true) && (usage?.isEmpty ?? true) else { return nil }
+        return nonempty(provider)
+    }
+
+    /// 同一匹配结果供实时舞台与详情复用；精确 ID 优先于提供方别名。
+    var actualCandidateID: String? {
+        guard let actualProvider, let order else { return nil }
+        return order.first(where: { $0.id == actualProvider })?.id
+            ?? order.first(where: { $0.provider == actualProvider || $0.name == actualProvider })?.id
+    }
+
     /// 实际发往上游厂商的模型 ID（当与 `model` 不同时展示，upstream `Try.Wire`）。
     var effectiveWireModel: String? {
         guard let wire = tries?.last(where: { !($0.wire ?? "").isEmpty })?.wire,
@@ -380,6 +408,12 @@ struct GatewayWeighedDTO: Codable, Sendable, Identifiable, Hashable {
         return Int((used * 100).rounded())
     }
 
+    /// 从 `rest` 对象提取冷却键（供 `POST /api/gateway/unrest` 解除冷却）。
+    var restKey: String? {
+        if let k = rest?.string("key"), !k.isEmpty { return k }
+        return nil
+    }
+
     var isResting: Bool {
         guard let rest else { return false }
         switch rest {
@@ -397,6 +431,7 @@ struct GatewayWeighedDTO: Codable, Sendable, Identifiable, Hashable {
             default: return why
             }
         }
+        if case .bool(true) = rest { return String(localized: "冷却中") }
         return nil
     }
 
@@ -545,6 +580,7 @@ final class RoutingViewModel {
     /// 后台长轮询任务
     private var pollingTask: Task<Void, Never>?
     private var daysRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lifecycle = Set<AnyCancellable>()
 
     /// 高频路由事件合并到最多 5Hz 刷新，避免每个事件都重建整页 SwiftUI 视图。
     private var pendingRouteList: [GatewayRouteDTO]?
@@ -555,22 +591,30 @@ final class RoutingViewModel {
     // MARK: - 实时长轮询核心引擎
 
     /// 启动真正的长轮询（Long-polling）监听
-    func startRealtimeTrace(client: MagpieAPIClient) {
+    func startRealtimeTrace(client: MagpieAPIClient, app: AppModel? = nil) {
         stopPolling()
-        cancelPendingPublish()
         selectedDay = nil
         totals = nil
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in self?.pausePolling() }
+            .store(in: &lifecycle)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self, weak app] _ in self?.resumePolling(client: client, app: app) }
+            .store(in: &lifecycle)
+        resumePolling(client: client, app: app)
+    }
 
-        // 异步启动长轮询任务
+    private func resumePolling(client: MagpieAPIClient, app: AppModel?) {
+        guard UIApplication.shared.applicationState == .active, selectedDay == nil, pollingTask == nil else { return }
         pollingTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             await self.runLongPollingLoop(client: client)
         }
 
         // 异步定期拉取历史天数
         daysRefreshTask = Task { [weak self] in
-            guard let self else { return }
-            await self.loadAvailableDays(client: client)
+            guard let self, !Task.isCancelled else { return }
+            await self.loadAvailableDays(client: client, app: app)
         }
     }
 
@@ -578,6 +622,7 @@ final class RoutingViewModel {
     private func runLongPollingLoop(client: MagpieAPIClient) async {
         isLongPollingActive = true
         var initial = true
+        var delay = 3
 
         while !Task.isCancelled {
             do {
@@ -643,17 +688,22 @@ final class RoutingViewModel {
                 }
 
                 initial = false
+                delay = 3
             } catch {
                 if Task.isCancelled { break }
-                // 发生网络闪断，稍作退避重试
-                try? await Task.sleep(for: .seconds(2))
+                do { try await Task.sleep(for: .seconds(delay)) } catch { break }
+                delay = min(delay * 2, 60)
             }
         }
-        isLongPollingActive = false
     }
 
     /// 停止长轮询
     func stopPolling() {
+        lifecycle.removeAll()
+        pausePolling()
+    }
+
+    private func pausePolling() {
         pollingTask?.cancel()
         pollingTask = nil
         daysRefreshTask?.cancel()
@@ -729,6 +779,7 @@ final class RoutingViewModel {
         }
 
         // 切换到特定历史日期
+        pausePolling()
         selectedDay = day
         isLoading = true
         do {
@@ -750,14 +801,20 @@ final class RoutingViewModel {
     }
 
     /// 拉取可用的历史日期列表
-    func loadAvailableDays(client: MagpieAPIClient) async {
+    func loadAvailableDays(client: MagpieAPIClient, app: AppModel? = nil) async {
+        let token = app?.activationToken ?? UUID()
+        guard app == nil || app?.acceptsPrefetch(from: client, token: token) == true else { return }
+        if let cached = app?.prefetchedGatewayDays { availableDays = cached }
         do {
             let history: GatewayHistoryDTO = try await client.send(
                 .get("/api/gateway/history"),
                 as: GatewayHistoryDTO.self
             )
+            guard !Task.isCancelled,
+                  app == nil || app?.acceptsPrefetch(from: client, token: token) == true else { return }
             if let days = history.days {
                 self.availableDays = days
+                app?.prefetchedGatewayDays = days
             }
         } catch {}
     }
@@ -824,6 +881,32 @@ final class RoutingViewModel {
             query.append(URLQueryItem(name: "day", value: day))
         }
         return try await client.send(.get("/api/context/reply", query: query), as: PromptReplyDTO.self, timeout: 60)
+    }
+
+    /// 解除网关上某个账号/密钥的冷却状态（`POST /api/gateway/unrest`）。
+    func unrest(client: MagpieAPIClient, key: String) async -> Bool {
+        guard !key.isEmpty else { return false }
+        struct Body: Encodable { let key: String }
+        struct Res: Decodable { let lifted: Bool? }
+        do {
+            let res: Res = try await client.send(
+                .post("/api/gateway/unrest", body: Body(key: key)),
+                as: Res.self
+            )
+            MagpieHaptics.success()
+            return res.lifted ?? true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// 获取长等待挂起请求的诊断报告（`GET /api/gateway/held/{name}`）。
+    func fetchHeldReport(client: MagpieAPIClient, name: String) async -> String? {
+        struct Res: Decodable { let text: String? }
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        let res = try? await client.send(.get("/api/gateway/held/\(encoded)"), as: Res.self)
+        return res?.text
     }
 
     /// `POST /api/gateway/session-titles` 批量查询会话标题。

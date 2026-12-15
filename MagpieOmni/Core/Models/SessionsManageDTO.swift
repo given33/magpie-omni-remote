@@ -170,3 +170,69 @@ struct SessionStatsDayDTO: Codable, Sendable, Hashable {
     var cost: Double?
     var tokens: Int64?
 }
+
+/// `GET /api/sessions/search?agent=&q=` 按 Agent 检索会话全文结果。
+struct SessionManageSearchResponseDTO: Codable, Sendable {
+    var hits: [SessionManageSearchHitDTO]
+    var unread: Bool?
+    var partial: Bool?
+
+    init(hits: [SessionManageSearchHitDTO] = [], unread: Bool? = nil, partial: Bool? = nil) {
+        self.hits = hits
+        self.unread = unread
+        self.partial = partial
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.hits = (try? c.decode([SessionManageSearchHitDTO].self, forKey: .hits)) ?? []
+        self.unread = try? c.decodeIfPresent(Bool.self, forKey: .unread)
+        self.partial = try? c.decodeIfPresent(Bool.self, forKey: .partial)
+    }
+
+    enum CodingKeys: String, CodingKey { case hits, unread, partial }
+}
+
+struct SessionManageSearchHitDTO: Codable, Sendable, Identifiable, Hashable {
+    var id: String
+    var before: String?
+    var match: String?
+    var after: String?
+    var role: String?
+}
+
+/// `POST /api/sessions/codex-provider` 迁移 Codex 会话归属提供方的结果。
+struct CodexProviderMigrateResultDTO: Codable, Sendable, Hashable {
+    var moved: [CodexProviderMoveDTO]
+    var refused: [CodexProviderRefusedDTO]
+
+    init(moved: [CodexProviderMoveDTO] = [], refused: [CodexProviderRefusedDTO] = []) {
+        self.moved = moved
+        self.refused = refused
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.moved = (try? c.decode([CodexProviderMoveDTO].self, forKey: .moved)) ?? []
+        self.refused = (try? c.decode([CodexProviderRefusedDTO].self, forKey: .refused)) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey { case moved, refused }
+}
+
+struct CodexProviderMoveDTO: Codable, Sendable, Identifiable, Hashable {
+    var id: String
+    var from: String?
+    var to: String?
+    var files: [String]?
+    var backup: String?
+    var db: [String]?
+}
+
+struct CodexProviderRefusedDTO: Codable, Sendable, Identifiable, Hashable {
+    var id: String
+    var error: String
+    var active: Bool?
+    var stuck: Bool?
+    var from: String?
+}

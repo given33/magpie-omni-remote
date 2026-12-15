@@ -127,6 +127,8 @@ struct ProviderDetailView: View {
     @State private var showingGatewayKeys = false
     @State private var showingAgentAccounts = false
     @State private var showingClaudeScreens = false
+    @State private var showingBudgets = false
+    @State private var showingExtraAuth = false
     @State private var balanceAuthTarget: ProviderDTO.KeyItemDTO?
     @State private var orderingAccountMode: AccountOrderMode?
 
@@ -203,6 +205,51 @@ struct ProviderDetailView: View {
                         Label(String(localized: "重命名 ID"), systemImage: "character.cursor.ibeam")
                     }
                     if let provider {
+                        if !provider.isSubscription {
+                            Button {
+                                showingBudgets = true
+                            } label: {
+                                Label(String(localized: "花费预算（日/周/月）…"), systemImage: "chart.pie")
+                            }
+                        }
+                        Button {
+                            showingExtraAuth = true
+                        } label: {
+                            Label(String(localized: "专项登录与账号导入导出…"), systemImage: "person.badge.key")
+                        }
+                        Button {
+                            guard let client = app.client else { return }
+                            Task {
+                                _ = await activeVM.setProviderToggleAction(
+                                    client: client,
+                                    providerID: provider.id,
+                                    action: "thisdevice",
+                                    field: "thisDevice",
+                                    value: !(provider.thisDevice ?? false)
+                                )
+                            }
+                        } label: {
+                            Label(
+                                provider.thisDevice == true
+                                    ? String(localized: "取消仅本机保存（允许云同步）")
+                                    : String(localized: "仅本机保存（跳过云同步）"),
+                                systemImage: provider.thisDevice == true ? "icloud" : "icloud.slash"
+                            )
+                        }
+                        if provider.takesFlex == true {
+                            Button {
+                                guard let client = app.client else { return }
+                                var req = buildSaveRequest(provider: provider, newID: provider.id)
+                                req.flex = !(provider.flex ?? false)
+                                Task { _ = await activeVM.save(client: client, request: req) }
+                            } label: {
+                                Label(
+                                    provider.flex == true ? String(localized: "关闭 Ark Flex 弹性层") : String(localized: "开启 Ark Flex 弹性层"),
+                                    systemImage: "bolt.horizontal.circle"
+                                )
+                            }
+                        }
+                        Divider()
                         Button {
                             refreshModels(provider)
                         } label: {
@@ -306,9 +353,12 @@ struct ProviderDetailView: View {
             set: { if !$0 { settingsModelID = nil } }
         )) {
             if let modelID = settingsModelID {
+                let targetModel = provider?.models?.first(where: { $0.id == modelID })
+                    ?? ProviderModelDTO(id: modelID, name: settingsModelName)
                 ProviderModelSettingsSheet(
                     providerID: providerID,
                     modelID: modelID,
+                    model: targetModel,
                     picksUpstream: provider?.picksUpstream == true,
                     currentUpstream: app.state?.settings?.modelUpstreams?["\(providerID)/\(modelID)"] ?? "",
                     viewModel: activeVM,
@@ -343,6 +393,16 @@ struct ProviderDetailView: View {
         }
         .sheet(isPresented: $showingClaudeScreens) {
             ClaudeScreensSheet(viewModel: activeVM)
+        }
+        .sheet(isPresented: $showingBudgets) {
+            if let provider {
+                ProviderBudgetsSheet(provider: provider, viewModel: activeVM)
+            }
+        }
+        .sheet(isPresented: $showingExtraAuth) {
+            if let provider {
+                ProviderExtraAuthSheet(provider: provider, viewModel: activeVM)
+            }
         }
         .sheet(item: $orderingAccountMode) { mode in
             if let provider {
@@ -533,6 +593,37 @@ struct ProviderDetailView: View {
             }
             if let testError {
                 quickMessageRow(testError, color: MagpieTheme.red)
+            }
+            if let budgets = provider.budgets, !budgets.isEmpty {
+                Button {
+                    showingBudgets = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label(String(localized: "周期花费预算"), systemImage: "chart.pie.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(MagpieTheme.textPrimary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(MagpieTheme.textMuted)
+                        }
+                        ForEach(budgets) { b in
+                            HStack(spacing: 8) {
+                                Text(b.periodLabel)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(MagpieTheme.textMuted)
+                                ProgressView(value: b.progress)
+                                    .tint(b.held == true ? MagpieTheme.red : MagpieTheme.accent)
+                                Text(app.currency.formatPair(b.spent, b.usd))
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(b.held == true ? MagpieTheme.red : MagpieTheme.textSecondary)
+                            }
+                        }
+                    }
+                    .magpieCard(padding: 12)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -3007,6 +3098,13 @@ struct ProviderDetailView: View {
             isRefreshingModels = false
             if let response {
                 var message = String(localized: "已获取 \(response.count ?? 0) 个模型")
+                if let change = response.change {
+                    let added = change.added?.count ?? 0
+                    let removed = change.removed?.count ?? 0
+                    if added > 0 || removed > 0 {
+                        message += String(localized: "（+\(added) 新增 / -\(removed) 移除）")
+                    }
+                }
                 if let dropped = response.dropped, !dropped.isEmpty {
                     message += String(localized: "，\(dropped.count) 个已下架模型被移除")
                 }
@@ -3116,6 +3214,7 @@ struct ProviderDetailView: View {
 private struct ProviderModelSettingsSheet: View {
     let providerID: String
     let modelID: String
+    let model: ProviderModelDTO
     let picksUpstream: Bool
     let currentUpstream: String
     @Bindable var viewModel: ProvidersViewModel
@@ -3138,6 +3237,7 @@ private struct ProviderModelSettingsSheet: View {
     @State private var primed = false
     @State private var showingModelPrice = false
     @State private var showingOpenRouterUpstream = false
+    @State private var showingAdvancedPrefs = false
 
     var body: some View {
         NavigationStack {
@@ -3196,6 +3296,11 @@ private struct ProviderModelSettingsSheet: View {
 
                 Section(String(localized: "扩展配置")) {
                     Button {
+                        showingAdvancedPrefs = true
+                    } label: {
+                        Label(String(localized: "媒体角色（TTS/STT）与推理决策…"), systemImage: "waveform.and.mic")
+                    }
+                    Button {
                         showingModelPrice = true
                     } label: {
                         Label(String(localized: "自定义模型单价…"), systemImage: "dollarsign.circle")
@@ -3227,6 +3332,9 @@ private struct ProviderModelSettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showingModelPrice) {
                 ModelPriceSheet(modelID: modelID, viewModel: viewModel)
+            }
+            .sheet(isPresented: $showingAdvancedPrefs) {
+                ProviderModelAdvancedPrefsSheet(providerID: providerID, model: model, viewModel: viewModel)
             }
             .sheet(isPresented: $showingOpenRouterUpstream) {
                 OpenRouterEndpointsSheet(

@@ -38,7 +38,8 @@ final class EnvAndParityTests: XCTestCase {
         """
 
         let pairs = LibraryEnvValidator.parseEnvLines(raw)
-        let dict = Dictionary(uniqueKeysWithValues: pairs.map { ($0.key, $0.value) })
+        let dict = Dictionary(pairs.map { ($0.key, $0.value) }, uniquingKeysWith: { _, latest in latest })
+        XCTAssertEqual(dict.count, pairs.count)
 
         XCTAssertEqual(pairs.count, 5)
         XCTAssertEqual(dict["OPENAI_ORG_ID"], "org-demo-override")
@@ -68,7 +69,8 @@ final class EnvAndParityTests: XCTestCase {
         """#
 
         let pairs = LibraryEnvValidator.parseEnvLines(raw)
-        let dict = Dictionary(uniqueKeysWithValues: pairs.map { ($0.key, $0.value) })
+        let dict = Dictionary(pairs.map { ($0.key, $0.value) }, uniquingKeysWith: { _, latest in latest })
+        XCTAssertEqual(dict.count, pairs.count)
 
         XCTAssertEqual(dict["API_KEY"], "test-env-key-placeholder")
         XCTAssertEqual(dict["HASH_IN_DOUBLE"], "sec#ret")

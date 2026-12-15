@@ -122,6 +122,52 @@ enum WhatsNewCatalog {
     static func allReleases() -> [WhatsNewRelease] {
         [
             WhatsNewRelease(
+                version: "0.3.0",
+                releaseNotesURL: URL(string: "https://github.com/zxfccmm4/magpie-remote/releases/tag/v0.3.0")!,
+                features: [
+                    WhatsNewFeature(
+                        id: "0.3.0-masking-redesign",
+                        symbolName: "shield.lefthalf.filled",
+                        accentColor: .pink,
+                        title: String(localized: "焕新脱敏总览与五步链路追踪"),
+                        summary: String(localized: "复刻官方「没让厂商看到的」流向筛选图与 7/30 天柱状图，新增按请求/按值双模式、Facet 筛选与五步脱敏详情。"),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "0.3.0-plugins-redesign",
+                        symbolName: "puzzlepiece.extension.fill",
+                        accentColor: .indigo,
+                        title: String(localized: "全新插件商店与运行环境管理"),
+                        summary: String(localized: "收束为商店、已安装与内置三段式体验，引入本周精选榜单、分类排序、插件详情卡与变更日志，支持内置模块与插件页面管理。"),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "0.3.0-upstream-parity",
+                        symbolName: "arrow.triangle.2.circlepath",
+                        accentColor: .teal,
+                        title: String(localized: "完整同步上游 magpie 最新能力"),
+                        summary: String(localized: "同步路由组 AI 草稿与故障预演、智能体 CLI 检查与断开预览、备份与跨机同步、技能安全扫描、记忆夜间整理与网关 MCP 过滤。"),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "0.3.0-about-redesign",
+                        symbolName: "info.circle.fill",
+                        accentColor: .blue,
+                        title: String(localized: "重构关于页与一键连接诊断"),
+                        summary: String(localized: "采用原生分组与核心能力矩阵，实时展示客户端与服务端版本，支持一键复制诊断信息用于反馈问题。"),
+                        platform: .mobile
+                    ),
+                    WhatsNewFeature(
+                        id: "0.3.0-icons-i18n",
+                        symbolName: "globe",
+                        accentColor: .green,
+                        title: String(localized: "五语本地化与暗色品牌图标升级"),
+                        summary: String(localized: "完整覆盖简中、繁中、英文、日文与韩文，补齐上游品牌矢量图标并优化暗色模式下的单色图标显示。"),
+                        platform: .all
+                    ),
+                ]
+            ),
+            WhatsNewRelease(
                 version: "0.2.9",
                 releaseNotesURL: URL(string: "https://github.com/zxfccmm4/magpie-remote/releases/tag/v0.2.9")!,
                 features: [

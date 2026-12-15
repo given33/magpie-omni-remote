@@ -11,14 +11,15 @@ struct ServerSwitcherSheet: View {
     @State private var showingAdd = false
     @State private var editing: Connection?
     @State private var switchingID: UUID?
+    @State private var presentedActiveID: UUID?
     @State private var errorMessage: String?
 
     private var activeConnection: Connection? {
-        connections.first { $0.id == app.activeID }
+        connections.first { $0.id == presentedActiveID }
     }
 
     private var others: [Connection] {
-        connections.filter { $0.id != app.activeID }
+        connections.filter { $0.id != presentedActiveID }
     }
 
     var body: some View {
@@ -40,7 +41,7 @@ struct ServerSwitcherSheet: View {
                             } label: {
                                 serverRow(connection, active: false)
                             }
-                            .buttonStyle(MagpiePressableStyle())
+                            .buttonStyle(.plain)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
                                     delete(connection)
@@ -69,7 +70,7 @@ struct ServerSwitcherSheet: View {
                             .font(.subheadline.weight(.medium))
                             .frame(minHeight: 44)
                     }
-                    .buttonStyle(MagpiePressableStyle())
+                    .buttonStyle(.plain)
                     .foregroundStyle(MagpieTheme.accent)
                 }
 
@@ -81,11 +82,13 @@ struct ServerSwitcherSheet: View {
                     }
                 }
             }
+            .disabled(switchingID != nil)
             .navigationTitle(String(localized: "多服务器管理"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(String(localized: "完成")) { dismiss() }
+                        .disabled(switchingID != nil)
                 }
             }
             .sheet(isPresented: $showingAdd) {
@@ -96,45 +99,49 @@ struct ServerSwitcherSheet: View {
             }
             .overlay {
                 if switchingID != nil {
-                    VStack(spacing: 10) {
-                        ProgressView()
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small).tint(MagpieTone.ink)
                         Text(String(localized: "正在切换服务器…"))
-                            .font(.footnote)
-                            .foregroundStyle(MagpieTheme.textSecondary)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(MagpieTone.ink)
                     }
-                    .magpieLiquidCard(padding: 16, cornerRadius: 20)
+                    .padding(16)
+                    .magpieToneFloatingDialog(cornerRadius: 20)
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isModal)
                 }
             }
         }
+        .interactiveDismissDisabled(switchingID != nil)
+        .onChange(of: app.activeID, initial: true) { _, id in
+            if switchingID == nil { presentedActiveID = id }
+        }
     }
 
     private func serverRow(_ connection: Connection, active: Bool) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(active ? MagpieTheme.greenSoft : MagpieTheme.pill)
-                    .frame(width: 44, height: 44)
-                Image(systemName: "server.rack")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(active ? MagpieTheme.green : MagpieTheme.textSecondary)
-            }
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return HStack(spacing: 12) {
+            Image(systemName: "server.rack")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(active ? MagpieTone.success : MagpieTone.inkSecondary)
+                .frame(width: 40, height: 40)
+                .background(active ? MagpieTone.success.opacity(0.09) : MagpieTone.subtle, in: shape)
+                .overlay(shape.strokeBorder(active ? MagpieTone.success.opacity(0.28) : MagpieTone.border, lineWidth: 0.75))
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(connection.name)
                         .font(.system(.subheadline, weight: .semibold))
-                        .foregroundStyle(MagpieTheme.textPrimary)
+                        .foregroundStyle(MagpieTone.ink)
                     if active {
-                        MagpieStatusChip(text: String(localized: "已连接"), color: MagpieTheme.green)
+                        MagpieStatusChip(text: String(localized: "已连接"), color: MagpieTone.success)
                     } else if switchingID == connection.id {
-                        MagpieStatusChip(text: String(localized: "正在连接"), color: MagpieTheme.accent)
+                        MagpieStatusChip(text: String(localized: "正在连接"), color: MagpieTone.inkMuted)
                     }
                 }
                 Text(connection.urlString)
                     .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(MagpieTheme.textSecondary)
+                    .foregroundStyle(MagpieTone.inkMuted)
                     .lineLimit(1)
             }
 
@@ -143,7 +150,7 @@ struct ServerSwitcherSheet: View {
             if active {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(MagpieTheme.green)
+                    .foregroundStyle(MagpieTone.success)
             } else if switchingID == connection.id {
                 ProgressView().controlSize(.small)
             } else {
@@ -165,16 +172,20 @@ struct ServerSwitcherSheet: View {
         MagpieHaptics.selection()
         switchingID = connection.id
         errorMessage = nil
+        // Copy SwiftData fields before crossing the async boundary.
+        let id = connection.id
+        let name = connection.name
+        let urlString = connection.urlString
+        let fingerprint = connection.pinnedFingerprint
         Task {
             let switched = await app.activate(
-                id: connection.id,
-                name: connection.name,
-                urlString: connection.urlString, fingerprint: connection.pinnedFingerprint
+                id: id, name: name, urlString: urlString, fingerprint: fingerprint
             )
-            switchingID = nil
             if switched {
                 dismiss()
             } else {
+                switchingID = nil
+                presentedActiveID = app.activeID
                 errorMessage = app.errorMessage ?? String(localized: "无法连接到这个服务器。")
             }
         }

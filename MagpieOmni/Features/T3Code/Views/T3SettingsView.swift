@@ -5,6 +5,7 @@ struct T3SettingsView: View {
     @Environment(T3DomainStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var handoff = false
+    @State private var addHost = false
     @State private var revoke = false
     @State private var probing = false
     @State private var probeOK: Bool?
@@ -13,8 +14,36 @@ struct T3SettingsView: View {
     var body: some View {
         @Bindable var store = store
         NavigationStack { Form {
-            Section("宿主") {
-                Text(store.active?.host.name ?? "未连接")
+            Section {
+                ForEach(store.nodes, id: \.host.id) { node in
+                    let current = store.activeHostID == node.host.id
+                    let health = store.health[node.host.id]
+                    Button {
+                        Task { _ = await store.activate(node, automatic: false) }
+                    } label: {
+                        HStack {
+                            Image(systemName: node.host.role == .local ? "desktopcomputer" : "cloud")
+                            VStack(alignment: .leading) {
+                                Text(store.displayName(node)).font(.headline)
+                                Text([node.host.role == .local ? "本地电脑" : "云端", health?.result.health.label ?? "探测中"].joined(separator: " · "))
+                                    .font(.footnote).foregroundStyle(MagpieTheme.textSecondary)
+                            }
+                            Spacer()
+                            if current { Image(systemName: "checkmark").foregroundStyle(MagpieTheme.green).accessibilityLabel("当前宿主") }
+                            else { Text("切换") }
+                        }
+                    }
+                    .disabled(current || store.switching)
+                    .task(id: node.host.id) { _ = await store.refresh(node) }
+                }
+                Button("添加本地或云端宿主") { store.pairText = ""; addHost = true }.disabled(store.switching)
+                if store.switching { ProgressView("正在等待目标确认") }
+                if let problem = store.problem { Text(problem).foregroundStyle(MagpieTheme.red) }
+            } header: { Text("本地与云端宿主") } footer: {
+                Text("切换会打开目标宿主的工作区。要同时查看多个环境，请在会话的环境设置中使用 T3 配对码添加。")
+            }
+            Section("当前宿主") {
+                Text(store.active.map { store.displayName($0) } ?? "未连接")
                 if let pin = store.active.flatMap({ Fingerprint.safetyCode($0.fingerprint) }) { Text(pin).font(.body.monospaced()).textSelection(.enabled) }
                 Button("探测 T3 服务") { Task {
                     probing = true; probeResult = nil; probeOK = nil
@@ -31,7 +60,8 @@ struct T3SettingsView: View {
                         .foregroundStyle(probeOK == true ? MagpieTheme.green : MagpieTheme.red)
                 }
             }
-            Section("Family") { Toggle("断线后自动接力", isOn: $store.automatic); Button("查看租约与节点") { handoff = true } }
+            if let host = store.activeHostID { T3BarkSection().id(host) }
+            Section("T3 节点") { Toggle("断线后自动切换", isOn: $store.automatic); Button("切换节点与查看租约") { handoff = true } }
             Button("撤销配对", role: .destructive) { revoke = true }
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
@@ -39,11 +69,55 @@ struct T3SettingsView: View {
             }
         }.scrollContentBackground(.hidden).magpiePageBackground().navigationTitle("T3 设置").toolbar { Button("完成") { dismiss() } }
         .sheet(isPresented: $handoff) { T3HandoffSheet() }
+        .sheet(isPresented: $addHost) { T3PairingView() }
         .confirmationDialog("撤销本设备的配对授权？", isPresented: $revoke) {
             Button("撤销配对", role: .destructive) { Task {
                 do { try await store.unpair(); MagpieHaptics.success(); dismiss() }
                 catch { if !Task.isCancelled { problem = error.localizedDescription } }
             } }
         } }
+    }
+}
+
+private struct T3BarkSection: View {
+    @Environment(T3DomainStore.self) private var store
+    @State private var server = ""
+    @State private var deviceKey = ""
+    @State private var status: T3NotificationStatus?
+    @State private var busy = false
+    @State private var message: String?
+
+    var body: some View {
+        Section {
+            TextField("Bark 服务器（留空使用官方服务）", text: $server)
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            SecureField("Device Key", text: $deviceKey)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("保存并启用") { Task { await update("save") } }
+            Button("发送测试通知") { Task { await update("test") } }.disabled(status?.enabled != true)
+            Button("停用", role: .destructive) { Task { await update("disable") } }.disabled(status?.enabled != true)
+            if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+        } header: { Text("任务完成 Bark 通知") } footer: {
+            Text("仅发送任务状态，不发送会话内容。更换服务器时需重新输入 Device Key。")
+        }
+        .disabled(busy || store.switching)
+        .task { await update(nil) }
+    }
+
+    private func update(_ operation: String?) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await store.taskNotifications(operation: operation,
+                server: operation == "save" ? server.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+                deviceKey: operation == "save" ? deviceKey.trimmingCharacters(in: .whitespacesAndNewlines) : "")
+            status = result; server = result.barkServer; deviceKey = ""
+            if operation == "test" { message = "测试通知已发送" }
+            else if result.enabled {
+                message = result.deliveryFailed ? "上次发送失败，请检查配置" : result.listening ? "已启用" : "已启用，正在连接任务服务"
+            } else { message = result.legacyAvailable ? "可留空保存以沿用此宿主已有的通知配置" : "未启用" }
+        } catch is CancellationError { return }
+        catch { message = "操作失败，请检查宿主插件、权限和 Bark 配置" }
     }
 }

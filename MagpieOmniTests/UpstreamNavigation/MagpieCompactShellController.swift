@@ -667,6 +667,8 @@ final class MagpieCompactShellController: UIViewController {
                 .environment(app)
                 .environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] }))
                 .environment(UnifiedFleetStore())
+                .environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:]))
+                .environment(MagpieHostSync())
                 .modelContainer(modelContainer)
         )
         let host = UIHostingController(rootView: root)

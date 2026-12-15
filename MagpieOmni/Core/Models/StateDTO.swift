@@ -16,6 +16,15 @@ struct StateDTO: Codable, Sendable {
     var optionLists: [[Int]]?
     /// JS 网关插件注册的自定义路由策略。
     var jsRoutings: [JSRoutingDTO]?
+    /// CLI 版本落后于正在运行的服务端时的版本号提示。
+    var cliBehind: String?
+    /// 后台正在拉取供应商模型列表。
+    var fetching: Bool?
+    /// 网关端口被另一 magpie 或其他进程占用时的诊断信息。
+    var gatewayHeld: JSONValue?
+    var gatewayOther: JSONValue?
+    /// 配置自愈恢复提示。
+    var recovered: [JSONValue]?
 
     init(
         agents: [AgentDTO] = [],
@@ -28,7 +37,9 @@ struct StateDTO: Codable, Sendable {
         notice: String? = nil,
         options: [ModelOption]? = nil,
         optionLists: [[Int]]? = nil,
-        jsRoutings: [JSRoutingDTO]? = nil
+        jsRoutings: [JSRoutingDTO]? = nil,
+        cliBehind: String? = nil,
+        fetching: Bool? = nil
     ) {
         self.agents = agents
         self.clients = clients
@@ -41,6 +52,11 @@ struct StateDTO: Codable, Sendable {
         self.options = options
         self.optionLists = optionLists
         self.jsRoutings = jsRoutings
+        self.cliBehind = cliBehind
+        self.fetching = fetching
+        self.gatewayHeld = nil
+        self.gatewayOther = nil
+        self.recovered = nil
     }
 
     init(from decoder: Decoder) throws {
@@ -56,6 +72,11 @@ struct StateDTO: Codable, Sendable {
         self.options = try? container.decodeIfPresent([ModelOption].self, forKey: .options)
         self.optionLists = try? container.decodeIfPresent([[Int]].self, forKey: .optionLists)
         self.jsRoutings = try? container.decodeIfPresent([JSRoutingDTO].self, forKey: .jsRoutings)
+        self.cliBehind = try? container.decodeIfPresent(String.self, forKey: .cliBehind)
+        self.fetching = try? container.decodeIfPresent(Bool.self, forKey: .fetching)
+        self.gatewayHeld = try? container.decodeIfPresent(JSONValue.self, forKey: .gatewayHeld)
+        self.gatewayOther = try? container.decodeIfPresent(JSONValue.self, forKey: .gatewayOther)
+        self.recovered = try? container.decodeIfPresent([JSONValue].self, forKey: .recovered)
     }
 
     /// 展开某字段的可选模型：`list` 指向共享池，否则用字段自带 options。

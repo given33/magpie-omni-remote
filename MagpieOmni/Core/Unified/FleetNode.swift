@@ -67,10 +67,20 @@ struct MagpieFleetAdapter: OmniServiceAdapter {
     let app: AppModel
     let sessions = MagpieProbeSessions()
 
-    func probe(_ node: FleetNode) async -> ProbeResult {
+    @MainActor func probe(_ node: FleetNode) async -> ProbeResult {
         let clock = ContinuousClock()
         let start = clock.now
         guard let url = node.endpoints.first else { return .init(health: .degraded) }
+        if app.activationInFlight && node.id == app.activatingID {
+            // Let the foreground login own this node. Other nodes continue probing concurrently.
+            for _ in 0..<20 where app.activationInFlight && node.id == app.activatingID {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return .init(health: .degraded) }
+            }
+            if app.activationInFlight && node.id == app.activatingID { return .init(health: .degraded) }
+        }
+        if node.id == app.activeID, app.isConnected, app.activeURL == url,
+           app.activeFingerprint == node.pinnedFingerprint, let success = app.lastConnectionSuccess,
+           success.duration(to: .now) < .seconds(10) { return .init(health: .online) }
         do {
             let client = try await sessions.client(for: node, at: url)
             if !client.hasCookie { try await client.signIn(timeout: 5) }

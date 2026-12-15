@@ -1,0 +1,3 @@
+# Only for the forced-command SSH account; root owns the helper and all parents.
+Defaults:omni-trigger env_keep += "SSH_ORIGINAL_COMMAND"
+omni-trigger ALL=(root) NOPASSWD: /usr/local/sbin/omni-loop-trigger ""

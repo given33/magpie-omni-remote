@@ -38,7 +38,7 @@ def check(cloud):
     contract = configs['gateway/ports.json']
     bind, ports = contract['listen'], contract['ports']
     require(bind == '127.0.0.1' and ports['edge'] == 443 and ports['magpieWeb'] == 3426, 'Gateway boundary')
-    require(set(ports) == {'edge','magpieTLS','magpieWeb','magpieInference','dshWeb','dshLink','t3Web','t3Link','taskPush','loopStatusPort','loopTLS'} and
+    require(set(ports) == {'edge','magpieTLS','magpieWeb','magpieLocalWeb','magpieInference','dshWeb','dshLink','t3Web','t3Link','taskPush','loopStatusPort','loopTLS'} and
             all(type(p) == int and 0 < p < 65536 for p in ports.values()) and
             len(set(ports.values())) == len(ports), 'Invalid or conflicting port')
     # Parse the whole small stream configuration. Extra listeners, default fallthrough,
@@ -50,7 +50,9 @@ def check(cloud):
     require(lines(cloud/'gateway/nginx-omni-sni.conf.example') == expected.split(), 'SNI passthrough contract')
     caddy = f'''{{ admin off auto_https off }} https://magpie.example.invalid:{ports['magpieTLS']} {{ bind {bind}
         tls /etc/omni/tls/server.crt /etc/omni/tls/server.key {{ client_auth {{ mode require_and_verify
-        trust_pool file /etc/omni/tls/device-ca.crt }} }} @web path / /api/* /assets/* handle @web {{
+        trust_pool file /etc/omni/tls/device-ca.crt }} }} handle_path /omni-magpie/* {{
+        reverse_proxy {bind}:{ports['magpieWeb']} }} handle_path /local-magpie/* {{
+        reverse_proxy {bind}:{ports['magpieLocalWeb']} }} @web path / /api/* /assets/* handle @web {{
         reverse_proxy {bind}:{ports['magpieWeb']} }} handle {{ respond 404 }} }}'''
     caddy += f""" https://loop.example.invalid:{ports['loopTLS']} {{ bind {bind}
         tls /etc/omni/tls/server.crt /etc/omni/tls/server.key handle /api/v1/loop/* {{
@@ -102,7 +104,7 @@ def check(cloud):
     services = {'magpie-cloud': ('magpie-cloud','magpieWeb'), 'dsh-cloud':('dsh-cloud','dshWeb'),
                 't3-cloud':('t3-cloud','t3Web'), 'dsh-portable-steps':('dsh-cloud',None),
                 't3-worker-ssh-mux':('t3-cloud',None), 'dsh-task-push':('dsh-push',None)}
-    for name in ('omni-loop-runner','omni-loop-state','omni-bark-digest'):
+    for name in ('omni-loop-runner','omni-loop-once','omni-loop-mirror','omni-loop-state','omni-bark-digest'):
         services[name] = ('omni-loop',None)
     units = sorted(p for p in cloud.rglob('*') if p.name.endswith(('.service.example','.service')))
     require(len(units) == len(services) and {p.name.split('.')[0] for p in units} == services.keys(), 'Service inventory')
@@ -114,7 +116,21 @@ def check(cloud):
         require(svc['User'] == svc['Group'] == user and svc['UMask'] == '0077' and svc['NoNewPrivileges'] == 'yes'
                 and svc['ProtectSystem'] == 'strict' and svc['CapabilityBoundingSet'] == '', 'Service privilege: ' + name)
         args = shlex.split(svc['ExecStart'])
-        if name == 'magpie-cloud':
+        if name in ('omni-loop-once','omni-loop-mirror'):
+            flags = ['--once','--summary'] if name == 'omni-loop-once' else ['--mirror-only']
+            require(args == ['/usr/bin/python3','/opt/omni/automation/omni-loop/loop_runner.py',*flags], 'Loop execution mode: ' + name)
+            require(svc['WorkingDirectory']=='/var/lib/omni-loop' and svc['ProtectHome']=='yes'
+                    and svc['PrivateTmp']=='yes', 'Loop sandbox: ' + name)
+            if name == 'omni-loop-once':
+                require(svc['Type']=='oneshot' and svc['RuntimeDirectory']=='omni-loop-once'
+                        and svc['RuntimeDirectoryMode']=='0700' and svc['RuntimeDirectoryPreserve']=='yes'
+                        and svc['StandardOutput']=='file:/run/omni-loop-once/summary.json'
+                        and svc['TimeoutStartSec']=='infinity' and 'Restart' not in svc,
+                        'Loop summary lifecycle')
+            else:
+                require(svc['EnvironmentFile']=='-/etc/omni-loop/omni-loop-mirror.env'
+                        and svc['Restart']=='on-failure', 'Mirror credential isolation')
+        elif name == 'magpie-cloud':
             require(args == ['/usr/bin/env', f"MAGPIE_ADDR={bind}:{ports['magpieInference']}",
                              '/opt/magpie-cloud/bin/magpie','web','--gateway','--no-open','--addr',
                              f"{bind}:{ports['magpieWeb']}"], 'Magpie inference and web listeners')

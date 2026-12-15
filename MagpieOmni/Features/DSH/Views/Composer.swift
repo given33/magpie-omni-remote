@@ -246,12 +246,18 @@ struct ModelPickerSheet: View {
                                 if option.efforts.isEmpty {
                                     Button { Task { await choose(option) } } label: { modelLabel(option) }
                                 } else {
-                                    Menu {
-                                        Button("使用默认推理强度") { Task { await choose(option) } }
-                                        ForEach(option.efforts) { effort in
-                                            Button(effort.name) { Task { await choose(option, effort: effort.id) } }
-                                        }
-                                    } label: { modelLabel(option) }
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Button { Task { await choose(option) } } label: { modelLabel(option) }
+                                            .buttonStyle(.plain)
+                                        T4ReasoningEffortSlider(
+                                            stops: [T4EffortStop(id: "", label: "默认")] + option.efforts.map { T4EffortStop(id: $0.id, label: $0.name) },
+                                            selectedID: "",
+                                            onSelect: { effortID in
+                                                Task { await choose(option, effort: effortID.isEmpty ? nil : effortID) }
+                                            }
+                                        )
+                                    }
+                                    .padding(.vertical, 4)
                                 }
                             }
                         } header: { Text(filtered.first { $0.provider == provider }?.providerName ?? provider) }

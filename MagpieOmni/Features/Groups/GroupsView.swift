@@ -15,18 +15,26 @@ struct GroupsView: View {
 
     private enum ActiveSheet: Identifiable {
         case create
+        case smartCreate
         case importGroup
         case arrange
         case edit(String)
+        case smartEdit(String)
+        case replay(String)
+        case history(String)
         case reorder(String)
         case share(String)
 
         var id: String {
             switch self {
             case .create: return "create"
+            case .smartCreate: return "smartCreate"
             case .importGroup: return "import"
             case .arrange: return "arrange"
             case .edit(let id): return "edit:\(id)"
+            case .smartEdit(let id): return "smartEdit:\(id)"
+            case .replay(let id): return "replay:\(id)"
+            case .history(let id): return "history:\(id)"
             case .reorder(let id): return "reorder:\(id)"
             case .share(let id): return "share:\(id)"
             }
@@ -76,6 +84,8 @@ struct GroupsView: View {
         MagpieNavigationContainer {
             ScrollView {
                 VStack(spacing: 16) {
+                    RoutingSavingsSummaryCard(viewModel: viewModel)
+
                     foundCard
 
                     if !viewModel.templates.isEmpty {
@@ -112,7 +122,10 @@ struct GroupsView: View {
                             LazyVStack(spacing: 12) {
                                 ForEach(filteredGroups) { group in
                                     NavigationLink(value: group.ref) {
-                                        GroupCard(group: group)
+                                        GroupCard(
+                                            group: group,
+                                            tokenSeries: viewModel.groupTokens?.groups[group.id]
+                                        )
                                     }
                                     .buttonStyle(.plain)
                                     .magpieZoomSource(id: group.ref, in: zoomNamespace)
@@ -121,6 +134,21 @@ struct GroupsView: View {
                                             activeSheet = .edit(group.id)
                                         } label: {
                                             Label(String(localized: "编辑…"), systemImage: "pencil")
+                                        }
+                                        Button {
+                                            activeSheet = .smartEdit(group.id)
+                                        } label: {
+                                            Label(String(localized: "AI 智能编辑…"), systemImage: "wand.and.stars")
+                                        }
+                                        Button {
+                                            activeSheet = .replay(group.id)
+                                        } label: {
+                                            Label(String(localized: "在近期请求上试跑…"), systemImage: "play.circle")
+                                        }
+                                        Button {
+                                            activeSheet = .history(group.id)
+                                        } label: {
+                                            Label(String(localized: "版本历史…"), systemImage: "clock.arrow.circlepath")
                                         }
                                         if group.memberCount >= 2 {
                                             Button {
@@ -168,17 +196,22 @@ struct GroupsView: View {
             }
             .task {
                 if let client = app.client, viewModel.groups.isEmpty {
-                    await viewModel.load(client: client)
+                    await viewModel.load(client: client, app: app)
                 }
             }
             .refreshable {
                 if let client = app.client {
-                    await viewModel.load(client: client)
+                    await viewModel.load(client: client, app: app)
                 }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
+                        Button {
+                            activeSheet = .smartCreate
+                        } label: {
+                            Label(String(localized: "AI 智能创建路由组…"), systemImage: "wand.and.stars")
+                        }
                         if visibleGroupsForArrange.count >= 2 {
                             Button {
                                 activeSheet = .arrange
@@ -292,6 +325,20 @@ struct GroupsView: View {
         case .create:
             GroupEditView(editing: nil)
                 .environment(viewModel)
+        case .smartCreate:
+            GroupSmartDraftSheet(editing: nil, viewModel: viewModel)
+        case .smartEdit(let id):
+            if let group = viewModel.group(id: id) {
+                GroupSmartDraftSheet(editing: group, viewModel: viewModel)
+            }
+        case .replay(let id):
+            if let group = viewModel.group(id: id) {
+                GroupReplaySheet(group: group, viewModel: viewModel)
+            }
+        case .history(let id):
+            if let group = viewModel.group(id: id) {
+                GroupHistorySheet(group: group, viewModel: viewModel)
+            }
         case .importGroup:
             GroupImportSheet()
                 .environment(viewModel)
@@ -1032,6 +1079,7 @@ private struct GroupShareSheet: View {
 // MARK: - 原版风格 Group 卡片
 private struct GroupCard: View {
     let group: GroupDTO
+    var tokenSeries: [Int64]? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1113,6 +1161,13 @@ private struct GroupCard: View {
                     Image(systemName: "square.stack.3d.up")
                         .font(.system(size: 9))
                         .foregroundStyle(MagpieTheme.textMuted)
+                }
+            }
+
+            if let tokenSeries, tokenSeries.contains(where: { $0 > 0 }) {
+                HStack {
+                    Spacer()
+                    GroupMiniTokenChart(series: tokenSeries)
                 }
             }
         }

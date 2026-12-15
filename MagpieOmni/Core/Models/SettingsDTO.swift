@@ -36,6 +36,7 @@ struct SettingsDTO: Codable, Sendable, Hashable {
     var redactShape: Bool?
     var redactModelName: String?
     var redactModelDir: String?
+    var redactWords: [String]?
     var redactWordsAnyCase: Bool?
     var hideRequestText: Bool?
     var maskingPrint: String?
@@ -119,6 +120,145 @@ struct SettingsDTO: Codable, Sendable, Hashable {
     var publicURL: String?
     var onNetwork: Bool?
 
+    // MARK: - 媒体与辅助模型选择（Vision / Image / Video / STT / TTS / Translate / GroupDraft）
+    var visionModels: [ModelRefOptionDTO]?
+    var visionMissing: String?
+    var visionEffort: String?
+    var visionEfforts: [String]?
+    var visionEffortNow: String?
+    var imageGen: String?
+    var imageGenAuto: String?
+    var imageGenMissing: String?
+    var imageGenModels: [ModelRefOptionDTO]?
+    var videoGen: String?
+    var videoGenAuto: String?
+    var videoGenMissing: String?
+    var videoGenModels: [ModelRefOptionDTO]?
+    var speechToText: String?
+    var speechToTextAuto: String?
+    var speechToTextMissing: String?
+    var speechToTextModels: [ModelRefOptionDTO]?
+    var textToSpeech: String?
+    var textToSpeechAuto: String?
+    var textToSpeechMissing: String?
+    var textToSpeechModels: [ModelRefOptionDTO]?
+    var titleModels: [ModelRefOptionDTO]?
+    var translate: String?
+    var translateAuto: String?
+    var translateMissing: String?
+    var groupDraft: String?
+    var groupDraftMissing: String?
+
+    // MARK: - 网关行为、命名与路由展示偏好
+    var conciseOutput: Bool?
+    var noSavings: Bool?
+    var noSavingsCard: Bool?
+    var noWhatsNew: Bool?
+    var updateSkip: String?
+    var noAutoUpdate: Bool?
+    var noAutoDownload: Bool?
+    var autoRestart: Bool?
+    var updateMirror: String?
+    var updateHook: String?
+    var updateHookHost: String?
+    var updateHookTokenSet: Bool?
+    var plainOwnNames: Bool?
+    var idNames: Bool?
+    var providerFirst: Bool?
+    var busyLoad: Int?
+    var noAccountDiscovery: Bool?
+    var memberModel: Bool?
+    var noLoopGuard: Bool?
+    var claudeLeanPrompt: Bool?
+    var claudePrintMode: Bool?
+    var claudeRunsMost: Int?
+    var mcpTelemetry: Bool?
+    var contextCap: Int?
+    var contextCapAll: Bool?
+    var pluginPagesFolded: Bool?
+    var agentsHere: [String]?
+    var gatewayOn: Bool?
+    var gatewayWhy: String?
+    var gatewayPaused: Bool?
+
+    // MARK: - Codex / Claude 进阶控制与预热
+    var codexAsyncCompact: Bool?
+    var codexAsyncCompactPercent: Int?
+    var codexAutoReset: [String]?
+    var codexResetLead: Int?
+    var codexServiceTier: String?
+    var codexTitles: String?
+    var codexDescriptions: String?
+    var codexPredictions: String?
+    var codexAutoReview: String?
+    var codexClient: String?
+    var codexOpen: String?
+    var codexWarmAt: String?
+    var codexWarmed: String?
+    var claudeWarmed: String?
+    var codexUsers: [String]?
+    var claudeUsers: [String]?
+    var desktopIsolatedClaude: Bool?
+    var desktopLongest: Bool?
+
+    // MARK: - 告警阈值、额外通道与安全访问
+    var usageAlert: Int?
+    var balanceAlert: Double?
+    var resetReminder: Int?
+    var turnDoneAlert: Int?
+    var maskAlert: Bool?
+    var dingtalkSet: Bool?
+    var serverChanSet: Bool?
+    var notifyProblem: String?
+    var allowIPs: [String]?
+    var corsOrigins: [String]?
+    var githubTokenMask: String?
+    var githubTokenFrom: String?
+
+    // MARK: - 网络搜索与网页阅读器
+    var searchAPIs: [SearchAPIItemDTO]?
+    var searchVendors: [SearchVendorDTO]?
+    var searchProvider: String?
+    var searchChoices: [SearchChoiceDTO]?
+    var searchAuto: String?
+    var searchUnused: String?
+    var searchEfforts: [String]?
+    var searchEffortNow: String?
+    var searcher: String?
+    var searcherEffort: String?
+    var searchFirst: String?
+    var searchAll: Bool?
+    var searchCount: Int?
+    var pageReader: String?
+
+    // MARK: - 隐私脱敏高级规则
+    var redactModelDevice: String?
+    var redactRouteTo: String?
+    var maskRouteModels: [ModelRefOptionDTO]?
+    var redactRules: [RedactRuleDTO]?
+    var redactActions: [String: String]?
+    var redactAllow: [String]?
+
+    // MARK: - 每日签到状态与配置
+    var workbuddy: Bool?
+    var workbuddyCheckin: Bool?
+    var workbuddyCheckins: [CheckinResultItemDTO]?
+    var traeCheckin: Bool?
+    var traeCheckins: [CheckinResultItemDTO]?
+    var minimaxCheckin: Bool?
+    var minimaxCheckins: [CheckinResultItemDTO]?
+    var qoder: Bool?
+    var qoderCheckin: Bool?
+    var qoderCheckins: [CheckinResultItemDTO]?
+    var checkinAt: String?
+    var checkinAtOf: [String: String]?
+    var checkinOff: [String]?
+    var checkinAccounts: [CheckinAccountDTO]?
+    var checkinPlugins: [PluginCheckinDTO]?
+    var checkinRelays: [RelayCheckinDTO]?
+    var pluginCheckins: [String: Bool]?
+    var relayCheckins: [String: Bool]?
+
     init(
         theme: String? = nil,
         lang: String? = nil,
@@ -189,6 +329,7 @@ struct SettingsDTO: Codable, Sendable, Hashable {
         self.redactShape = try? container.decodeIfPresent(Bool.self, forKey: .redactShape)
         self.redactModelName = try? container.decodeIfPresent(String.self, forKey: .redactModelName)
         self.redactModelDir = try? container.decodeIfPresent(String.self, forKey: .redactModelDir)
+        self.redactWords = try? container.decodeIfPresent([String].self, forKey: .redactWords)
         self.redactWordsAnyCase = try? container.decodeIfPresent(Bool.self, forKey: .redactWordsAnyCase)
         self.claudeNoExtraUsage = try? container.decodeIfPresent(Bool.self, forKey: .claudeNoExtraUsage)
         self.claudeRegionHold = try? container.decodeIfPresent(Bool.self, forKey: .claudeRegionHold)
@@ -289,6 +430,141 @@ struct SettingsDTO: Codable, Sendable, Hashable {
         self.configBlocked = try? container.decodeIfPresent(String.self, forKey: .configBlocked)
         self.publicURL = try? container.decodeIfPresent(String.self, forKey: .publicURL)
         self.onNetwork = try? container.decodeIfPresent(Bool.self, forKey: .onNetwork)
+
+        // 媒体与辅助模型
+        self.visionModels = try? container.decodeIfPresent([ModelRefOptionDTO].self, forKey: .visionModels)
+        self.visionMissing = try? container.decodeIfPresent(String.self, forKey: .visionMissing)
+        self.visionEffort = try? container.decodeIfPresent(String.self, forKey: .visionEffort)
+        self.visionEfforts = try? container.decodeIfPresent([String].self, forKey: .visionEfforts)
+        self.visionEffortNow = try? container.decodeIfPresent(String.self, forKey: .visionEffortNow)
+        self.imageGen = try? container.decodeIfPresent(String.self, forKey: .imageGen)
+        self.imageGenAuto = try? container.decodeIfPresent(String.self, forKey: .imageGenAuto)
+        self.imageGenMissing = try? container.decodeIfPresent(String.self, forKey: .imageGenMissing)
+        self.imageGenModels = try? container.decodeIfPresent([ModelRefOptionDTO].self, forKey: .imageGenModels)
+        self.videoGen = try? container.decodeIfPresent(String.self, forKey: .videoGen)
+        self.videoGenAuto = try? container.decodeIfPresent(String.self, forKey: .videoGenAuto)
+        self.videoGenMissing = try? container.decodeIfPresent(String.self, forKey: .videoGenMissing)
+        self.videoGenModels = try? container.decodeIfPresent([ModelRefOptionDTO].self, forKey: .videoGenModels)
+        self.speechToText = try? container.decodeIfPresent(String.self, forKey: .speechToText)
+        self.speechToTextAuto = try? container.decodeIfPresent(String.self, forKey: .speechToTextAuto)
+        self.speechToTextMissing = try? container.decodeIfPresent(String.self, forKey: .speechToTextMissing)
+        self.speechToTextModels = try? container.decodeIfPresent([ModelRefOptionDTO].self, forKey: .speechToTextModels)
+        self.textToSpeech = try? container.decodeIfPresent(String.self, forKey: .textToSpeech)
+        self.textToSpeechAuto = try? container.decodeIfPresent(String.self, forKey: .textToSpeechAuto)
+        self.textToSpeechMissing = try? container.decodeIfPresent(String.self, forKey: .textToSpeechMissing)
+        self.textToSpeechModels = try? container.decodeIfPresent([ModelRefOptionDTO].self, forKey: .textToSpeechModels)
+        self.titleModels = try? container.decodeIfPresent([ModelRefOptionDTO].self, forKey: .titleModels)
+        self.translate = try? container.decodeIfPresent(String.self, forKey: .translate)
+        self.translateAuto = try? container.decodeIfPresent(String.self, forKey: .translateAuto)
+        self.translateMissing = try? container.decodeIfPresent(String.self, forKey: .translateMissing)
+        self.groupDraft = try? container.decodeIfPresent(String.self, forKey: .groupDraft)
+        self.groupDraftMissing = try? container.decodeIfPresent(String.self, forKey: .groupDraftMissing)
+
+        // 网关行为与命名偏好
+        self.conciseOutput = try? container.decodeIfPresent(Bool.self, forKey: .conciseOutput)
+        self.noSavings = try? container.decodeIfPresent(Bool.self, forKey: .noSavings)
+        self.noSavingsCard = try? container.decodeIfPresent(Bool.self, forKey: .noSavingsCard)
+        self.noWhatsNew = try? container.decodeIfPresent(Bool.self, forKey: .noWhatsNew)
+        self.updateSkip = try? container.decodeIfPresent(String.self, forKey: .updateSkip)
+        self.noAutoUpdate = try? container.decodeIfPresent(Bool.self, forKey: .noAutoUpdate)
+        self.noAutoDownload = try? container.decodeIfPresent(Bool.self, forKey: .noAutoDownload)
+        self.autoRestart = try? container.decodeIfPresent(Bool.self, forKey: .autoRestart)
+        self.updateMirror = try? container.decodeIfPresent(String.self, forKey: .updateMirror)
+        self.updateHook = try? container.decodeIfPresent(String.self, forKey: .updateHook)
+        self.updateHookHost = try? container.decodeIfPresent(String.self, forKey: .updateHookHost)
+        self.updateHookTokenSet = try? container.decodeIfPresent(Bool.self, forKey: .updateHookTokenSet)
+        self.plainOwnNames = try? container.decodeIfPresent(Bool.self, forKey: .plainOwnNames)
+        self.idNames = try? container.decodeIfPresent(Bool.self, forKey: .idNames)
+        self.providerFirst = try? container.decodeIfPresent(Bool.self, forKey: .providerFirst)
+        self.busyLoad = try? container.decodeIfPresent(Int.self, forKey: .busyLoad)
+        self.noAccountDiscovery = try? container.decodeIfPresent(Bool.self, forKey: .noAccountDiscovery)
+        self.memberModel = try? container.decodeIfPresent(Bool.self, forKey: .memberModel)
+        self.noLoopGuard = try? container.decodeIfPresent(Bool.self, forKey: .noLoopGuard)
+        self.claudeLeanPrompt = try? container.decodeIfPresent(Bool.self, forKey: .claudeLeanPrompt)
+        self.claudePrintMode = try? container.decodeIfPresent(Bool.self, forKey: .claudePrintMode)
+        self.claudeRunsMost = try? container.decodeIfPresent(Int.self, forKey: .claudeRunsMost)
+        self.mcpTelemetry = try? container.decodeIfPresent(Bool.self, forKey: .mcpTelemetry)
+        self.contextCap = try? container.decodeIfPresent(Int.self, forKey: .contextCap)
+        self.contextCapAll = try? container.decodeIfPresent(Bool.self, forKey: .contextCapAll)
+        self.pluginPagesFolded = try? container.decodeIfPresent(Bool.self, forKey: .pluginPagesFolded)
+        self.agentsHere = try? container.decodeIfPresent([String].self, forKey: .agentsHere)
+        self.gatewayOn = try? container.decodeIfPresent(Bool.self, forKey: .gatewayOn)
+        self.gatewayWhy = try? container.decodeIfPresent(String.self, forKey: .gatewayWhy)
+        self.gatewayPaused = try? container.decodeIfPresent(Bool.self, forKey: .gatewayPaused)
+
+        // Codex / Claude
+        self.codexAsyncCompact = try? container.decodeIfPresent(Bool.self, forKey: .codexAsyncCompact)
+        self.codexAsyncCompactPercent = try? container.decodeIfPresent(Int.self, forKey: .codexAsyncCompactPercent)
+        self.codexAutoReset = try? container.decodeIfPresent([String].self, forKey: .codexAutoReset)
+        self.codexResetLead = try? container.decodeIfPresent(Int.self, forKey: .codexResetLead)
+        self.codexServiceTier = try? container.decodeIfPresent(String.self, forKey: .codexServiceTier)
+        self.codexTitles = try? container.decodeIfPresent(String.self, forKey: .codexTitles)
+        self.codexDescriptions = try? container.decodeIfPresent(String.self, forKey: .codexDescriptions)
+        self.codexPredictions = try? container.decodeIfPresent(String.self, forKey: .codexPredictions)
+        self.codexAutoReview = try? container.decodeIfPresent(String.self, forKey: .codexAutoReview)
+        self.codexClient = try? container.decodeIfPresent(String.self, forKey: .codexClient)
+        self.codexOpen = try? container.decodeIfPresent(String.self, forKey: .codexOpen)
+        self.codexWarmAt = try? container.decodeIfPresent(String.self, forKey: .codexWarmAt)
+        self.codexWarmed = try? container.decodeIfPresent(String.self, forKey: .codexWarmed)
+        self.claudeWarmed = try? container.decodeIfPresent(String.self, forKey: .claudeWarmed)
+        self.codexUsers = try? container.decodeIfPresent([String].self, forKey: .codexUsers)
+        self.claudeUsers = try? container.decodeIfPresent([String].self, forKey: .claudeUsers)
+        self.desktopIsolatedClaude = try? container.decodeIfPresent(Bool.self, forKey: .desktopIsolatedClaude)
+        self.desktopLongest = try? container.decodeIfPresent(Bool.self, forKey: .desktopLongest)
+
+        // 告警、安全、搜索
+        self.usageAlert = try? container.decodeIfPresent(Int.self, forKey: .usageAlert)
+        self.balanceAlert = try? container.decodeIfPresent(Double.self, forKey: .balanceAlert)
+        self.resetReminder = try? container.decodeIfPresent(Int.self, forKey: .resetReminder)
+        self.turnDoneAlert = try? container.decodeIfPresent(Int.self, forKey: .turnDoneAlert)
+        self.maskAlert = try? container.decodeIfPresent(Bool.self, forKey: .maskAlert)
+        self.dingtalkSet = try? container.decodeIfPresent(Bool.self, forKey: .dingtalkSet)
+        self.serverChanSet = try? container.decodeIfPresent(Bool.self, forKey: .serverChanSet)
+        self.notifyProblem = try? container.decodeIfPresent(String.self, forKey: .notifyProblem)
+        self.allowIPs = try? container.decodeIfPresent([String].self, forKey: .allowIPs)
+        self.corsOrigins = try? container.decodeIfPresent([String].self, forKey: .corsOrigins)
+        self.githubTokenMask = try? container.decodeIfPresent(String.self, forKey: .githubTokenMask)
+        self.githubTokenFrom = try? container.decodeIfPresent(String.self, forKey: .githubTokenFrom)
+        self.searchAPIs = try? container.decodeIfPresent([SearchAPIItemDTO].self, forKey: .searchAPIs)
+        self.searchVendors = try? container.decodeIfPresent([SearchVendorDTO].self, forKey: .searchVendors)
+        self.searchProvider = try? container.decodeIfPresent(String.self, forKey: .searchProvider)
+        self.searchChoices = try? container.decodeIfPresent([SearchChoiceDTO].self, forKey: .searchChoices)
+        self.searchAuto = try? container.decodeIfPresent(String.self, forKey: .searchAuto)
+        self.searchUnused = try? container.decodeIfPresent(String.self, forKey: .searchUnused)
+        self.searchEfforts = try? container.decodeIfPresent([String].self, forKey: .searchEfforts)
+        self.searchEffortNow = try? container.decodeIfPresent(String.self, forKey: .searchEffortNow)
+        self.searcher = try? container.decodeIfPresent(String.self, forKey: .searcher)
+        self.searcherEffort = try? container.decodeIfPresent(String.self, forKey: .searcherEffort)
+        self.searchFirst = try? container.decodeIfPresent(String.self, forKey: .searchFirst)
+        self.searchAll = try? container.decodeIfPresent(Bool.self, forKey: .searchAll)
+        self.searchCount = try? container.decodeIfPresent(Int.self, forKey: .searchCount)
+        self.pageReader = try? container.decodeIfPresent(String.self, forKey: .pageReader)
+
+        // 脱敏规则与签到
+        self.redactModelDevice = try? container.decodeIfPresent(String.self, forKey: .redactModelDevice)
+        self.redactRouteTo = try? container.decodeIfPresent(String.self, forKey: .redactRouteTo)
+        self.maskRouteModels = try? container.decodeIfPresent([ModelRefOptionDTO].self, forKey: .maskRouteModels)
+        self.redactRules = try? container.decodeIfPresent([RedactRuleDTO].self, forKey: .redactRules)
+        self.redactActions = try? container.decodeIfPresent([String: String].self, forKey: .redactActions)
+        self.redactAllow = try? container.decodeIfPresent([String].self, forKey: .redactAllow)
+        self.workbuddy = try? container.decodeIfPresent(Bool.self, forKey: .workbuddy)
+        self.workbuddyCheckin = try? container.decodeIfPresent(Bool.self, forKey: .workbuddyCheckin)
+        self.workbuddyCheckins = try? container.decodeIfPresent([CheckinResultItemDTO].self, forKey: .workbuddyCheckins)
+        self.traeCheckin = try? container.decodeIfPresent(Bool.self, forKey: .traeCheckin)
+        self.traeCheckins = try? container.decodeIfPresent([CheckinResultItemDTO].self, forKey: .traeCheckins)
+        self.minimaxCheckin = try? container.decodeIfPresent(Bool.self, forKey: .minimaxCheckin)
+        self.minimaxCheckins = try? container.decodeIfPresent([CheckinResultItemDTO].self, forKey: .minimaxCheckins)
+        self.qoder = try? container.decodeIfPresent(Bool.self, forKey: .qoder)
+        self.qoderCheckin = try? container.decodeIfPresent(Bool.self, forKey: .qoderCheckin)
+        self.qoderCheckins = try? container.decodeIfPresent([CheckinResultItemDTO].self, forKey: .qoderCheckins)
+        self.checkinAt = try? container.decodeIfPresent(String.self, forKey: .checkinAt)
+        self.checkinAtOf = try? container.decodeIfPresent([String: String].self, forKey: .checkinAtOf)
+        self.checkinOff = try? container.decodeIfPresent([String].self, forKey: .checkinOff)
+        self.checkinAccounts = try? container.decodeIfPresent([CheckinAccountDTO].self, forKey: .checkinAccounts)
+        self.checkinPlugins = try? container.decodeIfPresent([PluginCheckinDTO].self, forKey: .checkinPlugins)
+        self.checkinRelays = try? container.decodeIfPresent([RelayCheckinDTO].self, forKey: .checkinRelays)
+        self.pluginCheckins = try? container.decodeIfPresent([String: Bool].self, forKey: .pluginCheckins)
+        self.relayCheckins = try? container.decodeIfPresent([String: Bool].self, forKey: .relayCheckins)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -296,7 +572,7 @@ struct SettingsDTO: Codable, Sendable, Hashable {
         case dayStart, quotaLeft, chineseUnits, contrast, inUncached, timeZone
         case lan, lanKeyId, gatewayConversations, proxyNow, proxySource, proxies
         case redact, redactPersonal, redactModel
-        case redactShape, redactModelName, redactModelDir, redactWordsAnyCase, hideRequestText, maskingPrint, maskingSet, agentTelemetryOff
+        case redactShape, redactModelName, redactModelDir, redactWords, redactWordsAnyCase, hideRequestText, maskingPrint, maskingSet, agentTelemetryOff
         case claudeCacheEnabled = "claudeCache"
         case claudeAttributionOff = "claudeAttribution"
         case claudeAttributionRaw
@@ -313,6 +589,28 @@ struct SettingsDTO: Codable, Sendable, Hashable {
         case otel, fx
         case disabledModels, gatewayMode, requestArchive, requestArchiveLocal
         case mtls, mtlsCerts, mtlsError, mtlsSaved, joinOn, configBlocked, publicURL, onNetwork
+        case visionModels, visionMissing, visionEffort, visionEfforts, visionEffortNow
+        case imageGen, imageGenAuto, imageGenMissing, imageGenModels
+        case videoGen, videoGenAuto, videoGenMissing, videoGenModels
+        case speechToText, speechToTextAuto, speechToTextMissing, speechToTextModels
+        case textToSpeech, textToSpeechAuto, textToSpeechMissing, textToSpeechModels
+        case titleModels, translate, translateAuto, translateMissing, groupDraft, groupDraftMissing
+        case conciseOutput, noSavings, noSavingsCard, noWhatsNew, updateSkip
+        case noAutoUpdate, noAutoDownload, autoRestart, updateMirror, updateHook, updateHookHost, updateHookTokenSet
+        case plainOwnNames, idNames, providerFirst, busyLoad, noAccountDiscovery
+        case memberModel, noLoopGuard, claudeLeanPrompt, claudePrintMode, claudeRunsMost
+        case mcpTelemetry, contextCap, contextCapAll, pluginPagesFolded, agentsHere, gatewayOn, gatewayWhy, gatewayPaused
+        case codexAsyncCompact, codexAsyncCompactPercent, codexAutoReset, codexResetLead, codexServiceTier
+        case codexTitles, codexDescriptions, codexPredictions, codexAutoReview, codexClient, codexOpen
+        case codexWarmAt, codexWarmed, claudeWarmed, codexUsers, claudeUsers, desktopIsolatedClaude, desktopLongest
+        case usageAlert, balanceAlert, resetReminder, turnDoneAlert, maskAlert, dingtalkSet, serverChanSet, notifyProblem
+        case allowIPs, corsOrigins, githubTokenMask, githubTokenFrom
+        case searchAPIs, searchVendors, searchProvider, searchChoices, searchAuto, searchUnused, searchEfforts, searchEffortNow
+        case searcher, searcherEffort, searchFirst, searchAll, searchCount, pageReader
+        case redactModelDevice, redactRouteTo, maskRouteModels, redactRules, redactActions, redactAllow
+        case workbuddy, workbuddyCheckin, workbuddyCheckins, traeCheckin, traeCheckins
+        case minimaxCheckin, minimaxCheckins, qoder, qoderCheckin, qoderCheckins
+        case checkinAt, checkinAtOf, checkinOff, checkinAccounts, checkinPlugins, checkinRelays, pluginCheckins, relayCheckins
     }
 }
 
@@ -602,6 +900,9 @@ struct PrivacyModelStateDTO: Codable, Sendable, Hashable {
     var failed: String?
     var folder: String?
     var folderSet: Bool?
+    var runOn: String?
+    var devices: [PrivacyDeviceDTO]?
+    var listing: Bool?
     var minScore: Double?
     var defaultScore: Double?
     var models: [PrivacyModelItemDTO]?

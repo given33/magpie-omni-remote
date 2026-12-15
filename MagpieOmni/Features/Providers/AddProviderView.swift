@@ -8,6 +8,7 @@ struct AddProviderView: View {
     @Environment(AppModel.self) private var app
     @Environment(ProvidersViewModel.self) private var viewModel
 
+    @State private var quickIsBusy = false
     @State private var searchText = ""
     @State private var selectedPreset: PresetDTO?
     @State private var selectedRegion: PresetRegionDTO?
@@ -92,7 +93,17 @@ struct AddProviderView: View {
                         configureForm
                             .transition(.opacity.combined(with: .move(edge: .trailing)))
                     } else {
+                        QuickProviderSetupCard(isBusy: $quickIsBusy) { base, key, name in
+                            customHost = base
+                            apiKey = key
+                            customName = name
+                            if let normalized = try? QuickProviderSetupLogic.normalizeBaseURL(base) {
+                                customID = QuickProviderSetupLogic.uniqueID(base: normalized, existing: Set(viewModel.providers.map(\.id)))
+                            }
+                            isCustom = true
+                        }
                         presetsList
+                            .disabled(quickIsBusy)
                             .transition(.opacity.combined(with: .scale(scale: 0.985)))
                     }
                 }
@@ -107,10 +118,11 @@ struct AddProviderView: View {
             .searchable(text: $searchText, prompt: String(localized: "搜索厂商、ID 或中转…"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "取消")) { dismiss() }
+                    Button(String(localized: "取消")) { dismiss() }.disabled(quickIsBusy)
                 }
             }
         }
+        .interactiveDismissDisabled(quickIsBusy)
     }
 
     // MARK: - 预设选择

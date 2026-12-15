@@ -83,3 +83,29 @@ extension ProtocolTypesTests {
     }
   }
 }
+
+extension ProtocolTypesTests {
+  func testPaintedAndDSHCompatibleVoiceMessages() throws {
+    let samples: [(String, BridgeEvent)] = [
+      (#"{"type":"painted"}"#, .painted),
+      (#"{"type":"voice-start","id":"t3m-1","x":12.5,"y":20,"width":390}"#,
+       .voiceStart(id: "t3m-1", x: 12.5, y: 20, width: 390)),
+      (#"{"type":"voice-stop","id":"t3m-1"}"#, .voiceStop(id: "t3m-1")),
+      (#"{"type":"voice-cancel","id":"t3m-1"}"#, .voiceCancel(id: "t3m-1")),
+    ]
+    for (raw, expected) in samples {
+      let event = try JSONDecoder().decode(BridgeEvent.self, from: Data(raw.utf8))
+      XCTAssertEqual(event, expected)
+      let encoded = try JSONEncoder().encode(event)
+      XCTAssertEqual(try JSONDecoder().decode(BridgeEvent.self, from: encoded), expected)
+      let keys = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+      let source = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+      XCTAssertEqual(Set(keys.keys), Set(source.keys))
+    }
+    for raw in [#"{"type":"voice-start","id":"t3m-1"}"#,
+                #"{"type":"voice-start","id":"t3m-1","x":"12","y":0,"width":390}"#,
+                #"{"type":"voice-stop"}"#, #"{"type":"voice-cancel"}"#] {
+      XCTAssertThrowsError(try JSONDecoder().decode(BridgeEvent.self, from: Data(raw.utf8)))
+    }
+  }
+}

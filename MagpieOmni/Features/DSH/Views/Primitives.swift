@@ -39,15 +39,14 @@ struct StateDot: View {
 }
 
 /// DSH StateDot spinner: a faint track and a 12-unit arc turning every 1.5 s.
-/// List-embedded spinners tick at 60 Hz; only the session's main running indicator
-/// (LoadingIcon) is allowed to drive the display at 120 Hz.
 struct Spinner: View {
     var size: CGFloat = 16
     var color: Color = Theme.mark
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || scenePhase != .active)) { context in
             let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.5) / 1.5
             ZStack {
                 Circle().stroke(color.opacity(0.25), lineWidth: 2)
@@ -64,11 +63,11 @@ struct Spinner: View {
 }
 
 /// The running indicator's icon: DSH `loading-outline`, turning.
-/// This is the session's primary progress cue, so it keeps the full 120 Hz cadence.
 struct LoadingIcon: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 120, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || scenePhase != .active)) { context in
             let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
             DSHIcon("loading-outline").rotationEffect(.degrees(reduceMotion ? 0 : turn * 360))
         }
@@ -76,17 +75,17 @@ struct LoadingIcon: View {
 }
 
 /// TextShimmer: a highlight sweeps across a live label every 1.8 s (1.5 s sweep, .3 s rest).
-/// The sweep is slow, so 30 Hz is visually identical to 120 Hz at a third of the redraw cost.
 struct ShimmerText: View {
     let text: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Text(text)
             .lineLimit(1)
             .overlay {
                 if !reduceMotion {
-                    TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                    TimelineView(.animation(minimumInterval: 1 / 20, paused: scenePhase != .active)) { context in
                         let cycle = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8)
                         let progress = min(1, max(0, (cycle - 0.3) / 1.5))
                         GeometryReader { geo in

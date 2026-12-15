@@ -26,7 +26,7 @@ final class UnifiedFleetTests: XCTestCase {
         XCTAssertEqual(target(active, misses: 2), peer.id)
         XCTAssertNil(target(node(.desktop, .degraded, family: family), misses: 2))
         XCTAssertNil(target(node(.desktop, .offline, family: nil), misses: 2))
-        XCTAssertNil(HandoffPolicy().candidate(for: active, among: candidates, misses: 2, onLAN: false, manualOverride: false))
+        XCTAssertNil(HandoffPolicy(automatic: false).candidate(for: active, among: candidates, misses: 2, onLAN: false, manualOverride: false))
     }
 
     func testLANPreferenceHonorsManualSelectionAndNetworkRoute() {
@@ -97,7 +97,8 @@ final class UnifiedFleetTests: XCTestCase {
 
     func testTopologyUsesSelectedNodesAndUniqueHealthyFamilyPeers() {
         let desktops = OmniDomain.allCases.map { node(.desktop, .online, family: family, service: $0) }
-        let ids = Dictionary(uniqueKeysWithValues: desktops.map { ($0.service, $0.id) })
+        let ids = Dictionary(desktops.map { ($0.service, $0.id) }, uniquingKeysWith: { _, latest in latest })
+        XCTAssertEqual(ids.count, desktops.count)
         let peers = [node(.cloud, .online, family: family), node(.cloud, .degraded, family: family, service: .dsh),
                      node(.cloud, .online, family: UUID(), service: .t3code)]
         let summary = OmniTopologySummary(nodes: desktops + peers, activeIDs: ids)
@@ -107,7 +108,7 @@ final class UnifiedFleetTests: XCTestCase {
     }
 
     func testProductionCompactShellBuildsWithAllDestinationsReachable() {
-        let host = UIHostingController(rootView: MainTabView().environment(AppModel()).environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] })).environment(UnifiedFleetStore()).environment(\.horizontalSizeClass, .compact))
+        let host = UIHostingController(rootView: MainTabView().environment(AppModel()).environment(T3DomainStore(loadPairs: { [] }, loadGrants: { [:] })).environment(UnifiedFleetStore()).environment(DSHDomainStore(defaults: .standard, devices: [], familyOwners: [:])).environment(MagpieHostSync()).environment(\.horizontalSizeClass, .compact))
         host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         host.view.layoutIfNeeded()
         XCTAssertEqual(Set(MorePage.allCases.map(\.rawValue)), Set(AppPage.allCases.filter { $0 != .more }.map(\.rawValue)))

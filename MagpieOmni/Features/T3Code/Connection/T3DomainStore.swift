@@ -1,6 +1,16 @@
+import CryptoKit
 import Foundation
 import Observation
 import T3MobileCore
+
+protocol T3HandoffTransport: Sendable {
+    func checkpoint(_ node: PairedHost, _ value: HandoffRequest) async throws
+    func handoff(_ node: PairedHost, _ value: HandoffRequest) async throws -> String
+    func claimedRoute(_ node: PairedHost, _ value: HandoffRequest) async throws -> String
+    func close()
+}
+
+extension T3PinnedTransport: T3HandoffTransport {}
 
 struct T3Health: Sendable {
     let probe: Probe?, sync: SyncResponse?, lost: Bool
@@ -9,22 +19,53 @@ struct T3Health: Sendable {
     var result: ProbeResult {
         .init(health: probe?.upstreamOk == true ? .online : lost ? .offline : .degraded, latencyMs: probe?.latencyMs)
     }
-    private actor Routes {
+    actor Routes {
         static let shared = Routes()
-        var last: [String: String] = [:]
+        private var last: [String: String] = [:]
+        private let defaults: UserDefaults
+
+        init(suiteName: String? = nil) {
+            defaults = suiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        }
+
+        private func digest(_ value: String) -> String {
+            SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+
+        func prioritized(_ addresses: [String], for id: String, fallback: String? = nil) -> [String] {
+            let saved = defaults.string(forKey: "t3.fastRoute." + digest(id))
+            let previous = last[id].flatMap { addresses.contains($0) ? $0 : nil }
+                ?? addresses.first(where: { digest($0) == saved }) ?? fallback
+            return addresses.filter { $0 == previous } + addresses.filter { $0 != previous }
+        }
         func record(_ address: String, for id: String) {
             if last.count >= 64, last[id] == nil { last.removeAll(keepingCapacity: true) }
             last[id] = address
+            defaults.set(digest(address), forKey: "t3.fastRoute." + digest(id))
+        }
+    }
+    static func failure(_ error: Error) -> Self {
+        switch error {
+        case T3LinkError.status(401): return Self(probe: nil, sync: nil, lost: false, revoked: true)
+        case T3LinkError.status(500...599), T3LinkError.status(408): return Self(probe: nil, sync: nil, lost: true)
+        case let failure as URLError:
+            switch failure.code {
+            case .timedOut, .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+                 .dnsLookupFailed, .internationalRoamingOff, .callIsActive, .dataNotAllowed, .cannotLoadFromNetwork,
+                 .resourceUnavailable, .backgroundSessionWasDisconnected:
+                return Self(probe: nil, sync: nil, lost: true)
+            default: return .unknown
+            }
+        default: return .unknown
         }
     }
     static func measure(_ node: PairedHost) async -> Self {
-        let last = await Routes.shared.last[node.host.id]
-        let addresses = node.hosts.filter { $0 == last } + node.hosts.filter { $0 != last }
+        let addresses = await Routes.shared.prioritized(node.hosts, for: node.host.id)
         return await withTaskGroup(of: Self.self) { group in
             for (index, address) in addresses.enumerated() {
                 group.addTask {
                     guard let endpoint = try? T3MobileCore.Endpoint(address) else { return .unknown }
-                    if index > 0 { try? await Task.sleep(for: .milliseconds(150 * index)) }
+                    if index > 0 { try? await Task.sleep(for: .milliseconds(60 * index)) }
                     guard !Task.isCancelled else { return .unknown }
                     let lease = T3PinnedTransport.lease(node, endpoint); defer { withExtendedLifetime(lease) {} }
                     let channel = lease.value
@@ -32,15 +73,12 @@ struct T3Health: Sendable {
                         let start = ProcessInfo.processInfo.systemUptime, s = try await channel.sync(node).value
                         let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
                         return Self(probe: .init(endpoint: endpoint, latencyMs: ms, upstreamOk: s.upstreamOk), sync: s, lost: !s.upstreamOk)
-                    } catch T3LinkError.status(401) { return Self(probe: nil, sync: nil, lost: false, revoked: true) }
-                    catch let error as URLError {
-                        let loss: Set<URLError.Code> = [.timedOut, .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .dnsLookupFailed]
-                        return Self(probe: nil, sync: nil, lost: loss.contains(error.code))
-                    } catch { return .unknown }
+                    } catch { return Self.failure(error) }
                 }
             }
             var samples: [Self] = []
             for await sample in group {
+                if sample.revoked { group.cancelAll(); return sample }
                 if let probe = sample.probe, probe.upstreamOk {
                     group.cancelAll()
                     if let address = addresses.first(where: { (try? T3MobileCore.Endpoint($0)) == probe.endpoint }) {
@@ -57,12 +95,26 @@ struct T3Health: Sendable {
 }
 
 @Observable @MainActor final class T3DomainStore {
-    private(set) var session: BrowserSession?
+    private(set) var rnInitialProps: MagpieHostInitialProps?
     private(set) var ready = false
-    private(set) var drawerOpen = false
-    @ObservationIgnored weak var browser: OfficialWebView.Coordinator?
-    @ObservationIgnored private var browserRetryAt: TimeInterval = 0
-    @ObservationIgnored private var routeTitle = ""
+    private(set) var directOnly = false
+    private(set) var painted = false
+    private(set) var paintTimedOut = false
+    private(set) var retrying = false
+    var recoveryDismissed = false
+    private(set) var hasPaintedSession = false
+    @ObservationIgnored private var foreground = true
+    @ObservationIgnored private var rnSignal: AsyncStream<Void>.Continuation?
+    @ObservationIgnored private var observerID: UUID?
+    @ObservationIgnored private var rnEvent = 0
+    @ObservationIgnored private(set) var rnWaitID: UUID?
+    @ObservationIgnored private var needsProbe = false
+    @ObservationIgnored private var lastInterruption: ContinuousClock.Instant?
+    @ObservationIgnored private let bridgeCoordinator: MagpieOmniBridgeCoordinator
+    @ObservationIgnored private var bridgeDeactivation: Task<Void, Never>?
+    @ObservationIgnored private var activatingRevision: Int?
+    @ObservationIgnored private var rnRevision = 0
+    @ObservationIgnored private var rnRetryAt: TimeInterval = 0
     private(set) var pairs: [PairedHost] = []
     private(set) var anchorID: String?
     private(set) var activeHostID: String?
@@ -76,31 +128,62 @@ struct T3Health: Sendable {
     private(set) var loadingOlder = false
     private(set) var olderBefore: T3Value?
     private(set) var config: T3ServerConfig?
-    private(set) var switching = false
+    private(set) var switching = false {
+        didSet { if !switching { wakeReactNative() } }
+    }
+    private(set) var switchingTarget: PairedHost?
     @ObservationIgnored private var resumeKey: String?
     @ObservationIgnored private var shellCursor = T3SubscriptionCursor()
     @ObservationIgnored private var threadCursor = T3SubscriptionCursor()
     var selection: String? { didSet { if oldValue != selection { threadCursor = .init(); projection = nil; children = []; checkpoint = nil } } }
     var problem: String?
     var pairing = false
+    var hostSettings = false
     var pairText = ""
-    var automatic: Bool { didSet { defaults.set(automatic, forKey: "t3.automatic") } }
+    var automatic: Bool { didSet {
+        defaults.set(automatic, forKey: "t3.automatic")
+        if !automatic { resetLossCount() }
+    } }
     private let defaults: UserDefaults
     let preview = OmniSnapshotPreview()
     private var policy = FailoverPolicy()
+    private var observationPending = false
+    private var preferredCloudID: String?
+    private var approvedTarget: PairedHost?
     private var checkpoint: HandoffRequest?
     private var grants: [String: PairedHost] = [:]
+    private let handoffTransport: (T3MobileCore.Endpoint, String) -> any T3HandoffTransport
     private let measure: @Sendable (PairedHost) async -> T3Health
+    private let routes: T3Health.Routes
     init(defaults: UserDefaults = .standard, loadPairs: () throws -> [PairedHost] = T3SecretStore.load,
          loadGrants: () throws -> [String: PairedHost] = T3SecretStore.familyGrants,
+         bridgeCoordinator: MagpieOmniBridgeCoordinator = .shared,
+         handoffTransport: @escaping (T3MobileCore.Endpoint, String) -> any T3HandoffTransport = { T3PinnedTransport($0, pin: $1) },
+         routes: T3Health.Routes = .shared,
          measure: @escaping @Sendable (PairedHost) async -> T3Health = T3Health.measure) {
         self.measure = measure
-        self.defaults = defaults; automatic = defaults.bool(forKey: "t3.automatic")
+        self.routes = routes
+        self.handoffTransport = handoffTransport
+        self.bridgeCoordinator = bridgeCoordinator
+        RelayDefaults.migrate(in: defaults)
+        self.defaults = defaults; automatic = (defaults.object(forKey: "t3.automatic") as? Bool) ?? true
         do { pairs = try loadPairs(); grants = try loadGrants() }
         catch { problem = error.localizedDescription }
         anchorID = pairs.first { $0.host.id == defaults.string(forKey: "t3.anchor") }?.host.id ?? pairs.first?.host.id
         activeHostID = nodes.first { $0.host.id == defaults.string(forKey: "t3.selected") }?.host.id ?? anchorID
         preview.bind(activeHostID.map { "t3:" + $0 })
+        bridgeCoordinator.onRouteChanged = { [weak self] event in self?.routeChanged(event) }
+        bridgeCoordinator.onFirstPaint = { [weak self] handle in self?.firstPaint(handle) }
+        bridgeCoordinator.onHostAction = { [weak self] kind in self?.hostAction(kind) }
+        bridgeCoordinator.onTransportInterrupted = { [weak self] in
+            guard let self, self.foreground, self.ready, self.sample?.probe?.upstreamOk == true,
+                  !self.switching, !self.retrying, !self.needsProbe,
+                  self.lastInterruption.map({ $0.duration(to: .now) >= .seconds(15) }) ?? true else { return }
+            self.lastInterruption = .now
+            self.needsProbe = true
+            self.wakeReactNative()
+        }
+        restoreReactNativePreview()
     }
     var anchor: PairedHost? { pairs.first { $0.host.id == anchorID } }
     var nodes: [PairedHost] {
@@ -112,6 +195,11 @@ struct T3Health: Sendable {
         return all
     }
     var active: PairedHost? { nodes.first { $0.host.id == activeHostID } }
+    func displayName(_ node: PairedHost) -> String {
+        let current = rnInitialProps.flatMap { $0.hostId == node.host.id ? $0 : nil }
+        return MagpieNativeSessionAdapter.hostLabel(node.host.name, reported: current?.hostLabel ?? cachedPreview(node)?.hostLabel,
+            fallback: health[node.host.id]?.sync?.environmentId ?? node.hosts.first ?? node.host.id)
+    }
     var sample: T3Health? { activeHostID.flatMap { health[$0] } }
     var writable: Bool { connected != nil && sample?.probe?.upstreamOk == true && sample?.sync?.actions == true && !switching }
     var terminalAllowed: Bool { writable && sample?.sync?.terminal == true }
@@ -121,7 +209,7 @@ struct T3Health: Sendable {
     }
     func presentPairing(_ text: String = "") { pairText = text; pairing = true }
     func pair(_ link: PairLink) async throws {
-        guard !switching else { throw T3LinkError.response }; switching = true; defer { switching = false }
+        guard !switching, !retrying else { throw T3LinkError.response }; switching = true; defer { switching = false }
         // Race only public hello calls. The pairing code is consumed once on the preferred endpoint.
         let best: Probe? = await withTaskGroup(of: Probe?.self) { group in
             for (index, endpoint) in link.endpoints.enumerated() { group.addTask {
@@ -142,7 +230,7 @@ struct T3Health: Sendable {
         let next = pairs.filter { $0.host.id != node.host.id } + [node]
         try persistFamily(node); try T3SecretStore.save(next); pairs = next
         setActive(node, anchor: node.host.id); pairing = false; pairText = ""
-        _ = await refresh(node)
+        _ = await refresh(node, force: true)
     }
     private func persistFamily(_ root: PairedHost) throws {
         var next = grants
@@ -154,10 +242,46 @@ struct T3Health: Sendable {
         } else { next.removeValue(forKey: root.host.id) }
         try T3SecretStore.saveFamily(next); grants = next
     }
-    func refresh(_ node: PairedHost) async -> ProbeResult {
-        var result = await measure(node)
-        guard !Task.isCancelled, nodes.contains(node) else { return .init(health: .degraded) }
+    @ObservationIgnored private var probes: [String: (node: PairedHost, revision: UUID, task: Task<ProbeResult, Never>)] = [:]
+    @ObservationIgnored private var successes: [String: (node: PairedHost, time: ContinuousClock.Instant)] = [:]
+
+    func setForeground(_ active: Bool) {
+        foreground = active
+        if !active {
+            observerID = nil
+            rnSignal?.finish()
+            needsProbe = false
+            for flight in probes.values { flight.task.cancel() }
+            probes.removeAll()
+        }
+    }
+
+    func refresh(_ node: PairedHost, force: Bool = false, startingSession: Bool = false) async -> ProbeResult {
+        let id = node.host.id
+        guard foreground, !Task.isCancelled, nodes.contains(node) else { return .init(health: .degraded) }
+        if let flight = probes[id], flight.node == node { return await flight.task.value }
+        if !force, let cached = health[id], cached.revoked { return cached.result }
+        if !force, let success = successes[id], success.node == node, success.time.duration(to: .now) < .seconds(3),
+           let cached = health[id], cached.probe?.upstreamOk == true { return cached.result }
+        probes[id]?.task.cancel()
+        let revision = UUID()
+        let task = Task(priority: startingSession ? .userInitiated : nil) { () -> ProbeResult in
+            defer { if probes[id]?.revision == revision { probes[id] = nil } }
+            if startingSession, !ready, active == node, sample == nil, pairs.contains(node),
+               let result = await startReactNative(node) { return result }
+            guard foreground, !Task.isCancelled, nodes.contains(node) else { return .init(health: .degraded) }
+            let result = await measure(node)
+            guard !Task.isCancelled, nodes.contains(node) else { return .init(health: .degraded) }
+            return applyHealth(result, to: node)
+        }
+        probes[id] = (node, revision, task)
+        return await task.value
+    }
+
+    private func applyHealth(_ measured: T3Health, to node: PairedHost) -> ProbeResult {
+        var result = measured
         if result.revoked {
+            defaults.removeObject(forKey: rnSnapshotKey(node))
             preview.purge("t3:" + node.host.id)
             if activeHostID == node.host.id { invalidate() }
         }
@@ -169,14 +293,57 @@ struct T3Health: Sendable {
                 catch { problem = error.localizedDescription; result = .unknown }
             }
         }
+        let current = pairs.first { $0.host.id == node.host.id } ?? node
+        successes[node.host.id] = result.probe?.upstreamOk == true ? (current, .now) : nil
+        let previous = health[node.host.id]
         health[node.host.id] = result
+        if node.host.id == activeHostID {
+            if result.lost && !result.revoked && automatic { observationPending = true }
+            else { resetLossCount() }
+            if result.probe?.upstreamOk == true && !result.revoked {
+                recoveryDismissed = false
+                if !paintTimedOut, !switching { problem = nil }
+                if ready, previous?.lost == true || previous?.probe?.upstreamOk != true {
+                    bridgeCoordinator.wakeConnection()
+                }
+            } else if result.revoked {
+                problem = T3LinkError.status(401).localizedDescription
+            }
+            wakeReactNative()
+        }
         return result.result
     }
-    /// Re-probe the active node: a new `bindingKey` restarts the shell subscription, so an offline
-    /// page can offer a retry without duplicating the connection loop.
     func retryConnection() async {
-        guard let node = active else { return }
-        _ = await refresh(node)
+        guard !retrying, !switching, let node = active else { return }
+        retrying = true
+        defer { retrying = false; wakeReactNative() }
+        rnRetryAt = 0; paintTimedOut = false; problem = nil; recoveryDismissed = false
+        _ = await refresh(node, force: true)
+        guard !Task.isCancelled, activeHostID == node.host.id else { return }
+        guard sample?.probe?.upstreamOk == true, sample?.sync != nil, sample?.lost != true, sample?.revoked != true else {
+            problem = sample?.revoked == true ? T3LinkError.status(401).localizedDescription :
+                String(localized: "仍无法连接到 \(displayName(node))，请检查网络和宿主服务后重试。")
+            if !painted { paintTimedOut = true }
+            return
+        }
+        if ready && !painted { resetReactNative() }
+        await reconcileReactNative()
+        if !Task.isCancelled, activeHostID == node.host.id, ready, sample?.probe?.upstreamOk == true,
+           sample?.revoked != true, sample?.lost != true {
+            bridgeCoordinator.wakeConnection()
+        }
+    }
+    func taskNotifications(operation: String? = nil, server: String = "", deviceKey: String = "") async throws -> T3NotificationStatus {
+        guard !switching, let node = active else { throw T3LinkError.noEndpoint }
+        if sample?.probe?.upstreamOk != true { _ = await refresh(node) }
+        guard active == node, !switching, let endpoint = sample?.probe?.endpoint,
+              sample?.sync?.actions == true, sample?.revoked != true else { throw T3LinkError.noEndpoint }
+        let lease = T3PinnedTransport.lease(node, endpoint)
+        defer { withExtendedLifetime(lease) {} }
+        let status = try await lease.value.notifications(node, operation: operation, server: server, deviceKey: deviceKey)
+        try Task.checkCancellation()
+        guard active == node else { throw CancellationError() }
+        return status
     }
     func reciprocal(_ peer: PairedHost, _ sync: SyncResponse) -> Bool {
         guard let a = anchor, let f = a.family, let back = sync.family else { return false }
@@ -188,50 +355,107 @@ struct T3Health: Sendable {
         guard let node = active, let s = sample?.sync, s.actions, let relay = s.relay, relay.enabled,
               let peer = relay.peerRole, peer != node.host.role, let id = selection, let ep = sample?.probe?.endpoint,
               Wire.threadID("/" + s.environmentId + "/" + id, environment: s.environmentId) == id, checkpoint?.threadId != id else { return }
-        let req = HandoffRequest(id: UUID().uuidString, thread: id, title: routeTitle.isEmpty ? id : routeTitle, to: peer)
-        let t = T3PinnedTransport(ep, pin: node.fingerprint); defer { t.close() }
+        let req = HandoffRequest(id: UUID().uuidString, thread: id, title: threads.first(where: { $0.id == id })?.title ?? id, to: peer)
+        let t = handoffTransport(ep, node.fingerprint); defer { t.close() }
         do { try await t.checkpoint(node, req); if active == node && selection == id { checkpoint = req } }
         catch { if !Task.isCancelled { problem = error.localizedDescription } }
     }
-    func automaticTarget() -> FleetNode? {
-        guard !switching, let current = active, let a = anchor, let f = a.family,
-              let peer = nodes.first(where: { $0.host.id == (current.host.id == a.host.id ? f.peer.id : a.host.id) }),
-              let dest = health[peer.host.id], let sync = dest.sync else {
-            _ = policy.shouldSwitch(autoFailoverEnabled: false, current: nil, peer: nil, sameFamily: false,
-                                    confirmedLoss: false, now: ProcessInfo.processInfo.systemUptime)
-            return nil
+    private func resetLossCount() {
+        observationPending = false
+        approvedTarget = nil
+        _ = policy.shouldSwitch(autoFailoverEnabled: false, current: nil, peer: nil, sameFamily: false,
+                                confirmedLoss: false, now: ProcessInfo.processInfo.systemUptime)
+    }
+    private func relayReady(_ peer: PairedHost, _ sync: SyncResponse) -> Bool {
+        guard let current = active, let anchor, let family = anchor.family,
+              (current.host.id == anchor.host.id && peer.host.id == family.peer.id) ||
+              (current.host.id == family.peer.id && current.fingerprint == family.peer.fingerprint && peer.host.id == anchor.host.id),
+              reciprocal(peer, sync), let relay = sync.relay else { return false }
+        return relay.enabled && relay.conflicts == 0 && relay.role == peer.host.role &&
+            relay.peerRole == current.host.role && relay.leaseState != "fenced"
+    }
+    private func readyForRelay(_ peer: PairedHost) -> Bool {
+        guard let sync = health[peer.host.id]?.sync, relayReady(peer, sync) else { return false }
+        return selection == nil || (checkpoint?.threadId == selection && checkpoint?.targetRole == peer.host.role)
+    }
+    private func standby(onlineOnly: Bool) -> PairedHost? {
+        let choices = nodes.filter { node in
+            guard node.host.id != activeHostID else { return false }
+            let status = health[node.host.id]
+            if onlineOnly && (status?.probe?.upstreamOk != true || status?.revoked == true || status?.lost == true) { return false }
+            guard status?.revoked != true else { return false }
+            return !onlineOnly || pairs.contains(node) || status?.sync.map { reciprocal(node, $0) } == true
         }
-        let ready = reciprocal(peer, sync) && sync.relay?.enabled == true && sync.relay?.conflicts == 0 &&
-            sync.relay?.role == peer.host.role && sync.relay?.peerRole == current.host.role && sync.relay?.leaseState != "fenced" &&
-            (selection == nil || checkpoint?.targetRole == peer.host.role)
-        guard policy.shouldSwitch(autoFailoverEnabled: automatic, current: sample?.probe, peer: dest.probe,
-                                  sameFamily: ready, confirmedLoss: sample?.lost == true, now: ProcessInfo.processInfo.systemUptime) else { return nil }
+        func rank(_ node: PairedHost) -> Int {
+            let online = health[node.host.id]?.probe?.upstreamOk == true
+            if online && readyForRelay(node) { return 0 }
+            return (online ? 0 : 3) + (node.host.id == preferredCloudID ? 1 : node.host.role == .cloud ? 2 : 3)
+        }
+        return choices.min { rank($0) < rank($1) }
+    }
+    var manualStandby: PairedHost? { standby(onlineOnly: false) }
+    func automaticTarget(immediate: Bool = false) -> FleetNode? {
+        guard !switching, !retrying, automatic, observationPending, active != nil else { return nil }
+        observationPending = false
+        approvedTarget = nil
+        let candidate = standby(onlineOnly: true)
+        guard policy.shouldSwitch(autoFailoverEnabled: automatic, current: sample?.probe,
+                                  peer: candidate.flatMap { health[$0.host.id]?.probe },
+                                  sameFamily: candidate.map { peer in health[peer.host.id]?.sync.map { reciprocal(peer, $0) } == true } ?? false,
+                                  independentlyPaired: candidate.map { pairs.contains($0) } ?? false,
+                                  confirmedLoss: sample?.lost == true && sample?.revoked != true, now: ProcessInfo.processInfo.systemUptime, immediate: immediate),
+              let peer = candidate else { return nil }
+        approvedTarget = peer
         return fleetNodes.first { $0.id == Self.fleetID(peer.host.id) }
+    }
+    func recoverUnavailableHost() async {
+        guard let source = active, !switching, !retrying, automatic, observationPending, sample?.lost == true, sample?.revoked != true else { return }
+        let alternatives = nodes.filter { $0.host.id != source.host.id }
+        await withTaskGroup(of: Void.self) { group in
+            for peer in alternatives { group.addTask { _ = await self.refresh(peer) } }
+        }
+        guard !Task.isCancelled, active == source, let next = automaticTarget(immediate: !painted),
+              let peer = nodes.first(where: { Self.fleetID($0.host.id) == next.id }) else { return }
+        _ = await activate(peer, automatic: true)
     }
     func activate(_ target: PairedHost, automatic auto: Bool) async -> Bool {
         if active == target { return true }
-        guard !switching else { return false }; switching = true; defer { switching = false }
+        guard !switching, !retrying, nodes.contains(target), !auto || approvedTarget == target else {
+            if !auto { problem = String(localized: "切换条件已变化，请重新选择备机。") }
+            return false
+        }
+        approvedTarget = nil
+        let source = active, original = selection
+        let skipHandoff = !auto && (sample?.lost == true || paintTimedOut || !painted)
+        problem = nil
+        switchingTarget = target
+        switching = true; defer { switchingTarget = nil; switching = false }
         do {
-            guard await refresh(target).health == .online, let dest = health[target.host.id], let sync = dest.sync,
-                  let ep = dest.probe?.endpoint else { throw T3LinkError.noEndpoint }
-            let related = reciprocal(target, sync), source = active, original = selection
+            guard await refresh(target, force: true).health == .online, let dest = health[target.host.id], let sync = dest.sync,
+                  sync.upstreamOk, !dest.revoked, !dest.lost, let ep = dest.probe?.endpoint else { throw T3LinkError.noEndpoint }
+            guard foreground, active == source, skipHandoff || original == selection, !Task.isCancelled,
+                  !auto || (automatic && sample?.lost == true) else { throw CancellationError() }
+            let related = relayReady(target, sync)
+            let paired = pairs.contains { $0.host == target.host && $0.fingerprint == target.fingerprint &&
+                $0.deviceId == target.deviceId && $0.token == target.token && $0.hosts == target.hosts }
+            guard paired || reciprocal(target, sync) else { throw PairError.identity }
             var thread: String?
             var targetRoute: String?
-            if let source, let original {
-                guard related, sync.relay?.enabled == true, sync.relay?.conflicts == 0 else { throw PairError.identity }
-                if !auto { await armCheckpoint() }
-                guard let req = checkpoint, req.threadId == original, req.targetRole == target.host.role else { throw T3LinkError.checkpoint }
-                if !auto, let from = sample?.probe?.endpoint, sample?.sync?.actions == true {
-                    let channel = T3PinnedTransport(from, pin: source.fingerprint); defer { channel.close() }
+            if !skipHandoff, related, original != nil, !auto, sample?.lost != true { await armCheckpoint() }
+            if !skipHandoff, related, let source, let original, let req = checkpoint, req.threadId == original, req.targetRole == target.host.role {
+                guard active == source, selection == original, !Task.isCancelled else { throw CancellationError() }
+                if !auto, sample?.lost != true, let from = sample?.probe?.endpoint, sample?.sync?.actions == true {
+                    let channel = handoffTransport(from, source.fingerprint); defer { channel.close() }
                     do { _ = try await channel.handoff(source, req) }
                     catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
                         // The offer may already have committed. Read the peer's receipt for this ID.
                     }
                 }
-                let channel = T3PinnedTransport(ep, pin: target.fingerprint); defer { channel.close() }
-                for attempt in 0..<30 {
+                let channel = handoffTransport(ep, target.fingerprint); defer { channel.close() }
+                let attempts = sample?.lost == true ? 2 : 30
+                for attempt in 0..<attempts {
                     try Task.checkCancellation()
-                    guard active == source, selection == original, !auto || automatic else { throw CancellationError() }
+                    guard foreground, active == source, selection == original, !auto || (automatic && sample?.lost == true) else { throw CancellationError() }
                     do {
                         let path = try await channel.claimedRoute(target, req)
                         guard let safe = Wire.handoffRoute(path, environment: sync.environmentId) else { throw PairError.identity }
@@ -239,22 +463,49 @@ struct T3Health: Sendable {
                             thread = Wire.threadID(safe, environment: sync.environmentId); targetRoute = safe; break
                         }
                     } catch T3LinkError.status(404) { /* Destination has not claimed this checkpoint yet. */ }
-                    if attempt < 29 { try await Task.sleep(for: .seconds(2)) }
+                    if attempt + 1 < attempts { try await Task.sleep(for: .seconds(2)) }
                 }
-                guard thread != nil, active == source, selection == original else { throw T3LinkError.checkpoint }
-            } else if auto && !related { throw PairError.identity }
-            setActive(target, anchor: related ? anchorID : target.host.id); selection = thread
-            if let targetRoute { saveRoute(targetRoute, for: target) }
-            policy.switched(at: ProcessInfo.processInfo.systemUptime); return true
-        } catch { if !Task.isCancelled { problem = error.localizedDescription }; return false }
+                guard thread != nil || sample?.lost == true else { throw T3LinkError.checkpoint }
+            }
+            guard foreground, !Task.isCancelled, active == source, skipHandoff || selection == original,
+                  !auto || (automatic && sample?.lost == true),
+                  health[target.host.id]?.probe?.upstreamOk == true, health[target.host.id]?.sync?.environmentId == sync.environmentId,
+                  let currentTarget = nodes.first(where: { $0.host.id == target.host.id }),
+                  currentTarget.fingerprint == target.fingerprint, currentTarget.deviceId == target.deviceId,
+                  currentTarget.token == target.token else { throw CancellationError() }
+            if !auto && target.host.role == .cloud { preferredCloudID = target.host.id }
+            setActive(currentTarget, anchor: (!paired || related) ? anchorID : target.host.id); selection = thread
+            problem = nil
+            saveRoute(targetRoute ?? "/", for: target)
+            policy.switched(at: ProcessInfo.processInfo.systemUptime)
+            await reconcileReactNative()
+            guard ready, rnInitialProps?.hostId == currentTarget.host.id else {
+                if problem == nil { problem = String(localized: "已选择备机，但会话尚未连接。请重试。") }
+                return false
+            }
+            return true
+        } catch {
+            if !Task.isCancelled {
+                switch error {
+                case T3LinkError.noEndpoint:
+                    problem = health[target.host.id]?.revoked == true ? T3LinkError.status(401).localizedDescription :
+                        String(localized: "无法连接到备机 \(displayName(target))，请检查备机是否在线。")
+                case is CancellationError: problem = String(localized: "会话状态已变化，请重新切换。")
+                case is PairError: problem = String(localized: "备机身份验证失败，请检查配对信息。")
+                default: problem = error.localizedDescription
+                }
+            }
+            return false
+        }
     }
     private func setActive(_ node: PairedHost, anchor: String?) {
+        resetLossCount()
         preview.bind("t3:" + node.host.id)
         invalidate(); selection = nil; activeHostID = node.host.id; anchorID = anchor
         defaults.set(anchor, forKey: "t3.anchor"); defaults.set(node.host.id, forKey: "t3.selected")
     }
     func unpair() async throws {
-        guard !switching, let node = anchor, let ep = health[node.host.id]?.probe?.endpoint else { throw T3LinkError.noEndpoint }
+        guard !switching, !retrying, let node = anchor, let ep = health[node.host.id]?.probe?.endpoint else { throw T3LinkError.noEndpoint }
         switching = true; defer { switching = false }
         let channel = T3PinnedTransport(ep, pin: node.fingerprint); defer { channel.close() }; try await channel.unpair(node)
         let affected = [node] + (grants[node.host.id].map { peer in
@@ -265,84 +516,335 @@ struct T3Health: Sendable {
         var nextGrants = grants; nextGrants.removeValue(forKey: node.host.id)
         try T3SecretStore.saveFamily(nextGrants); grants = nextGrants
         let next = pairs.filter { $0.host.id != node.host.id }; try T3SecretStore.save(next); pairs = next
+        resetLossCount()
         invalidate(); health = [:]; selection = nil; activeHostID = next.first?.host.id; anchorID = activeHostID
         preview.bind(activeHostID.map { "t3:" + $0 })
         for removed in affected {
+            probes.removeValue(forKey: removed.host.id)?.task.cancel()
+            successes[removed.host.id] = nil
             defaults.removeObject(forKey: routeKey(removed))
-            await BrowserSession.clear(removed)
+            defaults.removeObject(forKey: rnSnapshotKey(removed))
         }
     }
-    private func invalidate(preservingProjection: Bool = false) {
-        session = nil; ready = false; drawerOpen = false; browserRetryAt = 0
+    private func resetReactNative() {
+        rnRevision += 1
+        lastInterruption = nil
+        rnRetryAt = 0
+        rnInitialProps = nil; ready = false; directOnly = false; painted = false; paintTimedOut = false
+        recoveryDismissed = false
+        let previous = bridgeDeactivation
+        let bridge = bridgeCoordinator
+        // Serialize teardown before activation, including rapid host switches.
+        bridgeDeactivation = Task {
+            await previous?.value
+            await bridge.deactivate()
+        }
+    }
+    private func invalidate(preservingProjection: Bool = false, preservingReactNative: Bool = false) {
+        if !preservingReactNative { resetReactNative() }
+        rnRetryAt = 0
         if let connected { Task { await connected.close() } }; connected = nil; generation = UUID()
         guard !preservingProjection else { return }
         resumeKey = nil; shellCursor = .init(); threadCursor = .init(); checkpoint = nil
         projects = []; threads = []; projection = nil; children = []; config = nil; olderBefore = nil
     }
-    /// Driven by the T3 navigation root while the app is foregrounded. Fleet owns health and failover.
-    func observeBrowser() async {
-        while !Task.isCancelled {
-            guard let node = active, let endpoint = sample?.probe?.endpoint,
-                  sample?.probe?.upstreamOk == true else { return }
-            let uptime = ProcessInfo.processInfo.systemUptime
-            if session == nil || session!.hostID != node.host.id || session!.endpoint != endpoint ||
-               session!.fingerprint != node.fingerprint || session!.expiresAt.timeIntervalSinceNow < 60 ||
-               session!.actions != sample?.sync?.actions || session!.terminal != sample?.sync?.terminal {
-                if uptime >= browserRetryAt {
-                    let transport = T3PinnedTransport(endpoint, pin: node.fingerprint)
-                    defer { transport.close() }
-                    do {
-                        let next = try await transport.webSession(node)
-                        guard !Task.isCancelled, active == node, sample?.probe?.endpoint == endpoint else { return }
-                        ready = false; drawerOpen = false; session = next; problem = nil
-                    } catch {
-                        guard !Task.isCancelled, active == node else { return }
-                        session = nil; ready = false
-                        browserRetryAt = uptime + 5; problem = error.localizedDescription
-                    }
-                }
+    private func wakeReactNative() {
+        rnEvent &+= 1
+        rnSignal?.yield(())
+    }
+    private func waitForReactNativeEvent(backoff: Double?, reconnect: FastReconnectPolicy) async {
+        let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        rnSignal?.finish()
+        rnWaitID = id
+        rnSignal = signal
+        let timer = backoff.map { seconds in
+            Task {
+                await reconnect.wait(seconds)
+                guard !Task.isCancelled, rnWaitID == id else { return }
+                needsProbe = true
+                signal.yield(())
             }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        }
+        defer {
+            timer?.cancel()
+            signal.finish()
+            if rnWaitID == id { rnSignal = nil; rnWaitID = nil }
+        }
+        for await _ in events { break }
+    }
+    static let rnBackoff: [Double] = [3, 6, 12, 25, 60]
+    func observeReactNative() async {
+        let observation = UUID()
+        observerID = observation
+        rnSignal?.finish()
+        defer { if observerID == observation { observerID = nil } }
+        let reconnect = FastReconnectPolicy()
+        var attempt = 0
+        while !Task.isCancelled && foreground && observerID == observation {
+            if switching || retrying || active == nil || sample?.revoked == true {
+                attempt = 0
+                await waitForReactNativeEvent(backoff: nil, reconnect: reconnect)
+                continue
+            }
+            if let node = active, sample == nil || needsProbe {
+                needsProbe = false
+                rnRetryAt = 0
+                _ = await refresh(node, force: true, startingSession: sample == nil)
+                guard !Task.isCancelled, foreground, observerID == observation else { return }
+                if switching || retrying { continue }
+            }
+            let event = rnEvent
+            await reconcileReactNative()
+            guard !Task.isCancelled, foreground, observerID == observation else { return }
+            await recoverUnavailableHost()
+            guard !Task.isCancelled, foreground, observerID == observation else { return }
+            if event != rnEvent { continue }
+            let retry = active != nil && sample?.revoked != true && (!ready || sample?.lost == true || sample?.probe?.upstreamOk != true)
+            let delay = retry ? Self.rnBackoff[attempt] : nil
+            attempt = retry ? min(attempt + 1, Self.rnBackoff.count - 1) : 0
+            await waitForReactNativeEvent(backoff: delay, reconnect: reconnect)
         }
     }
+    private func startReactNative(_ node: PairedHost) async -> ProbeResult? {
+        let revision = rnRevision
+        let preview = rnInitialProps
+        let cachedAddress = node.hosts.first { address in
+            guard let endpoint = try? T3MobileCore.Endpoint(address) else { return false }
+            return endpoint.origin.absoluteString + "/" == preview?.httpBaseUrl
+        }
+        let addresses = await routes.prioritized(node.hosts, for: node.host.id, fallback: cachedAddress)
+        guard let address = addresses.first, let endpoint = try? T3MobileCore.Endpoint(address) else { return nil }
+        await bridgeDeactivation?.value
+        guard foreground, !Task.isCancelled, active == node, rnRevision == revision,
+              !switching, !ready, sample == nil, activatingRevision != revision else { return nil }
+        activatingRevision = revision
+        defer { if activatingRevision == revision { activatingRevision = nil } }
+        do {
+            let state = try await bridgeCoordinator.activateHost(hostId: node.host.id,
+                httpBaseUrl: endpoint.origin.absoluteString, environmentId: preview?.environmentId,
+                initialThreadId: preview?.initialThreadId, startupNode: node,
+                savedRoute: defaults.string(forKey: routeKey(node))) { activation in
+                    guard self.foreground, self.active == node, self.rnRevision == revision,
+                          self.sample == nil, !self.switching else { return false }
+                    let verified = T3Health(probe: activation.probe, sync: activation.sync, lost: false)
+                    return self.applyHealth(verified, to: node).health == .online
+                }
+            guard rnRevision == revision, activeHostID == node.host.id, let sample, !sample.revoked else {
+                return .init(health: .degraded)
+            }
+            publishReactNative(state, node: node)
+            await routes.record(address, for: node.host.id)
+            return sample.result
+        } catch {
+            guard foreground, !Task.isCancelled, active == node, rnRevision == revision else { return .init(health: .degraded) }
+            if error as? MagpieBridgeError == .permissionDenied {
+                return applyHealth(.failure(T3LinkError.status(401)), to: node)
+            }
+            return nil
+        }
+    }
+    private func publishReactNative(_ state: MagpieHostInitialProps, node: PairedHost) {
+        rnInitialProps = state; ready = true; directOnly = false
+        if let handle = bridgeCoordinator.paintedSession, matches(handle) { firstPaint(handle) }
+        paintTimedOut = false; problem = nil
+        saveReactNativePreview(state, node: node)
+        T3ReactNativeHost.shared.prewarm(initialProps: state)
+    }
+    func reconcileReactNative() async {
+        guard foreground, !Task.isCancelled else { return }
+        guard sample?.revoked != true else {
+            if rnInitialProps != nil { resetReactNative() }
+            return
+        }
+        guard let node = active, let endpoint = sample?.probe?.endpoint,
+              sample?.lost != true, sample?.probe?.upstreamOk == true, let sync = sample?.sync else {
+            if active == nil, rnInitialProps != nil { resetReactNative() }
+            if let sample, !ready {
+                directOnly = sample.lost && rnInitialProps != nil
+                if problem == nil { problem = sample.lost ? T3LinkError.noEndpoint.localizedDescription : T3LinkError.response.localizedDescription }
+                if !sample.lost && !painted && rnInitialProps != nil {
+                    bridgeCoordinator.discardPreview()
+                    rnInitialProps = nil
+                }
+            }
+            return
+        }
+        let permissions = MagpieHostPermissions(readOnly: !sync.actions, actions: sync.actions,
+                                               terminal: sync.actions && sync.terminal)
+        if let old = rnInitialProps, old.hostId != node.host.id || old.environmentId != sync.environmentId ||
+            (ready && old.permissions != permissions) {
+            resetReactNative()
+        }
+        if ready, let current = rnInitialProps {
+            guard current.httpBaseUrl != (try? MagpieNativeSessionAdapter.normalizedBase(endpoint.origin.absoluteString))?.absoluteString,
+                  activatingRevision != rnRevision else { return }
+            let revision = rnRevision
+            activatingRevision = revision
+            defer { if activatingRevision == revision { activatingRevision = nil } }
+            do {
+                let next = try await bridgeCoordinator.updateEndpoint(endpoint, sync: sync, current: current)
+                guard rnRevision == revision, activeHostID == node.host.id else { return }
+                rnInitialProps = next
+                saveReactNativePreview(next, node: node)
+            } catch {
+                guard !Task.isCancelled, foreground, rnRevision == revision, sample?.probe?.endpoint == endpoint else { return }
+                successes[node.host.id] = nil
+                if T3Health.failure(error).revoked {
+                    defaults.removeObject(forKey: rnSnapshotKey(node))
+                    preview.purge("t3:" + node.host.id)
+                    health[node.host.id] = T3Health.failure(error)
+                    problem = T3LinkError.status(401).localizedDescription
+                    invalidate()
+                    return
+                }
+                problem = String(localized: "新地址验证失败，已保留当前会话。请检查宿主配置或重试。")
+                health[node.host.id] = .unknown
+            }
+            return
+        }
+        if !ready, activatingRevision != rnRevision, ProcessInfo.processInfo.systemUptime >= rnRetryAt {
+            let revision = rnRevision
+            activatingRevision = revision
+            defer { if activatingRevision == revision { activatingRevision = nil } }
+            await bridgeDeactivation?.value
+            guard foreground, !Task.isCancelled, active == node else { return }
+            guard rnRevision == revision else { return }
+            do {
+                let saved = Wire.route(defaults.string(forKey: routeKey(node)) ?? "/") ?? "/"
+                let state = try await bridgeCoordinator.activateHost(hostId: node.host.id,
+                    httpBaseUrl: endpoint.origin.absoluteString, environmentId: sync.environmentId,
+                    initialThreadId: Wire.threadID(saved, environment: sync.environmentId) ?? rnInitialProps?.initialThreadId)
+                guard active == node, rnRevision == revision, sample?.revoked != true else { return }
+                if let latest = sample?.sync, latest.environmentId != state.environmentId ||
+                    latest.actions != state.permissions.actions || (latest.actions && latest.terminal) != state.permissions.terminal {
+                    resetReactNative()
+                    problem = String(localized: "宿主环境或权限已变化，正在重新验证。")
+                    successes[node.host.id] = nil
+                    health[node.host.id] = .unknown
+                    return
+                }
+                publishReactNative(state, node: node)
+            } catch {
+                guard !Task.isCancelled, active == node else { return }
+                guard rnRevision == revision else { return }
+                rnRetryAt = ProcessInfo.processInfo.systemUptime + Self.rnBackoff[0]
+                problem = String(localized: "无法建立安全会话，请检查宿主和配对信息。")
+                switch error as? MagpieBridgeError {
+                case .transportFailed, .unavailable:
+                    problem = T3LinkError.noEndpoint.localizedDescription
+                    successes[node.host.id] = nil
+                    health[node.host.id] = T3Health(probe: nil, sync: nil, lost: true)
+                    directOnly = rnInitialProps != nil
+                    observationPending = automatic
+                case .permissionDenied:
+                    problem = T3LinkError.status(401).localizedDescription
+                    defaults.removeObject(forKey: rnSnapshotKey(node))
+                    preview.purge("t3:" + node.host.id)
+                    health[node.host.id] = T3Health.failure(T3LinkError.status(401))
+                    invalidate()
+                default: break
+                }
+            }
+        }
+    }
+
+    private struct RNPreview: Codable {
+        let version: Int
+        let hostId: String
+        let environmentId: String
+        let hostLabel: String
+        let httpBaseUrl: String
+        let wsUrl: String
+        let permissions: MagpieHostPermissions
+        let initialThreadId: String?
+    }
+    private func rnSnapshotKey(_ node: PairedHost) -> String {
+        let identity = node.host.id + "|" + node.fingerprint + "|" + node.deviceId
+        return "t3.rnPreview." + SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    private func saveReactNativePreview(_ state: MagpieHostInitialProps, node: PairedHost) {
+        let snapshot = RNPreview(version: 1, hostId: state.hostId, environmentId: state.environmentId,
+            hostLabel: state.hostLabel, httpBaseUrl: state.httpBaseUrl, wsUrl: state.wsUrl,
+            permissions: state.permissions, initialThreadId: state.initialThreadId)
+        if let bytes = try? JSONEncoder().encode(snapshot) { defaults.set(bytes, forKey: rnSnapshotKey(node)) }
+    }
+    private func cachedPreview(_ node: PairedHost) -> RNPreview? {
+        guard let bytes = defaults.data(forKey: rnSnapshotKey(node)), bytes.count <= 16 * 1024,
+              let cached = try? JSONDecoder().decode(RNPreview.self, from: bytes), cached.version == 1,
+              cached.hostId == node.host.id, !cached.environmentId.isEmpty else { return nil }
+        return cached
+    }
+    private func restoreReactNativePreview() {
+        guard let node = active, let cached = cachedPreview(node),
+              let base = try? MagpieNativeSessionAdapter.normalizedBase(cached.httpBaseUrl),
+              let endpoint = try? T3MobileCore.Endpoint(base.scheme! + "://" + base.host! + (base.port.map { ":" + String($0) } ?? "")),
+              node.hosts.contains(where: { (try? T3MobileCore.Endpoint($0)) == endpoint }) else { return }
+        var ws = URLComponents(url: base.appendingPathComponent("ws"), resolvingAgainstBaseURL: false)!
+        ws.scheme = "wss"
+        guard ws.url?.absoluteString == cached.wsUrl else { return }
+        let saved = Wire.route(defaults.string(forKey: routeKey(node)) ?? "/") ?? "/"
+        let cachedThread = cached.initialThreadId.flatMap {
+            Wire.threadID("/" + cached.environmentId + "/" + $0, environment: cached.environmentId)
+        }
+        // The preview starts Hermes immediately; only the authenticated bridge can grant access.
+        let previewProps = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: cached.hostId,
+            environmentId: cached.environmentId, hostLabel: MagpieNativeSessionAdapter.hostLabel(node.host.name, reported: cached.hostLabel, fallback: cached.environmentId), httpBaseUrl: base.absoluteString,
+            wsUrl: cached.wsUrl, generation: 1, permissions: .init(readOnly: true, actions: false, terminal: false),
+            initialThreadId: Wire.threadID(saved, environment: cached.environmentId) ?? cachedThread,
+            bottomTabInset: 0, colorScheme: nil)
+        rnInitialProps = previewProps
+        bridgeCoordinator.preparePreview(previewProps)
+        T3ReactNativeHost.shared.prewarm(initialProps: previewProps)
+    }
     private func routeKey(_ node: PairedHost) -> String {
-        "t3.route." + BrowserSession.storeID(node.host.id, node.fingerprint).uuidString
+        // Preserve the existing pin-scoped saved route when migrating the container.
+        var bytes = Array(Fingerprint.digest(Data(("browser:" + node.host.id + ":" + node.fingerprint).utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 15) | 0x80; bytes[8] = (bytes[8] & 63) | 0x80
+        let id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                             bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+        return "t3.route." + id.uuidString
     }
     private func saveRoute(_ path: String, for node: PairedHost) {
         guard let safe = Wire.route(path) else { return }
         defaults.set(safe, forKey: routeKey(node))
     }
-    func route(_ session: BrowserSession) -> String {
-        guard let node = active, node.host.id == session.hostID, node.fingerprint == session.fingerprint else { return "/" }
-        return Wire.route(defaults.string(forKey: routeKey(node)) ?? "/") ?? "/"
+    private func matches(_ handle: MagpieSessionHandle) -> Bool {
+        rnInitialProps?.hostId == handle.hostId && rnInitialProps?.generation == handle.generation
     }
-    func webFailed(_ id: UUID) {
-        guard session?.id == id else { return }
-        session = nil; ready = false; drawerOpen = false
-        browserRetryAt = ProcessInfo.processInfo.systemUptime + 2
-        problem = "T3 Code 网页连接已中断，正在重新连接。"
+    private func routeChanged(_ event: MagpieRouteChange) {
+        guard matches(.init(hostId: event.hostId, generation: event.generation)), let node = active,
+              let state = rnInitialProps, Wire.route(event.route) == event.route,
+              Wire.threadID(event.route, environment: state.environmentId) == event.threadId else { return }
+        saveRoute(event.route, for: node)
+        selection = event.threadId
+        saveReactNativePreview(state, node: node)
+        Task { await armCheckpoint() }
     }
-    func bridge(_ event: BridgeEvent, in id: UUID) {
-        guard let session, session.id == id, let node = active, node.host.id == session.hostID else { return }
-        switch event {
-        case .ready: ready = true; problem = nil
-        case let .route(path, title):
-            guard let safe = Wire.route(path) else { return }
-            saveRoute(safe, for: node)
-            routeTitle = String(title.prefix(96))
-            selection = sample?.sync.flatMap { Wire.threadID(safe, environment: $0.environmentId) }
-            Task { await armCheckpoint() }
-        case .theme: break // Page styling stays entirely with the official frontend.
-        case let .ui(open): drawerOpen = open
-        case let .ws(state):
-            if state == .disconnected { browser?.reconnect() }
-        case .authExpired: webFailed(id)
+    func waitForFirstPaint(_ handle: MagpieSessionHandle, timeout: Duration = .seconds(8)) async {
+        guard matches(handle), !painted else { return }
+        do { try await Task.sleep(for: timeout) } catch { return }
+        guard !Task.isCancelled, matches(handle), !painted else { return }
+        // A lost JS callback must never leave a live surface covered by an opaque mask.
+        paintTimedOut = true
+    }
+    private func firstPaint(_ handle: MagpieSessionHandle) {
+        guard matches(handle) else { return }
+        painted = true; hasPaintedSession = true; paintTimedOut = false
+        if sample?.probe?.upstreamOk == true { recoveryDismissed = false }
+    }
+    private func hostAction(_ kind: MagpieHostAction.Kind) {
+        switch kind {
+        case .openPairing: presentPairing()
+        case .openHostSettings: hostSettings = true
+        case .retryConnection: Task { await retryConnection() }
+        case .handoff: Task { await armCheckpoint() }
         }
     }
     func observeShell() async {
         let key = bindingKey
-        guard !key.isEmpty, let node = active, let sync = sample?.sync, let ep = sample?.probe?.endpoint else { invalidate(preservingProjection: active != nil && sample?.revoked != true); return }
-        if resumeKey != key { invalidate(); resumeKey = key }
+        guard !key.isEmpty, let node = active, let sync = sample?.sync, let ep = sample?.probe?.endpoint else { invalidate(preservingProjection: active != nil && sample?.revoked != true, preservingReactNative: active != nil && sample?.revoked != true); return }
+        if resumeKey != key { invalidate(preservingReactNative: true); resumeKey = key }
         let retry = FastReconnectPolicy()
         while !Task.isCancelled && bindingKey == key {
             var client: T3RPCClient?
@@ -382,7 +884,7 @@ struct T3Health: Sendable {
                     problem = error.localizedDescription
                 }
             }
-            if let client { await client.close(); if connected === client { invalidate(preservingProjection: true) } }
+            if let client { await client.close(); if connected === client { invalidate(preservingProjection: true, preservingReactNative: true) } }
             await retry.wait(retry.nextDelay())
         }
     }

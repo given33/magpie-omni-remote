@@ -1,4 +1,5 @@
 import test from "node:test";
+import { auditBrownfield } from "../../../scripts/t3-web-container.mjs";
 import assert from "node:assert/strict";
 import { createPublicKey, createHash, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -50,7 +51,7 @@ test("Swift paths, response fixtures and cookie match an actual pinned LinkServe
   const web = await req("webSession",{method:"POST",headers}), sync = (await req("sync",{headers})).json();
   // Substitute only runtime values, never delete a key. Extra, missing, renamed and mistyped fields fail.
   const host = {...fixture("hello").host,id:svc.ident.id};
-  assert.deepEqual(hello,{...fixture("hello"),host,fingerprint:svc.ident.fingerprint});
+  assert.deepEqual(hello,{...fixture("hello"),appVersion:JSON.parse(source("hosts/t3-mobile-link/package.json")).version,host,fingerprint:svc.ident.fingerprint});
   assert.equal(typeof pair.deviceId,"string"); assert.match(pair.token,/^[\w-]{43}$/);
   assert.deepEqual(pair,{...fixture("pair"),host,deviceId:pair.deviceId,token:pair.token});
   assert.deepEqual(web.json(),{...fixture("web-session"),host});
@@ -65,11 +66,11 @@ test("Swift paths, response fixtures and cookie match an actual pinned LinkServe
 test("real mobile shell posts the Swift event fixture and preserves legacy browser call signatures", async () => {
   const messages = [], callbacks = new Map(), body = {};
   let drawer = null, notifyDrawer;
-  const root = {classList:{contains:()=>true},style:{setProperty(){}}};
+  const root = {hasAttribute:()=>false,classList:{contains:()=>true},style:{setProperty(){}}};
   class WS { constructor(url) { this.url = url; } addEventListener(k,f) { callbacks.set(k,f); } }
   const window = {WebSocket:WS, webkit:{messageHandlers:{[constant("handler")]:{postMessage:m=>messages.push(m)}}}, fetch:async()=>({status:401,url:"https://example.com/"})};
-  vm.runInNewContext(shellJs,{window,URL,location:new URL("https://example.com/thread"),document:{title:"Thread",documentElement:root,head:{},body,querySelector:()=>drawer},
-    history:{pushState(){},replaceState(){}},addEventListener(){},MutationObserver:class {constructor(cb){this.cb=cb} observe(el){if(el===body) notifyDrawer=this.cb}},getComputedStyle:()=>({getPropertyValue:()=>"#222222"})});
+  vm.runInNewContext(shellJs,{window,URL,location:new URL("https://example.com/thread"),document:{title:"Thread",documentElement:root,head:{},body,querySelector:selector=>selector.includes('data-mobile="true"') ? drawer : null},
+    innerHeight:800,innerWidth:390,setTimeout:()=>0,clearTimeout(){},history:{pushState(){},replaceState(){}},addEventListener(){},MutationObserver:class {constructor(cb){this.cb=cb} observe(el,options){if(el===body && options.attributes) notifyDrawer=this.cb} disconnect(){}},getComputedStyle:()=>({getPropertyValue:()=>"#222222"})});
   drawer = {}; notifyDrawer(); notifyDrawer();
   drawer = null; notifyDrawer();
   new window.WebSocket("wss://example.com/ws"); callbacks.get("open")(); callbacks.get("close")(); await window.fetch("/");
@@ -115,4 +116,23 @@ test("relay fixtures: bearer/cookie auth, write gate, retry, peer-only receipt a
   assert.match((await b.req(fixture('handoff').targetRoute,{headers:b.cookie})).text,/&lt;user text&gt;/);
   assert.equal(b.svc.relay.lease.list('claims').length,1);
   assert.equal((await a.req(constant('handoff'),{...post(a.headers),body:{...body,threadId:'different'}})).status,409);
+});
+
+
+test("iOS RN bridge retains pinned same-origin uploads, generation isolation and the native surface", () => {
+  assert.deepEqual(auditBrownfield(), []);
+  const adapter = source("MagpieOmni/Features/T3Code/RNBridge/MagpieNativeSessionAdapter.swift");
+  for (const invariant of [
+    'url.scheme == (websocket ? "wss" : "https")', 'url.host?.lowercased() == base.host?.lowercased()',
+    '(url.port ?? 443) == (base.port ?? 443)', 'prefix.isEmpty || url.path == prefix || url.path.hasPrefix(prefix + "/")',
+    'expected == generation', 'config.httpCookieStorage = nil', 'config.urlCache = nil',
+    'completionHandler(nil)', 'throw MagpieBridgeError.redirectRejected',
+    'policy.decision(for: challenge)', 'try hello.verify(node.host, pin: node.fingerprint)',
+  ]) assert.ok(adapter.includes(invariant), invariant);
+  const root = source("MagpieOmni/Features/T3Code/Views/T3RootView.swift");
+  assert.ok(root.includes('T3ReactNativeTabView(initialProps: initialProps)'));
+  assert.ok(root.includes('if !store.painted'));
+  const config = JSON.parse(source("hosts/t3-mobile-link/package.json"));
+  assert.equal(config.version, "0.5.2");
+  assert.equal(config.t3code.plugin.version, config.version);
 });

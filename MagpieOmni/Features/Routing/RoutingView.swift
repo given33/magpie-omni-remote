@@ -12,6 +12,9 @@ struct RoutingView: View {
     @State private var expandedSessionIDs: Set<String> = []
     @State private var expandedKeyIDs: Set<String> = []
     @State private var showingGroupsSheet = false
+    @AppStorage("magpie_route_live_activity") private var routeLiveActivityEnabled = false
+    @State private var routeLiveActivity = MagpieRouteLiveActivity()
+    @State private var tracedSourceID: UUID?
 
     // MARK: - 过滤后路由列表
     private var filteredRoutes: [GatewayRouteDTO] {
@@ -34,6 +37,7 @@ struct RoutingView: View {
         let q = searchText.lowercased()
         return list.filter {
             ($0.model?.lowercased().contains(q) ?? false)
+                || ($0.actualProvider?.lowercased().contains(q) ?? false)
                 || ($0.provider?.lowercased().contains(q) ?? false)
                 || ($0.agent?.lowercased().contains(q) ?? false)
                 || ($0.group?.displayName.lowercased().contains(q) ?? false)
@@ -54,6 +58,14 @@ struct RoutingView: View {
                 VStack(spacing: 12) {
                     // 1. 顶部决策流动舞台 (1:1 Web Stage 拓扑流向、候选梯队与 3 大响应式 KPI)
                     stageHero
+
+                    Toggle(isOn: $routeLiveActivityEnabled) {
+                        Label(String(localized: "路由实况活动"), systemImage: "waveform.path")
+                            .font(.subheadline)
+                    }
+                    .tint(MagpieTheme.accent)
+                    .accessibilityHint(String(localized: "在灵动岛和锁屏显示当前实时路由请求"))
+                    .magpieCard(padding: 12)
 
                     // 2. 整合后的精简控制栏 (日期选择下拉 + 分组模式切换)
                     compactControlsBar
@@ -76,7 +88,6 @@ struct RoutingView: View {
             .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: String(localized: "搜索模型、提供方、Agent 或会话…"))
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { FleetToolbarButton() }
                 // 1. 账号脱敏遮蔽开关 (Web 1:1 Hide accounts)
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -122,13 +133,21 @@ struct RoutingView: View {
                     await viewModel.refresh(client: client)
                 }
             }
-            .task {
+            .task(id: app.activeID) {
+                if tracedSourceID != app.activeID {
+                    viewModel.stopPolling()
+                    viewModel = RoutingViewModel()
+                }
+                tracedSourceID = app.activeID
                 if let client = app.client {
-                    viewModel.startRealtimeTrace(client: client)
+                    viewModel.startRealtimeTrace(client: client, app: app)
                 }
             }
             .onDisappear {
                 viewModel.stopPolling()
+            }
+            .task(id: routeActivityInput) {
+                await routeLiveActivity.reconcile(routeActivityInput)
             }
             .sheet(item: $selectedRoute) { route in
                 RoutingRouteDetailSheet(route: route, isMasked: maskAccounts, currency: app.currency)
@@ -136,6 +155,7 @@ struct RoutingView: View {
             .sheet(isPresented: $showingGroupsSheet) {
                 NavigationStack {
                     GroupsView()
+                        .environment(\.magpieEmbeddedNavigation, true)
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 Button(String(localized: "完成")) {
@@ -146,6 +166,12 @@ struct RoutingView: View {
                 }
             }
         }
+    }
+
+    private var routeActivityInput: MagpieRouteLiveActivity.Input {
+        .init(enabled: routeLiveActivityEnabled, masked: maskAccounts,
+              isLive: viewModel.selectedDay == nil && app.client != nil && tracedSourceID == app.activeID,
+              sourceID: app.activeID, routes: viewModel.routes)
     }
 
     // MARK: - 1. 顶部决策流动舞台 (Stage Hero - 1:1 对齐 Web 原版流动舞台)
@@ -400,7 +426,7 @@ struct RoutingView: View {
 
                 // 第三行：提供商与调用时间
                 HStack(spacing: 8) {
-                    Text(MagpiePrivacyMask.maskCompositeSubline(route.provider ?? "—", isMasked: maskAccounts))
+                    Text(MagpiePrivacyMask.maskCompositeSubline(route.actualProvider ?? "—", isMasked: maskAccounts))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(MagpieTheme.textSecondary)
 
@@ -667,7 +693,7 @@ struct RoutingView: View {
                 .foregroundStyle(MagpieTheme.textPrimary)
                 .lineLimit(1)
 
-            Text(MagpiePrivacyMask.maskCompositeSubline(route.provider ?? "", isMasked: maskAccounts))
+            Text(MagpiePrivacyMask.maskCompositeSubline(route.actualProvider ?? "—", isMasked: maskAccounts))
                 .font(.system(size: 10.5))
                 .foregroundStyle(MagpieTheme.textSecondary)
 
@@ -941,7 +967,7 @@ struct RoutingRouteDetailSheet: View {
                         .foregroundStyle(MagpieTheme.textPrimary)
 
                     HStack(spacing: 6) {
-                        Text(MagpiePrivacyMask.maskCompositeSubline(route.provider ?? "—", isMasked: isMasked))
+                        Text(MagpiePrivacyMask.maskCompositeSubline(route.actualProvider ?? "—", isMasked: isMasked))
                         if let group = route.group {
                             Text("·")
                             Text(group.displayName)
@@ -1046,7 +1072,7 @@ struct RoutingRouteDetailSheet: View {
 
             VStack(spacing: 8) {
                 ForEach(Array(order.enumerated()), id: \.element.id) { index, cand in
-                    let isTarget = (cand.provider == route.provider) || (cand.name == route.provider)
+                    let isTarget = cand.id == route.actualCandidateID
 
                     HStack(spacing: 10) {
                         ZStack {
@@ -1070,7 +1096,7 @@ struct RoutingRouteDetailSheet: View {
                                     .foregroundStyle(MagpieTheme.textPrimary)
 
                                 if isTarget {
-                                    Text(String(localized: "最终命中"))
+                                    Text(route.isSuccess ? String(localized: "最终命中") : String(localized: "实际尝试"))
                                         .font(.system(size: 9, weight: .bold))
                                         .foregroundStyle(MagpieTheme.green)
                                         .padding(.horizontal, 5)
@@ -1106,6 +1132,25 @@ struct RoutingRouteDetailSheet: View {
                                 Text(why)
                                     .font(.caption2)
                                     .foregroundStyle(MagpieTheme.textSecondary)
+                            }
+
+                            if let restReason = cand.restReason {
+                                HStack(spacing: 6) {
+                                    MagpieStatusChip(text: restReason, color: MagpieTheme.amber, icon: "pause.circle")
+                                    if let restKey = cand.restKey, let client = app.client {
+                                        Button {
+                                            Task {
+                                                _ = await helperVM.unrest(client: client, key: restKey)
+                                            }
+                                        } label: {
+                                            Text(String(localized: "立即重试"))
+                                                .font(.caption2.weight(.semibold))
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
+                                .padding(.top, 2)
                             }
                         }
 

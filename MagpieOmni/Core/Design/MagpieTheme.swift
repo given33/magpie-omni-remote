@@ -1,5 +1,46 @@
 import SwiftUI
 
+enum MagpieTone {
+    private static func adaptive(_ light: UInt32, _ dark: UInt32, alpha: CGFloat = 1, darkAlpha: CGFloat? = nil) -> Color {
+        Color(uiColor: UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let rgb = isDark ? dark : light
+            return UIColor(
+                red: CGFloat((rgb >> 16) & 0xFF) / 255,
+                green: CGFloat((rgb >> 8) & 0xFF) / 255,
+                blue: CGFloat(rgb & 0xFF) / 255,
+                alpha: isDark ? (darkAlpha ?? alpha) : alpha
+            )
+        })
+    }
+
+    static let bg = adaptive(0xF7F7F5, 0x111110)
+    static let stage = adaptive(0xEEEEEA, 0x161615)
+    static let subtle = adaptive(0xF2F2EF, 0x161615)
+    static let surface = adaptive(0xFFFFFF, 0x191918)
+    static let popover = adaptive(0xFFFFFF, 0x1E1E1C)
+    static let border = adaptive(0xE6E6E1, 0x252522)
+    static let borderStrong = adaptive(0xD2D1CB, 0x3D3C37)
+    static let ink = adaptive(0x1A1A17, 0xF0F0EC)
+    static let inkSecondary = adaptive(0x383733, 0xD2D0C9)
+    static let inkMuted = adaptive(0x504F4A, 0xA6A49C)
+    static let inkFaint = adaptive(0x706F6C, 0x7D7B73)
+    static let primary = ink
+    static let onPrimary = adaptive(0xFDFDFC, 0x111110)
+    static let glassFloatingFill = adaptive(0xFFFFFF, 0x1C1C1A, alpha: 0.88)
+    static let glassRim = adaptive(0x1A1A17, 0xF0F0EC, alpha: 0.10, darkAlpha: 0.14)
+    static let specularTop = adaptive(0xFFFFFF, 0xFFFFFF, alpha: 0.85, darkAlpha: 0.11)
+    static let scrim = adaptive(0x1A1A17, 0x000000, alpha: 0.28, darkAlpha: 0.52)
+    static let warning = adaptive(0xB45309, 0xF59E0B)
+    static let danger = adaptive(0xCC3A1D, 0xEF5A42)
+    static let dangerBorder = adaptive(0xCC3A1D, 0xEF5A42, alpha: 0.28, darkAlpha: 0.34)
+    static let success = adaptive(0x1F7A4C, 0x34D399)
+
+    static func concentricRadius(outer: CGFloat, padding: CGFloat) -> CGFloat {
+        max(outer - padding, 2)
+    }
+}
+
 /// magpie 官方 iOS 原生视觉规范与主题色板。
 /// 全面遵循 iOS 26 / iOS 27 Apple Human Interface Guidelines 规范，
 /// 采用原生语义色彩、系统分组层次与 Liquid Glass 质感，保证 120Hz 零掉帧流畅性。
@@ -127,17 +168,17 @@ enum MagpieProblemKind {
 
     var color: Color {
         switch self {
-        case .error: MagpieTheme.red
-        case .warning: MagpieTheme.amber
-        case .info: MagpieTheme.cyan
+        case .error: MagpieTone.danger
+        case .warning: MagpieTone.warning
+        case .info: MagpieTone.inkSecondary
         }
     }
 
     var icon: String {
         switch self {
-        case .error: "exclamationmark.triangle.fill"
-        case .warning: "exclamationmark.circle.fill"
-        case .info: "info.circle.fill"
+        case .error: "exclamationmark.triangle"
+        case .warning: "exclamationmark.circle"
+        case .info: "info.circle"
         }
     }
 
@@ -157,34 +198,45 @@ struct MagpieProblemBanner: View {
     var dismiss: (() -> Void)?
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: kind.icon)
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(kind.color)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(kind.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(kind.color)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(kind == .error ? MagpieTone.danger : MagpieTone.ink)
                 Text(message)
                     .font(.footnote)
-                    .foregroundStyle(MagpieTheme.textPrimary)
+                    .foregroundStyle(MagpieTone.inkMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             if let retry {
-                Button(String(localized: "重试"), action: retry)
-                    .font(.footnote.weight(.semibold))
-                    .frame(minHeight: MagpieCardMetrics.minimumHit)
+                Button(action: retry) {
+                    Text("重试")
+                        .font(.footnote.weight(.semibold))
+                        .frame(minWidth: MagpieCardMetrics.minimumHit, minHeight: MagpieCardMetrics.minimumHit)
+                        .contentShape(Rectangle())
+                }
             }
             if let dismiss {
                 Button(action: dismiss) {
                     Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .medium))
                         .frame(width: MagpieCardMetrics.minimumHit, height: MagpieCardMetrics.minimumHit)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel(String(localized: "关闭"))
             }
         }
-        .magpieLiquidCard(padding: 12, cornerRadius: 16, tint: kind.color)
+        .buttonStyle(.plain)
+        .foregroundStyle(MagpieTone.inkSecondary)
+        .padding(12)
+        .background(MagpieTone.subtle, in: shape)
+        .overlay(shape.strokeBorder(kind == .error ? MagpieTone.dangerBorder : MagpieTone.borderStrong, lineWidth: 0.75))
         .accessibilityElement(children: .combine)
     }
 }
@@ -199,15 +251,15 @@ struct MagpieChip: View {
     var body: some View {
         HStack(spacing: 4) {
             if let icon {
-                Image(systemName: icon).font(MagpieFont.badgeIcon)
+                Image(systemName: icon).font(.caption2.weight(.medium))
             }
-            Text(text).font(MagpieFont.chip)
+            Text(text).font(.caption2.weight(.medium))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .foregroundStyle(selected ? color : MagpieTheme.textSecondary)
-        .background(Capsule().fill(color.opacity(selected ? 0.16 : 0.10)))
-        .overlay(Capsule().stroke(color.opacity(selected ? 0.40 : 0.22), lineWidth: 0.8))
+        .foregroundStyle(selected ? color : MagpieTone.inkSecondary)
+        .background(selected ? color.opacity(0.11) : MagpieTone.subtle, in: Capsule())
+        .overlay(Capsule().strokeBorder(selected ? color.opacity(0.32) : MagpieTone.border, lineWidth: 0.75))
     }
 }
 

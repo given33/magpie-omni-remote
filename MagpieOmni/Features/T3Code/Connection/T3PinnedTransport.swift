@@ -2,6 +2,25 @@ import Foundation
 import Security
 import T3MobileCore
 
+struct T3NotificationStatus: Decodable, Sendable {
+  let enabled: Bool
+  let barkServer: String
+  let legacyAvailable: Bool
+  let listening: Bool
+  let deliveryFailed: Bool
+}
+
+extension T3PinnedTransport {
+  func notifications(_ node: PairedHost, operation: String?, server: String, deviceKey: String) async throws -> T3NotificationStatus {
+    let data = try operation.map { operation in
+      try JSONEncoder().encode(["op": operation, "barkServer": server, "deviceKey": deviceKey])
+    }
+    let (response, _) = try await request(T3NotificationStatus.self, "/mobile/v1/task-notifications",
+                                          operation == nil ? "GET" : "POST", token: node.token, body: data)
+    return response.value
+  }
+}
+
 struct T3Timed<Value> {
   let value: Value
   let latencyMs: Int

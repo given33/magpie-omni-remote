@@ -1,12 +1,13 @@
+import { installMobileVoice, voiceGestureAction } from "./mobile-voice.mjs";
 import { readFileSync } from "node:fs";
 export const shellJs = readFileSync(
   new URL("./mobile-shell.js", import.meta.url),
   "utf8",
-);
+).replace("/* t3m-native-voice */", () => `${voiceGestureAction.toString()}\n${installMobileVoice.toString()}`);
 export const shellCss = readFileSync(
   new URL("./mobile-shell.css", import.meta.url),
   "utf8",
-);
+) + "\n" + readFileSync(new URL("./mobile-voice.css", import.meta.url), "utf8");
 export function injectShell(html) {
   // The classic script executes before deferred/module application entry points.
   return html.replace(
