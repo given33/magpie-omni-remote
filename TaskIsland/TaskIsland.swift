@@ -3,7 +3,7 @@ import SwiftUI
 import WidgetKit
 
 @main struct OmniTaskIslandBundle: WidgetBundle {
-    var body: some Widget { DSHTaskIsland(); MagpieRouteTaskIsland() }
+    var body: some Widget { DSHTaskIsland(); MagpieSessionTaskIsland(); MagpieRouteTaskIsland() }
 }
 
 // MARK: - DSH 任务实时活动
@@ -133,134 +133,186 @@ private struct DSHTaskBadge: View {
     }
 }
 
-// MARK: - Magpie 原版路由舞台实况活动
+// MARK: - T3 sessions and gateway routes
+
+private struct ActivitySummary {
+    let source, title, detail, caption, symbol: String
+    let tint: Color
+    let start: Date
+    let end: Date?
+    let completed, total: Int
+    let stale: Bool
+
+    init(_ state: MagpieSessionTaskAttributes.ContentState, stale: Bool) {
+        self.stale = (stale || state.syncLost == true) && !state.phase.isTerminal
+        source = "T3 Code"
+        title = state.title
+        detail = state.detail
+        caption = state.model
+        start = state.startedAt
+        end = state.endedAt
+        completed = state.completed
+        total = state.total
+        switch state.phase {
+        case .running: (symbol, tint) = ("waveform", .teal)
+        case .waiting: (symbol, tint) = ("hand.raised.fill", .orange)
+        case .cancelled: (symbol, tint) = ("stop.circle.fill", .orange)
+        case .completed: (symbol, tint) = ("checkmark.circle.fill", .green)
+        case .failed: (symbol, tint) = ("exclamationmark.circle.fill", .red)
+        }
+    }
+
+    init(_ state: MagpieRouteTaskAttributes.ContentState, stale: Bool) {
+        self.stale = stale && !state.phase.isTerminal
+        source = "Magpie"
+        title = state.taskTitle
+        detail = state.stepDetail
+        caption = [state.agentName, state.modelName.split(separator: "/").last.map(String.init) ?? "",
+                   state.chosenAccount].filter { !$0.isEmpty && $0 != "—" }.joined(separator: "  →  ")
+        start = state.startedAt
+        end = state.endedAt
+        completed = state.progressCompleted
+        total = state.progressTotal
+        switch state.phase {
+        case .running: (symbol, tint) = ("point.3.connected.trianglepath.dotted", .indigo)
+        case .failover: (symbol, tint) = ("arrow.triangle.2.circlepath", .orange)
+        case .completed: (symbol, tint) = ("checkmark.circle.fill", .green)
+        case .failed: (symbol, tint) = ("exclamationmark.circle.fill", .red)
+        }
+    }
+
+    var color: Color { stale ? .orange : tint }
+    var icon: String { stale ? "clock.badge.exclamationmark" : symbol }
+    var count: String { "\(completed)/\(total)" }
+    var status: String {
+        guard stale else { return detail }
+        return source == "T3 Code" ? String(localized: "上次：\(detail)") : String(localized: "等待同步")
+    }
+}
+
+private struct ActivityClock: View {
+    let summary: ActivitySummary
+    var body: some View {
+        Group {
+            if let end = summary.end {
+                Text(Duration.seconds(max(0, end.timeIntervalSince(summary.start))).formatted(.time(pattern: .minuteSecond)))
+            } else if summary.stale {
+                Text("待同步")
+            } else {
+                Text(timerInterval: min(summary.start, Date())...Date.distantFuture, countsDown: false)
+            }
+        }
+        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.72)
+        .multilineTextAlignment(.trailing).frame(width: 68, alignment: .trailing)
+    }
+}
+
+private struct ActivityGlyph: View {
+    let summary: ActivitySummary
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        Image(systemName: summary.icon).foregroundStyle(summary.color)
+            .contentTransition(.symbolEffect(.replace))
+            .symbolEffect(.pulse, options: .nonRepeating, isActive: !reduceMotion && !summary.stale && summary.end == nil)
+            .accessibilityLabel(summary.status)
+    }
+}
+
+private struct ActivityBody: View {
+    let summary: ActivitySummary
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(summary.title).font(.subheadline.weight(.semibold)).privacySensitive()
+            HStack(spacing: 8) {
+                Text(summary.status).contentTransition(.numericText()).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if summary.total > 0 {
+                    Text(summary.count).monospacedDigit().bold().foregroundStyle(summary.color)
+                        .contentTransition(.numericText()).layoutPriority(1)
+                }
+            }.font(.caption)
+            if summary.total > 0 {
+                ProgressView(value: Double(summary.completed), total: Double(summary.total))
+                    .tint(summary.color).accessibilityLabel(summary.source).accessibilityValue(summary.count)
+            }
+            if !summary.caption.isEmpty {
+                Text(summary.caption).font(.caption2).foregroundStyle(.secondary).privacySensitive()
+            }
+        }
+        .lineLimit(1).minimumScaleFactor(0.82).dynamicTypeSize(...DynamicTypeSize.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: summary.completed)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: summary.status)
+    }
+}
+
+private struct ActivityBanner: View {
+    let summary: ActivitySummary
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ActivityGlyph(summary: summary)
+                Text(summary.source).fontWeight(.semibold)
+                Spacer()
+                ActivityClock(summary: summary)
+            }.font(.caption).dynamicTypeSize(...DynamicTypeSize.large)
+            ActivityBody(summary: summary)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 14)
+    }
+}
+
+private func activityIsland(_ summary: ActivitySummary) -> DynamicIsland {
+    DynamicIsland {
+        DynamicIslandExpandedRegion(.leading) {
+            HStack(spacing: 5) {
+                ActivityGlyph(summary: summary)
+                Text(summary.source).font(.caption.bold()).lineLimit(1)
+            }.padding(.leading, 6)
+        }
+        DynamicIslandExpandedRegion(.trailing) {
+            ActivityClock(summary: summary).font(.caption).padding(.trailing, 6)
+        }
+        DynamicIslandExpandedRegion(.bottom) {
+            ActivityBody(summary: summary).padding(.horizontal, 7).padding(.vertical, 4)
+        }
+    } compactLeading: {
+        ActivityGlyph(summary: summary)
+    } compactTrailing: {
+        if summary.stale {
+            Text(summary.total > 0 ? summary.count : "…").font(.caption2.monospacedDigit())
+                .lineLimit(1).minimumScaleFactor(0.7)
+        } else if summary.total > 0 || summary.end != nil {
+            Text(summary.total > 0 ? summary.count : summary.status).font(.caption2.monospacedDigit())
+                .lineLimit(1).minimumScaleFactor(0.7).contentTransition(.numericText())
+        } else {
+            Text(timerInterval: min(summary.start, Date())...Date.distantFuture, countsDown: false)
+                .font(.caption2.monospacedDigit()).multilineTextAlignment(.trailing)
+                .frame(width: 48).minimumScaleFactor(0.68).lineLimit(1)
+        }
+    } minimal: {
+        ActivityGlyph(summary: summary)
+    }.keylineTint(summary.color)
+}
+
+struct MagpieSessionTaskIsland: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: MagpieSessionTaskAttributes.self) { context in
+            ActivityBanner(summary: ActivitySummary(context.state, stale: context.isStale))
+        } dynamicIsland: { context in
+            activityIsland(ActivitySummary(context.state, stale: context.isStale))
+        }
+    }
+}
 
 struct MagpieRouteTaskIsland: Widget {
-    private static func tint(_ state: MagpieRouteTaskAttributes.ContentState) -> Color {
-        switch state.phase {
-        case .completed: return OmniIslandPalette.green
-        case .failed: return OmniIslandPalette.red
-        case .failover: return OmniIslandPalette.amber
-        case .running: return MagpieRouteBrand.color(hex: state.accentHex)
-        }
-    }
-
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: MagpieRouteTaskAttributes.self) { context in
-            MagpieRouteBanner(state: context.state, isStale: context.isStale)
-                .activityBackgroundTint(MagpieAnimationPalette.standard.card)
-                .activitySystemActionForegroundColor(MagpieAnimationPalette.standard.feather)
+            ActivityBanner(summary: ActivitySummary(context.state, stale: context.isStale))
         } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    MagpieRouteHeading(state: context.state)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    MagpieRouteMetrics(state: context.state, isStale: context.isStale)
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        MagpieRouteActivityStage(state: context.state)
-                        MagpieRouteProgress(state: context.state, tint: Self.tint(context.state))
-                    }
-                }
-            } compactLeading: {
-                MagpieRouteCompactBird(state: context.state)
-            } compactTrailing: {
-                Text(context.state.stepsLabel)
-                    .font(.caption2.monospacedDigit()).foregroundStyle(Self.tint(context.state))
-                    .lineLimit(1).minimumScaleFactor(0.7)
-            } minimal: {
-                MagpieRouteCompactBird(state: context.state)
-            }
-            .keylineTint(Self.tint(context.state))
+            activityIsland(ActivitySummary(context.state, stale: context.isStale))
         }
-    }
-}
-
-private struct MagpieRouteCompactBird: View {
-    let state: MagpieRouteTaskAttributes.ContentState
-
-    var body: some View {
-        OriginalFlyingMagpie(color: MagpieRouteBrand.color(hex: state.accentHex),
-                             progress: state.safeFlightPhase, isReturn: state.phase == .failover)
-            .scaleEffect(0.31)
-            .frame(width: 28, height: 20)
-            .accessibilityLabel(String(localized: "Magpie 路由"))
-    }
-}
-
-private struct MagpieRouteHeading: View {
-    let state: MagpieRouteTaskAttributes.ContentState
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(state.modelName).font(.caption.weight(.semibold))
-                .foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.7)
-            Text(state.strategyLabel).font(.system(size: 10, weight: .medium))
-                .foregroundStyle(MagpieRouteBrand.color(hex: state.accentHex))
-                .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(MagpieRouteBrand.color(hex: state.accentHex).opacity(0.13), in: Capsule())
-                .lineLimit(1)
-        }
-    }
-}
-
-private struct MagpieRouteMetrics: View {
-    let state: MagpieRouteTaskAttributes.ContentState
-    let isStale: Bool
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(state.stepsLabel).font(.caption.monospacedDigit().weight(.semibold))
-            if isStale && !state.phase.isTerminal {
-                Text(String(localized: "等待同步")).font(.caption2).foregroundStyle(.secondary)
-            } else if state.phase.isTerminal {
-                Text(Duration.seconds(state.elapsed(at: Date())).formatted(.time(pattern: .minuteSecond)))
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-            } else {
-                Text(timerInterval: min(state.startedAt, Date())...Date.distantFuture, countsDown: false)
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.trailing)
-            }
-        }
-        .lineLimit(1).minimumScaleFactor(0.7)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct MagpieRouteProgress: View {
-    let state: MagpieRouteTaskAttributes.ContentState
-    let tint: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(state.taskTitle).font(.caption.weight(.semibold)).foregroundStyle(.primary)
-                .lineLimit(1).minimumScaleFactor(0.7)
-            Text(state.stepDetail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            ProgressView(value: state.progress).tint(tint)
-                .accessibilityLabel(String(localized: "路由进度"))
-                .accessibilityValue(state.stepsLabel)
-        }
-    }
-}
-
-private struct MagpieRouteBanner: View {
-    let state: MagpieRouteTaskAttributes.ContentState
-    var isStale = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .top) {
-                MagpieRouteHeading(state: state)
-                Spacer(minLength: 8)
-                MagpieRouteMetrics(state: state, isStale: isStale).frame(maxWidth: 100, alignment: .trailing)
-            }
-            MagpieRouteActivityStage(state: state)
-            MagpieRouteProgress(state: state, tint: MagpieRouteBrand.color(hex: state.accentHex))
-        }
-        .padding(14)
-        .background(MagpieAnimationPalette.standard.card)
     }
 }
 
@@ -273,10 +325,10 @@ private let magpieRoutePreview = MagpieRouteTaskAttributes.ContentState(
 )
 
 #Preview("路由实况 · 浅色") {
-    MagpieRouteBanner(state: magpieRoutePreview).environment(\.colorScheme, .light)
+    ActivityBanner(summary: ActivitySummary(magpieRoutePreview, stale: false)).environment(\.colorScheme, .light)
 }
 
 #Preview("路由实况 · 深色") {
-    MagpieRouteBanner(state: magpieRoutePreview).environment(\.colorScheme, .dark)
+    ActivityBanner(summary: ActivitySummary(magpieRoutePreview, stale: false)).environment(\.colorScheme, .dark)
 }
 #endif

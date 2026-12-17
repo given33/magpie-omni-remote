@@ -39,11 +39,15 @@ struct T3SettingsView: View {
                 if store.switching { ProgressView("正在等待目标确认") }
                 if let problem = store.problem { Text(problem).foregroundStyle(MagpieTheme.red) }
             } header: { Text("本地与云端宿主") } footer: {
-                Text("切换会打开目标宿主的工作区。要同时查看多个环境，请在会话的环境设置中使用 T3 配对码添加。")
+                Text("已配对的宿主会独立连接。可在会话侧栏按设备筛选。切换会打开目标宿主的工作区。跨机器接力还需在 T3 中关联两台机器。")
             }
             Section("当前宿主") {
                 Text(store.active.map { store.displayName($0) } ?? "未连接")
                 if let pin = store.active.flatMap({ Fingerprint.safetyCode($0.fingerprint) }) { Text(pin).font(.body.monospaced()).textSelection(.enabled) }
+                if store.active == nil {
+                    Text("请先添加或选择宿主，再探测服务、查看租约或撤销配对。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Button("探测 T3 服务") { Task {
                     probing = true; probeResult = nil; probeOK = nil
                     defer { probing = false }
@@ -60,8 +64,10 @@ struct T3SettingsView: View {
                 }
             }
             if let host = store.activeHostID { T3BarkSection().id(host) }
-            Section("T3 节点") { Button("切换节点与查看租约") { handoff = true } }
-            Button("撤销配对", role: .destructive) { revoke = true }
+            if store.active != nil {
+                Section("T3 节点") { Button("切换节点与查看租约") { handoff = true } }
+                Button("撤销配对", role: .destructive) { revoke = true }
+            }
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(MagpieTheme.red)

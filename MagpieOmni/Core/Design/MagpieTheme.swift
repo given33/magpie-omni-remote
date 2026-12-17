@@ -1,5 +1,65 @@
 import SwiftUI
 
+enum DeviceAppearance {
+    static let modeKey = "magpie.appearance.mode"
+    static let accentKey = "magpie.appearance.accent"
+    static let original = "indigo"
+
+    static func scheme(_ mode: String) -> ColorScheme? {
+        switch mode {
+        case "light": .light
+        case "dark": .dark
+        default: nil
+        }
+    }
+
+    static func hex(_ color: Color) -> String? {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+        guard UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: nil) else { return nil }
+        return [red, green, blue].map { String(format: "%02X", Int((min(1, max(0, $0)) * 255).rounded())) }.joined()
+    }
+
+    static func rgb(_ value: String) -> UInt32? {
+        guard value.count == 6, value.allSatisfy(\.isHexDigit) else { return nil }
+        return UInt32(value, radix: 16)
+    }
+
+    static func swatch(_ value: String, adjusted: Bool = true) -> Color {
+        guard let rgb = rgb(value) else { return Color(uiColor: .systemIndigo) }
+        let components = [16, 8, 0].map { CGFloat((rgb >> $0) & 255) / 255 }
+        func variant(dark: Bool) -> UIColor {
+            var channels = components
+            if adjusted {
+                for _ in 0..<32 {
+                    let linear = channels.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+                    let luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
+                    if dark ? luminance >= 0.29 : luminance <= 0.155 { break }
+                    channels = channels.map { $0 * 0.94 + (dark ? 0.06 : 0) }
+                }
+            }
+            return UIColor(red: channels[0], green: channels[1], blue: channels[2], alpha: 1)
+        }
+        let light = variant(dark: false), dark = variant(dark: true)
+        return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
+    }
+}
+
+@Observable final class DeviceAccent: @unchecked Sendable {
+    static let shared = DeviceAccent()
+    private let lock = NSLock()
+    @ObservationIgnored private var resolved = DeviceAppearance.swatch(UserDefaults.standard.string(forKey: DeviceAppearance.accentKey) ?? DeviceAppearance.original)
+
+    var color: Color {
+        access(keyPath: \.color)
+        return lock.withLock { resolved }
+    }
+
+    @MainActor func apply(_ value: String) {
+        let next = DeviceAppearance.swatch(value)
+        withMutation(keyPath: \.color) { lock.withLock { resolved = next } }
+    }
+}
+
 enum MagpieTone {
     private static func adaptive(_ light: UInt32, _ dark: UInt32, alpha: CGFloat = 1, darkAlpha: CGFloat? = nil) -> Color {
         Color(uiColor: UIColor { traits in
@@ -75,11 +135,10 @@ enum MagpieTheme {
     static let textMuted = Color(uiColor: .tertiaryLabel)
 
     // MARK: - 强调色与状态色（Apple 原生动态系统色彩）
-    /// 主强调色：Indigo
-    static let accent = Color(uiColor: .systemIndigo)
+    static var accent: Color { DeviceAccent.shared.color }
 
     /// 强调色淡雅底色
-    static let accentSoft = Color(uiColor: .systemIndigo).opacity(0.12)
+    static var accentSoft: Color { accent.opacity(0.12) }
 
     /// 成功 / 活跃状态：SystemGreen
     static let green = Color(uiColor: .systemGreen)

@@ -4,6 +4,7 @@ import Observation
 @Observable
 @MainActor
 final class SettingsViewModel {
+    private(set) weak var sourceClient: MagpieAPIClient?
     var settings: SettingsDTO?
     var updateStatus: UpdateStatusDTO?
     var isLoading = false
@@ -13,22 +14,34 @@ final class SettingsViewModel {
     var actionNotice: String?
     var errorMessage: String?
 
-    /// 缓存服务端最近一次 `/api/settings*` 原始 JSON，确保 `POST /api/settings` 合并写入不清空其他字段。
-    private var rawSettingsJSON: Data?
-
     private func applySettingsResponse(_ data: Data) throws {
         let decoded = try JSONDecoder().decode(SettingsDTO.self, from: data)
         self.settings = decoded
-        self.rawSettingsJSON = data
     }
 
     func load(client: MagpieAPIClient) async {
+        guard !isSaving else { return }
+        await reload(client: client)
+    }
+
+    private func reload(client: MagpieAPIClient) async {
+        guard !isLoading else { return }
+        if sourceClient !== client {
+            settings = nil
+            updateStatus = nil
+            sourceClient = client
+        }
         isLoading = true
         errorMessage = nil
         do {
             let data = try await client.sendData(.get("/api/settings"))
+            try Task.checkCancellation()
             try applySettingsResponse(data)
         } catch {
+            if Task.isCancelled {
+                isLoading = false
+                return
+            }
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
         isLoading = false
@@ -444,13 +457,33 @@ final class SettingsViewModel {
     }
 
     func update<V: Encodable & Sendable>(client: MagpieAPIClient, key: String, value: V) async {
+        guard !isSaving, !isLoading else {
+            errorMessage = String(localized: "其他设置仍在处理中，请稍后重试。")
+            return
+        }
         isSaving = true
         errorMessage = nil
+        actionNotice = nil
         defer { isSaving = false }
         do {
-            let patched = try await client.patchSettings(key: key, value: value, baseJSON: rawSettingsJSON)
+            let patched = try await client.patchSettings(key: key, value: value)
             self.settings = patched.settings
-            self.rawSettingsJSON = patched.rawJSON
+            if let value = value as? Bool, let actual = patched.settings.boolValue(for: key), value != actual {
+                errorMessage = String(localized: "服务器没有应用该开关。请检查权限和服务器版本后重试。")
+            } else if let value = value as? Int, let actual = patched.settings.intValue(for: key), value != actual {
+                errorMessage = String(localized: "服务器返回的值与所选值不同，请检查可用范围。")
+            } else if let value = value as? String {
+                let actual: String? = switch key {
+                case "name": patched.settings.name ?? ""
+                case "claudeAttribution": patched.settings.claudeAttributionRaw ?? "on"
+                case "timeZone": patched.settings.timeZone ?? ""
+                default: patched.settings.value(for: key)
+                }
+                let systemDefault = (key == "theme" || key == "lang") && value == "system" && actual == ""
+                if let actual, actual != value, !systemDefault {
+                    errorMessage = String(localized: "服务器返回的值与所选值不同，请检查服务器设置后重试。")
+                }
+            }
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
@@ -471,7 +504,7 @@ final class SettingsViewModel {
                 return false
             }
             actionNotice = String(localized: "配置目录权限已修复。")
-            await load(client: client)
+            await reload(client: client)
             MagpieHaptics.success()
             return true
         } catch {
@@ -522,7 +555,7 @@ final class SettingsViewModel {
                 AgentFiles: agentFiles
             )
             _ = try await client.sendData(try Endpoint.post("/api/backup/import", body: body), timeout: 120)
-            await load(client: client)
+            await reload(client: client)
             MagpieHaptics.success()
             return true
         } catch {
@@ -531,8 +564,16 @@ final class SettingsViewModel {
         }
     }
 
+    private func readSetting<Value: Decodable & Sendable>(_ endpoint: Endpoint, client: MagpieAPIClient) async -> Value? {
+        do { return try await client.send(endpoint, as: Value.self) }
+        catch {
+            if !Task.isCancelled { errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription }
+            return nil
+        }
+    }
+
     func loadHTTPS(client: MagpieAPIClient) async -> HTTPSStateDTO? {
-        try? await client.send(.get("/api/settings/https"), as: HTTPSStateDTO.self)
+        await readSetting(.get("/api/settings/https"), client: client)
     }
 
     func setHTTPS(client: MagpieAPIClient, on: Bool) async -> HTTPSStateDTO? {
@@ -602,7 +643,7 @@ final class SettingsViewModel {
     }
 
     func loadPasskeys(client: MagpieAPIClient) async -> PasskeysResponseDTO? {
-        try? await client.send(.get("/api/passkeys"), as: PasskeysResponseDTO.self)
+        await readSetting(.get("/api/passkeys"), client: client)
     }
 
     func removePasskey(client: MagpieAPIClient, id: String) async -> PasskeysResponseDTO? {
@@ -624,7 +665,7 @@ final class SettingsViewModel {
     }
 
     func loadPrivacyModel(client: MagpieAPIClient) async -> PrivacyModelStateDTO? {
-        try? await client.send(.get("/api/privacy-model"), as: PrivacyModelStateDTO.self)
+        await readSetting(.get("/api/privacy-model"), client: client)
     }
 
     func postPrivacyModel(
@@ -658,7 +699,7 @@ final class SettingsViewModel {
     }
 
     func loadRemoteConfig(client: MagpieAPIClient) async -> RemoteServerConfigDTO? {
-        try? await client.send(.get("/api/remote"), as: RemoteServerConfigDTO.self)
+        await readSetting(.get("/api/remote"), client: client)
     }
 
     func saveRemoteConfig(client: MagpieAPIClient, url: String, key: String) async -> RemoteServerConfigDTO? {
@@ -712,6 +753,10 @@ final class SettingsViewModel {
     // MARK: - 上游同步新增 Settings 专用端点（命名/节省/搜索/签到/Bark/访问控制/自动备份/多后端云同步）
 
     func postSettingsEndpoint<Body: Encodable>(client: MagpieAPIClient, path: String, body: Body) async -> Bool {
+        guard !isSaving else {
+            errorMessage = String(localized: "请等待上一次保存完成后重试。")
+            return false
+        }
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
@@ -961,7 +1006,7 @@ final class SettingsViewModel {
     // MARK: - 自动备份（GET/POST /api/autobackup）
 
     func loadAutoBackup(client: MagpieAPIClient) async -> AutoBackupViewDTO? {
-        try? await client.send(.get("/api/autobackup"), as: AutoBackupViewDTO.self)
+        await readSetting(.get("/api/autobackup"), client: client)
     }
 
     func postAutoBackup(client: MagpieAPIClient, action: String, body: [String: Any] = [:]) async -> AutoBackupViewDTO? {
@@ -993,7 +1038,7 @@ final class SettingsViewModel {
     // MARK: - 多后端云端同步（WebDAV / S3 / Git / Azure Blob：GET/POST /api/davsync）
 
     func loadDavSyncStatus(client: MagpieAPIClient) async -> DavSyncStatusDTO? {
-        try? await client.send(.get("/api/davsync"), as: DavSyncStatusDTO.self)
+        await readSetting(.get("/api/davsync"), client: client)
     }
 
     func previewDavSync(client: MagpieAPIClient, form: [String: Any]? = nil) async -> DavSyncPlanDTO? {
@@ -1035,7 +1080,7 @@ final class SettingsViewModel {
 
     func fetchDavSyncSetupText(client: MagpieAPIClient) async -> String? {
         struct Res: Decodable { let text: String? }
-        let res = try? await client.send(Endpoint.post("/api/davsync/setup-text"), as: Res.self)
+        let res: Res? = await readSetting(.post("/api/davsync/setup-text"), client: client)
         return res?.text
     }
 }

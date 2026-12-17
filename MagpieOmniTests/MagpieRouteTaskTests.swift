@@ -15,6 +15,54 @@ import UIKit
         MagpieRouteProjection.state(for: try route(), masked: false, now: now)
     }
 
+    func testTaskSnapshotDoesNotInventProgressOrExposeMaskedTitle() throws {
+        func task(total: Int, done: Int, run: String = "a") -> MagpieTaskUpdate {
+            MagpieTaskUpdate(hostId: "test", environmentId: "env", threadId: "item", runId: run,
+                             generation: 2, title: "布局检查", model: "Demo", detail: "正在测试",
+                             startedAtMs: now.timeIntervalSince1970 * 1000, completed: done, total: total, phase: .running)
+        }
+        let unknown = task(total: 0, done: 0)
+        let hidden = try XCTUnwrap(unknown.state(masked: true, now: now))
+        XCTAssertEqual(hidden.total, 0)
+        XCTAssertTrue(hidden.model.isEmpty)
+        XCTAssertNotEqual(hidden.title, unknown.title)
+        XCTAssertNil(hidden.endedAt)
+        let actual = try XCTUnwrap(task(total: 5, done: 2).state(masked: false, now: now))
+        XCTAssertEqual(actual.title, unknown.title)
+        XCTAssertEqual(actual.completed, 2)
+        XCTAssertEqual(actual.total, 5)
+        XCTAssertEqual(unknown.runKey, task(total: 5, done: 2).runKey)
+        XCTAssertNotEqual(unknown.runKey, task(total: 5, done: 2, run: "b").runKey)
+        XCTAssertNil(task(total: 1, done: 2).state(masked: false, now: now))
+        XCTAssertNil(task(total: 1, done: -1).state(masked: false, now: now))
+        XCTAssertLessThan(try JSONEncoder().encode(actual).count, 4096)
+    }
+
+    func testSessionCancellationUsesServerEndAndKeepsLastRealProgress() throws {
+        let start = now.addingTimeInterval(-100)
+        let finish = now.addingTimeInterval(-20)
+        let update = MagpieTaskUpdate(hostId: "test", environmentId: "env", threadId: "item", runId: "one",
+                                     generation: 3, title: "布局检查", model: "Demo", detail: "已取消",
+                                     startedAtMs: start.timeIntervalSince1970 * 1000, completed: 1, total: 5,
+                                     phase: .cancelled, endedAtMs: finish.timeIntervalSince1970 * 1000)
+        let state = try XCTUnwrap(update.state(masked: false, now: now))
+        XCTAssertTrue(state.phase.isTerminal)
+        XCTAssertEqual(state.endedAt, finish)
+        XCTAssertEqual(state.startedAt, start)
+        XCTAssertEqual(state.completed, 1)
+        XCTAssertEqual(state.total, 5)
+        let other = MagpieTaskUpdate(hostId: "another", environmentId: "env", threadId: "item", runId: "one",
+                                    generation: 3, title: "布局检查", model: "Demo", detail: "等待同步",
+                                    startedAtMs: start.timeIntervalSince1970 * 1000, completed: 1, total: 5,
+                                    phase: .running, syncLost: true)
+        XCTAssertNotEqual(update.runKey, other.runKey)
+        let offline = try XCTUnwrap(other.state(masked: true, now: now))
+        XCTAssertEqual(offline.syncLost, true)
+        XCTAssertEqual(offline.completed, 1)
+        XCTAssertNil(offline.endedAt)
+        XCTAssertTrue(offline.model.isEmpty)
+    }
+
     func testProjectionUsesActualRetryAndBackupInsteadOfPlannedProvider() throws {
         let row = try route(#""agent":"codex","model":"gpt-6.1-sol","provider":"planned","sessionTitle":"测试任务","group":{"id":"g","routing":"rotate"},"tries":[{"id":"planned","status":503},{"id":"winner"}],"order":[{"id":"planned","name":"备选"},{"id":"winner","name":"命中"}]"#)
         let value = MagpieRouteProjection.state(for: row, masked: false, now: now)

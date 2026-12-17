@@ -213,7 +213,7 @@ struct SettingsHelperModelsSheet: View {
         Task {
             await viewModel.update(client: client, key: key, value: value)
             if let updated = viewModel.settings {
-                app.syncSettings(updated)
+                app.syncSettings(updated, from: client)
             }
         }
     }
@@ -356,6 +356,8 @@ struct SettingsAutoBackupSheet: View {
                             Text(err).font(.caption).foregroundStyle(MagpieTheme.red)
                         }
                     }
+                } else {
+                    Button("重试读取自动备份配置") { Task { await reload() } }
                 }
 
                 if let statusNotice {
@@ -378,13 +380,20 @@ struct SettingsAutoBackupSheet: View {
                     Button(String(localized: "完成")) { dismiss() }
                 }
             }
-            .task {
-                if let client = app.client {
-                    state = await viewModel.loadAutoBackup(client: client)
-                }
-                isLoading = false
-            }
+            .task { await reload() }
         }
+    }
+
+    private func reload() async {
+        guard let client = app.client else {
+            viewModel.errorMessage = String(localized: "请先连接 Magpie 服务器。")
+            isLoading = false
+            return
+        }
+        isLoading = true
+        viewModel.errorMessage = nil
+        state = await viewModel.loadAutoBackup(client: client)
+        isLoading = false
     }
 
     private func setAuto(_ body: [String: Any]) {
@@ -397,6 +406,7 @@ struct SettingsAutoBackupSheet: View {
         Task {
             if let updated = await viewModel.postAutoBackup(client: client, action: action, body: body) {
                 state = updated
+                guard updated.error?.isEmpty != false else { return }
                 if action == "now" { statusNotice = String(localized: "已生成最新自动备份") }
                 if action == "restore" { statusNotice = String(localized: "已恢复所选备份（恢复前已自动快照当前状态）") }
             }
@@ -439,6 +449,8 @@ struct SettingsCloudSyncSheet: View {
                 if isLoading {
                     ProgressView(String(localized: "读取云端同步状态…"))
                         .frame(maxWidth: .infinity)
+                } else if status == nil {
+                    Button("重试读取云端同步状态") { Task { await reload() } }
                 } else {
                     Section {
                         Picker(String(localized: "存储后端"), selection: $kind) {
@@ -611,14 +623,20 @@ struct SettingsCloudSyncSheet: View {
                     Button(String(localized: "完成")) { dismiss() }
                 }
             }
-            .task {
-                if let client = app.client {
-                    let s = await viewModel.loadDavSyncStatus(client: client)
-                    applyLoaded(s)
-                }
-                isLoading = false
-            }
+            .task { await reload() }
         }
+    }
+
+    private func reload() async {
+        guard let client = app.client else {
+            viewModel.errorMessage = String(localized: "请先连接 Magpie 服务器。")
+            isLoading = false
+            return
+        }
+        isLoading = true
+        viewModel.errorMessage = nil
+        applyLoaded(await viewModel.loadDavSyncStatus(client: client))
+        isLoading = false
     }
 
     private var urlPlaceholder: String {
@@ -677,11 +695,14 @@ struct SettingsCloudSyncSheet: View {
         notice = nil
         Task {
             if let s = await viewModel.postDavSync(client: client, action: "save", body: formPayload()) {
-                _ = await viewModel.postDavSync(client: client, action: "auto", body: ["minutes": autoMinutes])
-                applyLoaded(s)
+                status = s
+                guard s.error?.isEmpty != false else { viewModel.errorMessage = s.error; return }
+                guard let updated = await viewModel.postDavSync(client: client, action: "auto", body: ["minutes": autoMinutes]) else { return }
+                guard updated.error?.isEmpty != false else { viewModel.errorMessage = updated.error; return }
+                applyLoaded(updated)
                 password = ""
                 passphrase = ""
-                notice = String(localized: "云端同步配置已保存并完成同步")
+                notice = String(localized: "已保存云端同步配置和自动同步间隔")
             }
         }
     }
@@ -699,6 +720,7 @@ struct SettingsCloudSyncSheet: View {
         Task {
             if let s = await viewModel.postDavSync(client: client, action: action, body: body) {
                 applyLoaded(s)
+                guard s.error?.isEmpty != false else { viewModel.errorMessage = s.error; return }
                 notice = String(localized: "操作已完成")
             }
         }
@@ -710,6 +732,8 @@ struct SettingsCloudSyncSheet: View {
             if let text = await viewModel.fetchDavSyncSetupText(client: client), !text.isEmpty {
                 UIPasteboard.general.string = text
                 notice = String(localized: "已复制加密配置文本到剪贴板")
+            } else if viewModel.errorMessage == nil {
+                viewModel.errorMessage = String(localized: "服务器未返回加密配置，请先保存配置后重试。")
             }
         }
     }

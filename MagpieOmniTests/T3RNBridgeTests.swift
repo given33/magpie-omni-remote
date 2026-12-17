@@ -1547,6 +1547,19 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertThrowsError(try MagpieNativeSessionAdapter.validateSocketTicket(String(repeating: "t", count: 32), expiresAt: "2040-01-01T00:10:00.000Z", serverTimeMs: now))
     XCTAssertThrowsError(try MagpieNativeSessionAdapter.validateSocketTicket(node().token, expiresAt: "2040-01-01T00:00:30.000Z", serverTimeMs: now))
   }
+  func testSocketTicketClockIncludesDeviceSleepWithoutExtendingTicketLifetime() throws {
+    let start = ContinuousClock.now
+    let clock = MagpieNativeSessionAdapter.ServerClock(serverTimeMs: 2_208_988_800_000, sampledAt: start)
+    let ticket = String(repeating: "t", count: 32)
+    let resumed = clock.milliseconds(at: start + .seconds(7200) + .milliseconds(125))
+    XCTAssertEqual(resumed, 2_208_996_000_125, accuracy: 0.001)
+    XCTAssertNoThrow(try MagpieNativeSessionAdapter.validateSocketTicket(ticket,
+      expiresAt: "2040-01-01T02:00:30.125Z", serverTimeMs: resumed))
+    for expiry in ["2040-01-01T00:00:30.000Z", "2040-01-01T02:01:00.126Z"] {
+      XCTAssertThrowsError(try MagpieNativeSessionAdapter.validateSocketTicket(ticket,
+        expiresAt: expiry, serverTimeMs: resumed))
+    }
+  }
   func testSocketFilterOnlyForwardsPermittedRequestsInMixedBatch() throws {
     let value = #"[{"_tag":"Request","id":"read-1","tag":"server.getConfig"},{"_tag":"Request","id":"denied-1","tag":"server.updateSettings"}]"#
     let result = try MagpieNativeSessionAdapter.filterSocketPayload(value, isBinary: false,
@@ -1629,11 +1642,13 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
   }
   func testReadOnlyAndTerminalPermissionGates() throws {
     let read = MagpieHostPermissions(readOnly: true, actions: false, terminal: false)
-    for tag in ["threadHandoff.options", "peerLinks.threadHistoryPage", "threadHandoff.start", "threadHandoff.cancel", "threadHandoff.adopt"] {
+    let reads = ["threadHandoff.options", "peerLinks.threadHistoryPage", "peerLinks.threadItem",
+                 "peerLinks.mirroredCatalog", "peerLinks.mirroredThread"]
+    for tag in reads + ["threadHandoff.start", "threadHandoff.cancel", "threadHandoff.adopt"] {
       let message = #"{"_tag":"Request","tag":"\#(tag)"}"#
       let writable = MagpieHostPermissions(readOnly: false, actions: true, terminal: false)
       XCTAssertNoThrow(try MagpieNativeSessionAdapter.checkSocketPayload(message, isBinary: false, permissions: writable))
-      if tag == "threadHandoff.options" || tag == "peerLinks.threadHistoryPage" {
+      if reads.contains(tag) {
         XCTAssertNoThrow(try MagpieNativeSessionAdapter.checkSocketPayload(message, isBinary: false, permissions: read))
       } else {
         XCTAssertThrowsError(try MagpieNativeSessionAdapter.checkSocketPayload(message, isBinary: false, permissions: read))

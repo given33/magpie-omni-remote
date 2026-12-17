@@ -53,16 +53,72 @@ final class TabShellTests: XCTestCase {
         XCTAssertEqual(restored.restoredSelection(environment: [:]), .agents)
     }
 
+    func testSessionSidebarControlFollowsTheVisibleColumnAndLeavesOtherPagesToTheSystem() {
+        XCTAssertEqual(CGFloat(1194) - TabSidebarControl.sessionColumnWidth, 874)
+        let open = TabSidebarControl(page: .sessions, visibility: .detailOnly)
+        XCTAssertEqual(open, .openMagpie)
+        XCTAssertEqual(open.targetVisibility, .all)
+        XCTAssertEqual(open.acceptingSystemChange(.automatic), .detailOnly)
+        XCTAssertEqual(open.acceptingSystemChange(.all), .detailOnly)
+        let close = TabSidebarControl(page: .sessions, visibility: open.targetVisibility)
+        XCTAssertEqual(close, .closeMagpie)
+        XCTAssertEqual(close.targetVisibility, .detailOnly)
+        XCTAssertEqual(close.acceptingSystemChange(.detailOnly), .detailOnly)
+        XCTAssertEqual(TabSidebarControl.system.acceptingSystemChange(.all), .all)
+        XCTAssertEqual(TabSidebarControl(page: .sessions, visibility: close.targetVisibility), open)
+        for page in AppPage.allCases where page != .sessions {
+            for visibility in [NavigationSplitViewVisibility.automatic, .all, .detailOnly] {
+                XCTAssertEqual(TabSidebarControl(page: page, visibility: visibility), .system)
+            }
+        }
+    }
+
+    func testSessionSidebarTracksTheListEdgeAndRequestsCollapseEvenWhenAlreadyHidden() {
+        let bridge = MagpieOmniBridgeCoordinator()
+        var edges: [CGFloat] = []
+        var requests: [String] = []
+        bridge.onSessionSidebarEdgeChanged = { edges.append($0) }
+        bridge.dictionaryEventSink = { name, payload in
+            XCTAssertTrue(payload.isEmpty)
+            requests.append(name)
+        }
+        bridge.setSessionSidebarEdge(320)
+        bridge.setSessionSidebarEdge(320)
+        bridge.setSessionSidebarEdge(.nan)
+        bridge.setSessionSidebarEdge(-20)
+        bridge.collapseSessionSidebar()
+        bridge.setSessionSidebarEdge(0)
+        bridge.collapseSessionSidebar()
+        bridge.setSessionSidebarEdge(330)
+        XCTAssertEqual(edges, [320, 0, 330])
+        XCTAssertEqual(requests, ["collapseSessionSidebar", "collapseSessionSidebar"])
+    }
+
+    func testWebPanelRestoresSidebarControlOnCloseAndHostTeardown() async {
+        let bridge = MagpieOmniBridgeCoordinator()
+        var changes: [Bool] = []
+        bridge.onSessionWebPanelVisibilityChanged = { changes.append($0) }
+        bridge.setSessionSidebarEdge(320)
+        bridge.setSessionWebPanelVisible(true)
+        bridge.setSessionWebPanelVisible(true)
+        bridge.setSessionWebPanelVisible(false)
+        bridge.setSessionWebPanelVisible(true)
+        await bridge.deactivate()
+        XCTAssertEqual(changes, [true, false, true, false])
+        XCTAssertEqual(bridge.sessionSidebarEdge, 320)
+        XCTAssertFalse(bridge.sessionWebPanelVisible)
+    }
+
     func testFloatingTabBarUsesNeutralPillsAndContrastingOutlines() {
         let light = FloatingTabBarStyle(colorScheme: .light, reduceTransparency: false)
-        XCTAssertEqual(light.surface, .frosted(Color.white.opacity(0.62)))
-        XCTAssertEqual(light.outline, Color.black.opacity(0.11))
+        XCTAssertEqual(light.surface, .frosted(Color.white.opacity(0.12)))
+        XCTAssertEqual(light.outline, Color.white.opacity(0.92))
         XCTAssertEqual(light.selectionFill, Color.white.opacity(0.96))
         XCTAssertEqual(light.selectionBorder, Color.black.opacity(0.06))
 
         let dark = FloatingTabBarStyle(colorScheme: .dark, reduceTransparency: false)
-        XCTAssertEqual(dark.surface, .frosted(Color(white: 0.14).opacity(0.70)))
-        XCTAssertEqual(dark.outline, Color.white.opacity(0.18))
+        XCTAssertEqual(dark.surface, .frosted(Color(white: 0.12).opacity(0.24)))
+        XCTAssertEqual(dark.outline, Color.white.opacity(0.24))
         XCTAssertEqual(dark.selectionFill, Color.white.opacity(0.16))
         XCTAssertEqual(dark.selectionBorder, Color.white.opacity(0.14))
     }

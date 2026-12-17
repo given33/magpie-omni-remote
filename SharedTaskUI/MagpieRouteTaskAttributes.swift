@@ -44,3 +44,20 @@ struct MagpieRouteTaskAttributes: ActivityAttributes {
     let routeID: Int64
     let sourceID: UUID
 }
+
+/// Identifiers stay in the app. Only a digest of the host/environment/thread/run tuple is shared.
+struct MagpieSessionTaskAttributes: ActivityAttributes {
+    enum Phase: String, Codable, Hashable {
+        case running, waiting, completed, failed, cancelled
+        var isTerminal: Bool { self == .completed || self == .failed || self == .cancelled }
+    }
+    struct ContentState: Codable, Hashable {
+        let title, detail, model: String
+        let startedAt: Date
+        let endedAt: Date?
+        let completed, total: Int
+        let phase: Phase
+        var syncLost: Bool? = nil
+    }
+    let runKey: String
+}

@@ -5,6 +5,13 @@ import UIKit
 /// 各业务区块拆分为独立的轻量子视图结构体，避免深层泛型 `TupleView` 与长修饰符链叠加造成主线程栈溢出。
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
+
+    var body: some View {
+        SettingsSessionView().id(app.client.map(ObjectIdentifier.init))
+    }
+}
+
+private struct SettingsSessionView: View {
     @State private var viewModel = SettingsViewModel()
     @State private var modals = SettingsModalState()
 
@@ -102,7 +109,6 @@ private struct SettingsT3PreferencesSectionView: View {
                                   subtitle: String(localized: "安全码、连接探测、切换与撤销配对"), icon: "server.rack")
             }
             .buttonStyle(.plain)
-            .disabled(t3.active == nil)
             Text(String(localized: "工作流、模型与终端偏好由当前 T3 Code 官方前端管理。"))
                 .font(.caption).foregroundStyle(MagpieTheme.textSecondary)
                 .padding(.horizontal, 16).padding(.bottom, 16)
@@ -208,6 +214,7 @@ struct SettingsPageContent: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
+                DeviceAppearanceSection()
                 SettingsConnectionsSectionView()
                 VStack(alignment: .leading, spacing: 14) {
                     MagpieSectionLabel(title: String(localized: "Magpie 设置"))
@@ -215,8 +222,10 @@ struct SettingsPageContent: View {
                     if app.client == nil {
                         Text(String(localized: "连接 Magpie 后可修改服务器偏好；T3 Code 的连接和设置可独立使用。"))
                             .font(.callout).foregroundStyle(MagpieTheme.textSecondary)
+                    } else {
+                        SettingsServerSections(viewModel: viewModel, modals: $modals)
+                            .disabled(viewModel.isLoading || viewModel.isSaving)
                     }
-                    magpieSettings.disabled(app.client == nil)
                 }
                 SettingsT3PreferencesSectionView()
                 SettingsAboutPrivacySectionView()
@@ -246,6 +255,15 @@ struct SettingsPageContent: View {
                 }
             }
         }
+        .onChange(of: viewModel.settings) { _, settings in
+            if let settings, let client = viewModel.sourceClient { app.syncSettings(settings, from: client) }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if let error = viewModel.errorMessage {
+                MagpieProblemBanner(kind: .error, message: error, dismiss: { viewModel.errorMessage = nil })
+                    .padding(.horizontal, 16)
+            }
+        }
         .overlay {
             if viewModel.isLoading && viewModel.settings == nil {
                 ProgressView(String(localized: "读取设置…"))
@@ -259,12 +277,17 @@ struct SettingsPageContent: View {
             }
         }
     }
+}
 
-    private var magpieSettings: some View {
+private struct SettingsServerSections: View {
+    @Environment(AppModel.self) private var app
+    @Bindable var viewModel: SettingsViewModel
+    @Binding var modals: SettingsModalState
+
+    var body: some View {
         VStack(spacing: 18) {
             SettingsServerHeroCard(viewModel: viewModel)
             SettingsStatusBannersView(
-                errorMessage: viewModel.errorMessage,
                 actionNotice: viewModel.actionNotice,
                 configBlocked: (viewModel.settings ?? app.state?.settings)?.configBlocked,
                 onRepairConfig: {
@@ -345,10 +368,10 @@ struct SettingsPageContent: View {
         MagpieHaptics.light()
         Task {
             await viewModel.update(client: client, key: key, value: value)
-            if let updated = viewModel.settings {
-                app.syncSettings(updated, from: client)
+            guard client === app.client, viewModel.errorMessage == nil else {
+                MagpieHaptics.error()
+                return
             }
-            await app.refresh()
             MagpieHaptics.success()
         }
     }
@@ -440,6 +463,7 @@ private struct SettingsSheetsModifier: ViewModifier {
             }
             .sheet(isPresented: $modals.showingAgentTuning) {
                 SettingsAgentTuningSheet(viewModel: viewModel)
+                    .modifier(SettingsRequestFeedback(viewModel: viewModel))
             }
             .sheet(
                 isPresented: $modals.showingBackupSheet,
@@ -520,12 +544,32 @@ private struct SettingsExtendedSheetsModifier: ViewModifier {
             }
             .sheet(isPresented: $modals.showingHelperModels) {
                 SettingsHelperModelsSheet(viewModel: viewModel)
+                    .modifier(SettingsRequestFeedback(viewModel: viewModel))
             }
             .sheet(isPresented: $modals.showingSearchAndCheckin) {
                 SettingsSearchAndCheckinSheet(viewModel: viewModel)
+                    .modifier(SettingsRequestFeedback(viewModel: viewModel))
             }
             .sheet(isPresented: $modals.showingAdvancedGateway) {
                 SettingsAdvancedGatewayAndAlertsSheet(viewModel: viewModel)
+                    .modifier(SettingsRequestFeedback(viewModel: viewModel))
+            }
+    }
+}
+
+private struct SettingsRequestFeedback: ViewModifier {
+    let viewModel: SettingsViewModel
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(viewModel.isSaving)
+            .safeAreaInset(edge: .bottom) {
+                if viewModel.isSaving {
+                    ProgressView("正在保存…").padding().background(.regularMaterial, in: Capsule())
+                } else if let error = viewModel.errorMessage {
+                    MagpieProblemBanner(kind: .error, message: error, dismiss: { viewModel.errorMessage = nil })
+                        .padding()
+                }
             }
     }
 }
@@ -621,7 +665,6 @@ private struct SettingsServerHeroCard: View {
 }
 
 private struct SettingsStatusBannersView: View {
-    let errorMessage: String?
     let actionNotice: String?
     let configBlocked: String?
     let onRepairConfig: () -> Void
@@ -643,16 +686,6 @@ private struct SettingsStatusBannersView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .magpieCard(padding: 12)
-        }
-        if let error = errorMessage {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                Text(error)
-            }
-            .font(.caption)
-            .foregroundStyle(MagpieTheme.red)
             .frame(maxWidth: .infinity, alignment: .leading)
             .magpieCard(padding: 12)
         }
@@ -698,7 +731,7 @@ private struct SettingsAppearanceSectionView: View {
     }
 
     var body: some View {
-        SettingsSectionContainer(String(localized: "外观与语言"), icon: "paintbrush.fill", tint: MagpieTheme.accent) {
+        SettingsSectionContainer(String(localized: "服务器 Web 外观与语言"), icon: "paintbrush.fill", tint: MagpieTheme.accent) {
             SettingsFieldRowView(
                 title: String(localized: "实例名称"),
                 subtitle: String(localized: "用于在浏览器标签页与多实例中区分这台 magpie"),
@@ -717,8 +750,11 @@ private struct SettingsAppearanceSectionView: View {
                 onUpdateString("name", instanceNameDraft.trimmingCharacters(in: .whitespacesAndNewlines))
             }
             SettingsRowDividerView()
-            SettingsThemeRowView(
-                selection: SettingsBindings.string(from: settings, key: "theme", fallback: "system", onSet: onUpdateString)
+            SettingsStringPickerRowView(
+                title: String(localized: "Web 主题"), subtitle: String(localized: "只影响服务器 Web UI"),
+                icon: "circle.lefthalf.filled", tint: MagpieTheme.accent,
+                selection: SettingsBindings.string(from: settings, key: "theme", fallback: "system", onSet: onUpdateString),
+                options: [("system", String(localized: "跟随系统")), ("light", String(localized: "浅色")), ("dark", String(localized: "深色"))]
             )
             SettingsRowDividerView()
             SettingsStringPickerRowView(
@@ -791,11 +827,64 @@ private struct SettingsAppearanceSectionView: View {
 
     private func syncDrafts(from source: SettingsDTO?) {
         guard let source else { return }
-        if !instanceNameEdited {
+        if !instanceNameEdited || instanceNameDraft.trimmingCharacters(in: .whitespacesAndNewlines) == (source.name ?? "") {
+            instanceNameEdited = false
             instanceNameDraft = source.name ?? ""
         }
-        if !timeZoneEdited {
+        if !timeZoneEdited || timeZoneDraft.trimmingCharacters(in: .whitespacesAndNewlines) == (source.timeZone ?? "") {
+            timeZoneEdited = false
             timeZoneDraft = source.timeZone ?? ""
+        }
+    }
+}
+
+private struct DeviceAppearanceSection: View {
+    @AppStorage(DeviceAppearance.modeKey) private var mode = "system"
+    @AppStorage(DeviceAppearance.accentKey) private var accent = DeviceAppearance.original
+    private let choices = [
+        (DeviceAppearance.original, String(localized: "靛紫（默认）")), ("1677E8", String(localized: "蓝色")),
+        ("009688", String(localized: "青绿")), ("29934F", String(localized: "绿色")),
+        ("E87A18", String(localized: "橙色")), ("D7357A", String(localized: "玫红"))
+    ]
+
+    var body: some View {
+        SettingsSectionContainer(String(localized: "本机主题"), icon: "paintpalette.fill", tint: MagpieTheme.accent) {
+            SettingsThemeRowView(selection: $mode)
+            SettingsRowDividerView()
+            VStack(alignment: .leading, spacing: 6) {
+                ColorPicker(selection: Binding(
+                    get: { DeviceAppearance.swatch(accent, adjusted: false) },
+                    set: { if let value = DeviceAppearance.hex($0) { accent = value } }
+                ), supportsOpacity: false) {
+                    Label(String(localized: "自选强调色"), systemImage: "eyedropper")
+                        .font(.subheadline.weight(.medium))
+                }
+                .accessibilityIdentifier("magpie.accent.custom")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44, maximum: 80), spacing: 0)], spacing: 4) {
+                    ForEach(choices, id: \.0) { value, label in
+                        let selected = accent == value || (value == DeviceAppearance.original && DeviceAppearance.rgb(accent) == nil)
+                        Button { accent = value } label: {
+                            Circle().fill(DeviceAppearance.swatch(value))
+                                .frame(width: 28, height: 28)
+                                .overlay {
+                                    if selected {
+                                        Circle().strokeBorder(.background, lineWidth: 2)
+                                            .padding(-1)
+                                        Circle().strokeBorder(.primary, lineWidth: 2).padding(-4)
+                                    }
+                                }
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(label)
+                        .accessibilityIdentifier("magpie.accent.\(value)")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                Text("应用于本机导航、控件和会话。颜色会随背景调整以保持清晰。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
         }
     }
 }
@@ -840,6 +929,7 @@ struct SettingsThemeRowView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .accessibilityLabel(String(localized: "主题外观"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -2004,32 +2094,20 @@ private struct SettingsToggleRowView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            SettingsGlyphView(icon: icon, tint: tint)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(MagpieTheme.textPrimary)
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(MagpieTheme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 8)
-
-            Toggle(
-                "",
-                isOn: Binding(
-                    get: { isOn.wrappedValue },
-                    set: { value in
-                        MagpieHaptics.light()
-                        isOn.wrappedValue = value
+            Button { isOn.wrappedValue.toggle() } label: {
+                HStack(spacing: 12) {
+                    SettingsGlyphView(icon: icon, tint: tint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.subheadline.weight(.medium)).foregroundStyle(MagpieTheme.textPrimary)
+                        Text(subtitle).font(.caption2).foregroundStyle(MagpieTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                )
-            )
-            .labelsHidden()
-            .tint(MagpieTheme.green)
+                    Spacer(minLength: 8)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityHidden(true)
+            Toggle(title, isOn: isOn).labelsHidden().accessibilityHint(subtitle).tint(MagpieTheme.green)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -2079,6 +2157,9 @@ private struct SettingsFieldRowView: View {
             .background(MagpieTheme.pill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .submitLabel(.done)
             .onSubmit(onCommit)
+            Button(String(localized: "保存"), action: onCommit)
+                .buttonStyle(.bordered)
+                .accessibilityLabel(String(localized: "保存\(title)"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -2109,44 +2190,13 @@ struct SettingsStringPickerRowView: View {
     var body: some View {
         let effectiveOptions = Self.resolvedOptions(options, current: selection.wrappedValue)
         let currentLabel = effectiveOptions.first(where: { $0.0 == selection.wrappedValue })?.1 ?? selection.wrappedValue
-        HStack(spacing: 12) {
-            SettingsGlyphView(icon: icon, tint: tint)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(MagpieTheme.textPrimary)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(MagpieTheme.textMuted)
-                }
+        Menu {
+            Picker(title, selection: selection) {
+                ForEach(effectiveOptions, id: \.0) { item in Text(item.1).tag(item.0) }
             }
-
-            Spacer(minLength: 8)
-
-            Menu {
-                Picker("", selection: selection) {
-                    ForEach(effectiveOptions, id: \.0) { item in
-                        Text(item.1).tag(item.0)
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(currentLabel)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .foregroundStyle(MagpieTheme.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(MagpieTheme.pill, in: Capsule())
-            }
+        } label: {
+            SettingsPickerLabel(title: title, subtitle: subtitle, icon: icon, tint: tint, currentLabel: currentLabel)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
     }
 }
 
@@ -2174,6 +2224,24 @@ struct SettingsIntPickerRowView: View {
     var body: some View {
         let effectiveOptions = Self.resolvedOptions(options, current: selection.wrappedValue)
         let currentLabel = effectiveOptions.first(where: { $0.0 == selection.wrappedValue })?.1 ?? "\(selection.wrappedValue)"
+        Menu {
+            Picker(title, selection: selection) {
+                ForEach(effectiveOptions, id: \.0) { item in Text(item.1).tag(item.0) }
+            }
+        } label: {
+            SettingsPickerLabel(title: title, subtitle: subtitle, icon: icon, tint: tint, currentLabel: currentLabel)
+        }
+    }
+}
+
+private struct SettingsPickerLabel: View {
+    let title: String
+    let subtitle: String?
+    let icon: String
+    let tint: Color
+    let currentLabel: String
+
+    var body: some View {
         HStack(spacing: 12) {
             SettingsGlyphView(icon: icon, tint: tint)
 
@@ -2190,28 +2258,19 @@ struct SettingsIntPickerRowView: View {
 
             Spacer(minLength: 8)
 
-            Menu {
-                Picker("", selection: selection) {
-                    ForEach(effectiveOptions, id: \.0) { item in
-                        Text(item.1).tag(item.0)
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(currentLabel)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .foregroundStyle(MagpieTheme.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(MagpieTheme.pill, in: Capsule())
+            HStack(spacing: 4) {
+                Text(currentLabel).font(.subheadline.weight(.medium)).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
             }
+            .foregroundStyle(MagpieTheme.textSecondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(MagpieTheme.pill, in: Capsule())
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .multilineTextAlignment(.leading)
     }
 }
 
@@ -2239,6 +2298,7 @@ private struct SettingsInfoRowView: View {
 }
 
 private struct SettingsCopyRowView: View {
+    @State private var copied = false
     let title: String
     let value: String?
     let icon: String
@@ -2253,6 +2313,7 @@ private struct SettingsCopyRowView: View {
         Button {
             guard let nonEmptyValue else { return }
             UIPasteboard.general.string = nonEmptyValue
+            copied = true
             MagpieHaptics.success()
         } label: {
             HStack(spacing: 12) {
@@ -2266,7 +2327,7 @@ private struct SettingsCopyRowView: View {
                     .foregroundStyle(MagpieTheme.textMuted)
                     .lineLimit(1)
                 if nonEmptyValue != nil {
-                    Image(systemName: "doc.on.doc")
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(MagpieTheme.textMuted.opacity(0.7))
                 }
@@ -2276,6 +2337,13 @@ private struct SettingsCopyRowView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(nonEmptyValue == nil)
+        .accessibilityValue(copied ? String(localized: "已复制") : nonEmptyValue ?? "—")
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
     }
 }
 

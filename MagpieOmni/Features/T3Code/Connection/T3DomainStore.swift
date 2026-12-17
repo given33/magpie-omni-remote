@@ -102,6 +102,7 @@ struct T3Health: Sendable {
     private(set) var paintTimedOut = false
     private(set) var retrying = false
     var recoveryDismissed = false
+    var recoveryExpanded = false
     private(set) var hasPaintedSession = false
     @ObservationIgnored private var foreground = true
     @ObservationIgnored private var rnSignal: AsyncStream<Void>.Continuation?
@@ -119,6 +120,7 @@ struct T3Health: Sendable {
     private(set) var anchorID: String?
     private(set) var activeHostID: String?
     private(set) var health: [String: T3Health] = [:]
+    private(set) var onlinePeers: Set<String> = []
     private(set) var connected: T3RPCClient?
     private(set) var generation = UUID()
     private(set) var projects: [T3Project] = []
@@ -300,6 +302,7 @@ struct T3Health: Sendable {
             else { resetLossCount() }
             if result.probe?.upstreamOk == true && !result.revoked {
                 recoveryDismissed = false
+                recoveryExpanded = false
                 if !paintTimedOut, !switching { problem = nil }
                 if ready, previous?.lost == true || previous?.probe?.upstreamOk != true {
                     bridgeCoordinator.wakeConnection()
@@ -525,11 +528,13 @@ struct T3Health: Sendable {
         }
     }
     private func resetReactNative() {
+        onlinePeers.removeAll()
         rnRevision += 1
         lastInterruption = nil
         rnRetryAt = 0
         rnInitialProps = nil; ready = false; directOnly = false; painted = false; paintTimedOut = false
         recoveryDismissed = false
+        recoveryExpanded = false
         let previous = bridgeDeactivation
         let bridge = bridgeCoordinator
         // Serialize teardown before activation, including rapid host switches.
@@ -572,9 +577,46 @@ struct T3Health: Sendable {
         for await _ in events { break }
     }
     static let rnBackoff: [Double] = [3, 6, 12, 25, 60]
+    private func observePairedHosts(_ observation: UUID) async {
+        while foreground && !Task.isCancelled && observerID == observation {
+            if !switching, !retrying, let primary = active, rnInitialProps != nil {
+                let revision = rnRevision
+                let candidates = pairs.filter { $0.host.id != primary.host.id && health[$0.host.id]?.revoked != true }
+                await withTaskGroup(of: Void.self) { group in
+                    for node in candidates {
+                        group.addTask { await self.refreshPeer(node, primary: primary, revision: revision) }
+                    }
+                }
+            }
+            do { try await Task.sleep(for: rnInitialProps == nil || switching ? .milliseconds(400) : .seconds(10)) }
+            catch { return }
+        }
+    }
+    private func refreshPeer(_ node: PairedHost, primary: PairedHost, revision: Int) async {
+        let id = node.host.id
+        let status = await refresh(node, force: true)
+        guard foreground, !Task.isCancelled, active == primary, revision == rnRevision, pairs.contains(node), !switching else { return }
+        guard status.health == .online, let measured = health[id], let endpoint = measured.probe?.endpoint,
+              let sync = measured.sync, !measured.revoked, !measured.lost, sync.upstreamOk else {
+            onlinePeers.remove(id)
+            if health[id]?.revoked == true { await bridgeCoordinator.removePeer(id) }
+            return
+        }
+        do {
+            let verified = try await bridgeCoordinator.connectPeer(node, endpoint: endpoint, sync: sync)
+            guard revision == rnRevision, !Task.isCancelled, foreground, active == primary else { return }
+            if verified { onlinePeers.insert(id) } else { onlinePeers.remove(id) }
+        } catch {
+            guard revision == rnRevision, !Task.isCancelled else { return }
+            onlinePeers.remove(id)
+            await bridgeCoordinator.removePeer(id)
+        }
+    }
     func observeReactNative() async {
         let observation = UUID()
         observerID = observation
+        let paired = Task { await observePairedHosts(observation) }
+        defer { paired.cancel() }
         rnSignal?.finish()
         defer { if observerID == observation { observerID = nil } }
         let reconnect = FastReconnectPolicy()
@@ -597,7 +639,7 @@ struct T3Health: Sendable {
             guard !Task.isCancelled, foreground, observerID == observation else { return }
             if event != rnEvent { continue }
             let retry = active != nil && sample?.revoked != true && (!ready || sample?.lost == true || sample?.probe?.upstreamOk != true)
-            let delay = retry ? Self.rnBackoff[attempt] : nil
+            let delay = retry ? Self.rnBackoff[attempt] : (pairs.count > 1 ? 20.0 : nil)
             attempt = retry ? min(attempt + 1, Self.rnBackoff.count - 1) : 0
             await waitForReactNativeEvent(backoff: delay, reconnect: reconnect)
         }

@@ -8,6 +8,27 @@ import T3MobileCore
 final class MagpiePinnedSessionDelegate: NSObject, URLSessionWebSocketDelegate, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
   let policy: T3PinPolicy
   private let workerLock = NSLock()
+  private var previewOpenings: [ObjectIdentifier: AsyncStream<Void>.Continuation] = [:]
+  func openPreview(_ task: URLSessionWebSocketTask) async throws {
+    let id = ObjectIdentifier(task)
+    let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    workerLock.withLock { previewOpenings[id] = continuation }
+    let timeout = Task {
+      try await Task.sleep(for: .seconds(10))
+      continuation.finish()
+    }
+    defer {
+      timeout.cancel()
+      workerLock.withLock { previewOpenings.removeValue(forKey: id) }?.finish()
+    }
+    try Task.checkCancellation()
+    task.resume()
+    for await _ in events {
+      try Task.checkCancellation()
+      return
+    }
+    throw MagpieBridgeError.transportFailed
+  }
   private var rejectedTrust = false
   var trustFailed: Bool { workerLock.withLock { rejectedTrust } }
   private var workers: [ObjectIdentifier: FileTransferWorker] = [:]
@@ -36,6 +57,9 @@ final class MagpiePinnedSessionDelegate: NSObject, URLSessionWebSocketDelegate, 
     worker(downloadTask)?.downloaded(downloadTask, location: location)
   }
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    if task is URLSessionWebSocketTask {
+      workerLock.withLock { previewOpenings.removeValue(forKey: ObjectIdentifier(task)) }?.finish()
+    }
     let completed = workerLock.withLock { workers.removeValue(forKey: ObjectIdentifier(task)) }
     completed?.complete(task, error: error)
   }
@@ -59,6 +83,7 @@ final class MagpiePinnedSessionDelegate: NSObject, URLSessionWebSocketDelegate, 
     completionHandler(nil)
   }
   func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+    workerLock.withLock { previewOpenings[ObjectIdentifier(webSocketTask)] }?.yield(())
     opened(webSocketTask)
   }
   func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
@@ -254,7 +279,16 @@ actor MagpieNativeSessionAdapter {
     let probe: Probe
     let sync: SyncResponse
   }
-  private var serverClock: (milliseconds: Double, uptime: TimeInterval)?
+  struct ServerClock: Sendable {
+    let serverTimeMs: Int64
+    let sampledAt: ContinuousClock.Instant
+
+    func milliseconds(at instant: ContinuousClock.Instant) -> Double {
+      let elapsed = sampledAt.duration(to: instant).components
+      return Double(serverTimeMs) + Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
+    }
+  }
+  private var serverClock: ServerClock?
   private var session: URLSession?
   private var transferSession: URLSession?
   private struct PendingTransfer: Sendable {
@@ -282,7 +316,9 @@ actor MagpieNativeSessionAdapter {
     throw MagpieBridgeError.unavailable
   }
   init(credentials: @escaping CredentialProvider = { try storedCredential($0) }, sessionFactory: @escaping SessionFactory = { URLSession(configuration: $0, delegate: $1, delegateQueue: nil) },
-     mediaCache: MagpiePersistentMediaCache = .shared, directEmit: DirectEventSink? = nil, emit: @escaping EventSink = { _, _ in }) {
+     mediaCache: MagpiePersistentMediaCache = .shared, initialGeneration: Int = 1,
+     directEmit: DirectEventSink? = nil, emit: @escaping EventSink = { _, _ in }) {
+    generation = initialGeneration
     self.mediaCache = mediaCache
     self.sessionFactory = sessionFactory
     self.credentials = credentials
@@ -454,7 +490,7 @@ actor MagpieNativeSessionAdapter {
     transferSession = nil
     installed = true
     self.base = scopedBase
-    serverClock = (Double(sync.serverTimeMs), ProcessInfo.processInfo.systemUptime)
+    serverClock = ServerClock(serverTimeMs: sync.serverTimeMs, sampledAt: .now)
     state = next
     for entry in closing {
       await send("wsClose", MagpieBridgeSocketClose(socketId: entry.request.socketId, hostId: current.hostId,
@@ -502,7 +538,7 @@ actor MagpieNativeSessionAdapter {
         try credential() == node else { throw MagpieBridgeError.identityRejected }
       guard sync.upstreamOk else { throw MagpieBridgeError.unavailable }
       let verified = ProcessInfo.processInfo.systemUptime
-      serverClock = (Double(sync.serverTimeMs), verified)
+      serverClock = ServerClock(serverTimeMs: sync.serverTimeMs, sampledAt: .now)
       let probe = Probe(endpoint: endpoint, latencyMs: Int((verified - start) * 1000), upstreamOk: sync.upstreamOk)
       let permissions = MagpieHostPermissions(readOnly: !sync.actions, actions: sync.actions, terminal: sync.actions && sync.terminal)
       var ws = URLComponents(url: try Self.endpointURL(scopedBase, "/ws"), resolvingAgainstBaseURL: false)!
@@ -548,7 +584,7 @@ actor MagpieNativeSessionAdapter {
   }
   func magpieConfiguration(for node: PairedHost, current: MagpieHostInitialProps) async throws -> MagpieHostConfiguration? {
     guard state == current, current.hostId == node.host.id, try credential() == node,
-          let serverClock, ProcessInfo.processInfo.systemUptime - serverClock.uptime < 3 else {
+          let serverClock, serverClock.sampledAt.duration(to: .now) < .seconds(3) else {
       return try await MagpieHostSync.fetchPinned(node)
     }
     guard current.permissions.actions else { return nil }
@@ -773,13 +809,17 @@ actor MagpieNativeSessionAdapter {
       generation: handle.generation, wsUrl: url.absoluteString, protocols: protocols)
     let task = try await makeSocketTask(input, webSurface: true)
     task.maximumMessageSize = MagpieWebProxyServer.maximumPayload
-    task.resume()
     do {
-      // CFNetwork queues this ping until the TLS pin and upgrade handshake have succeeded.
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        task.sendPing { error in
-          if error != nil { continuation.resume(throwing: MagpieBridgeError.transportFailed) }
-          else { continuation.resume() }
+      if URLComponents(string: target)?.percentEncodedPath == MagpieWebProxyServer.previewSocket {
+        guard let delegate else { throw MagpieBridgeError.staleGeneration }
+        try await delegate.openPreview(task)
+      } else {
+        task.resume()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          task.sendPing { error in
+            if error != nil { continuation.resume(throwing: MagpieBridgeError.transportFailed) }
+            else { continuation.resume() }
+          }
         }
       }
       _ = try ensure(handle.hostId, handle.generation)
@@ -1054,7 +1094,7 @@ actor MagpieNativeSessionAdapter {
     }
     _ = try ensure(input.hostId, input.generation)
     guard let clock = serverClock else { throw MagpieBridgeError.unavailable }
-    let serverNow = clock.milliseconds + (ProcessInfo.processInfo.systemUptime - clock.uptime) * 1000
+    let serverNow = clock.milliseconds(at: .now)
     do { try Self.validateSocketTicket(ticket.ticket, expiresAt: ticket.expiresAt, serverTimeMs: serverNow) }
     catch {
       Self.bridgeLog.error("ws_ticket_invalid statusCode=\(result.1.statusCode)")
@@ -1296,7 +1336,6 @@ actor MagpieNativeSessionAdapter {
     "peerLinks.link",
     "peerLinks.unlink",
     "peerLinks.answerRequest",
-    "peerLinks.threadItem",
     "peerLinks.pairClient",
     "peerLinks.pairLink",
     "server.updateSettings",
@@ -1428,6 +1467,9 @@ actor MagpieNativeSessionAdapter {
     "workflows.getDefinition",
     "peerLinks.names",
     "peerLinks.list",
+    "peerLinks.mirroredCatalog",
+    "peerLinks.mirroredThread",
+    "peerLinks.threadItem",
     "peerLinks.threadHistoryPage",
     "threadHandoff.options",
     "pullRequests.list",

@@ -287,10 +287,10 @@ struct FloatingTabBarStyle {
 
     var surface: Surface {
         if reduceTransparency { return .solid(MagpieTone.popover) }
-        return .frosted(dark ? Color(white: 0.14).opacity(0.70) : Color.white.opacity(0.62))
+        return .frosted(dark ? Color(white: 0.12).opacity(0.24) : Color.white.opacity(0.12))
     }
 
-    var outline: Color { dark ? Color.white.opacity(0.18) : Color.black.opacity(0.11) }
+    var outline: Color { Color.white.opacity(dark ? 0.24 : 0.92) }
     var selectionFill: Color { Color.white.opacity(dark ? 0.16 : 0.96) }
     var selectionBorder: Color { dark ? Color.white.opacity(0.14) : Color.black.opacity(0.06) }
 }
@@ -305,15 +305,16 @@ private extension FloatingTabBarStyle {
             case .frosted(let tint):
                 shape.fill(tint)
                     .background(.ultraThinMaterial, in: Capsule())
+                    .overlay {
+                        shape.fill(LinearGradient(
+                            colors: [.white.opacity(dark ? 0.09 : 0.46), .clear, .white.opacity(dark ? 0.02 : 0.16)],
+                            startPoint: .top, endPoint: .bottom
+                        ))
+                    }
             }
         }
-        .shadow(color: .black.opacity(dark ? 0.36 : 0.10), radius: dark ? 16 : 14, y: dark ? 6 : 5)
-        .shadow(color: .black.opacity(dark ? 0.22 : 0.05), radius: dark ? 4 : 3, y: 1)
-        .overlay(shape.stroke(outline, lineWidth: 0.75))
-        .overlay(shape.strokeBorder(
-            LinearGradient(colors: [Color.white.opacity(dark ? 0.16 : 0.92), .clear], startPoint: .top, endPoint: .bottom),
-            lineWidth: 0.9
-        ))
+        .shadow(color: .black.opacity(dark ? 0.18 : 0.065), radius: 6, y: 3)
+        .overlay(shape.strokeBorder(outline, lineWidth: 1))
         .allowsHitTesting(false)
     }
 
@@ -323,6 +324,31 @@ private extension FloatingTabBarStyle {
             .shadow(color: .black.opacity(dark ? 0 : 0.08), radius: 5, y: 2)
             .overlay(Capsule().strokeBorder(selectionBorder, lineWidth: 0.5))
             .allowsHitTesting(false)
+    }
+}
+
+enum TabSidebarControl: Equatable {
+    case system, openMagpie, closeMagpie
+
+    static let sessionColumnWidth: CGFloat = 320
+
+    init(page: AppPage, visibility: NavigationSplitViewVisibility) {
+        if page != .sessions { self = .system }
+        else { self = visibility == .detailOnly ? .openMagpie : .closeMagpie }
+    }
+
+    var targetVisibility: NavigationSplitViewVisibility {
+        switch self {
+        case .system: .automatic
+        case .openMagpie: .all
+        case .closeMagpie: .detailOnly
+        }
+    }
+
+    // A size transition can request .automatic or .all even after the user
+    // explicitly hid Magpie. Only the sidebar control opens it in Sessions.
+    func acceptingSystemChange(_ proposed: NavigationSplitViewVisibility) -> NavigationSplitViewVisibility {
+        self == .openMagpie ? .detailOnly : proposed
     }
 }
 
@@ -339,6 +365,8 @@ struct MainTabView: View {
     @State private var store = TabStore.shared
     @State private var selection = TabStore.shared.restoredSelection()
     @State private var splitVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var sessionSidebarEdge: CGFloat = 0
+    @State private var sessionWebPanelVisible = false
 
     var body: some View {
         Group {
@@ -347,8 +375,12 @@ struct MainTabView: View {
             } else {
                 // iPad 侧栏：按「底部栏 / 全部页面 / 系统」分组。
                 // 详情不再 `.id(selection)`——那会在每次切换时重建整个目标视图并强杀列表滚动位置。
-                NavigationSplitView(columnVisibility: $splitVisibility) {
-                    List(selection: Binding<AppPage?>(get: { selection }, set: { if let page = $0 { selection = page } })) {
+                let control = TabSidebarControl(page: selection, visibility: splitVisibility)
+                NavigationSplitView(columnVisibility: Binding(
+                    get: { splitVisibility },
+                    set: { splitVisibility = TabSidebarControl(page: selection, visibility: splitVisibility).acceptingSystemChange($0) }
+                )) {
+                    let pages = List(selection: Binding<AppPage?>(get: { selection }, set: { if let page = $0 { selection = page } })) {
                         Section(String(localized: "底部栏")) {
                             ForEach(store.pinnedTabs) { page in
                                 Label(page.title, systemImage: page.icon).tag(page)
@@ -366,25 +398,42 @@ struct MainTabView: View {
                         }
                     }
                     .navigationTitle("Magpie")
-                    .toolbar {
-                        if selection == .sessions {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button("收起侧栏", systemImage: "sidebar.left") { setSidebar(open: false) }
+                    if control == .system {
+                        pages
+                    } else {
+                        pages
+                            .navigationSplitViewColumnWidth(TabSidebarControl.sessionColumnWidth)
+                            .toolbar(removing: .sidebarToggle)
+                            .safeAreaPadding(.trailing, 44)
+                            .overlay(alignment: .trailing) {
+                                if control == .closeMagpie { sessionSidebarButton(control) }
                             }
-                        }
                     }
                 } detail: {
-                    selection.destination
-                        .overlay(alignment: .leading) {
-                            if selection == .sessions { sessionSidebarButton }
-                        }
-                }
-                .onChange(of: selection, initial: true) { _, page in
-                    splitVisibility = page == .sessions ? .detailOnly : .automatic
+                    if control == .system {
+                        selection.destination
+                    } else {
+                        selection.destination
+                            .toolbar(removing: .sidebarToggle)
+                            .overlay(alignment: .leading) {
+                                if control == .openMagpie && !sessionWebPanelVisible {
+                                    sessionSidebarButton(control)
+                                        .padding(.leading, sessionSidebarEdge)
+                                }
+                            }
+                    }
                 }
             }
         }
+        .onChange(of: selection, initial: true) { _, page in
+            splitVisibility = page == .sessions ? .detailOnly : .automatic
+        }
         .onAppear {
+            let coordinator = MagpieOmniBridgeCoordinator.shared
+            sessionSidebarEdge = coordinator.sessionSidebarEdge
+            coordinator.onSessionSidebarEdgeChanged = { edge in sessionSidebarEdge = edge }
+            sessionWebPanelVisible = coordinator.sessionWebPanelVisible
+            coordinator.onSessionWebPanelVisibilityChanged = { visible in sessionWebPanelVisible = visible }
             MagpieOmniBridgeCoordinator.shared.onVoiceOverlayVisibilityChanged = { visible in
                 let host = T3ReactNativeHost.shared
                 let active = visible && host.isForeground && host.activeContainer?.window != nil
@@ -400,21 +449,22 @@ struct MainTabView: View {
             if phase != .active { MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(false) }
         }
         .onDisappear {
+            MagpieOmniBridgeCoordinator.shared.onSessionSidebarEdgeChanged = nil
+            MagpieOmniBridgeCoordinator.shared.onSessionWebPanelVisibilityChanged = nil
             MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(false)
             MagpieOmniBridgeCoordinator.shared.onVoiceOverlayVisibilityChanged = nil
         }
         .tint(MagpieTheme.accent)
     }
 
-    private func setSidebar(open: Bool) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-            splitVisibility = open ? .all : .detailOnly
-        }
-    }
-
-    private var sessionSidebarButton: some View {
-        let collapsed = splitVisibility == .detailOnly
-        return Button { setSidebar(open: collapsed) } label: {
+    private func sessionSidebarButton(_ control: TabSidebarControl) -> some View {
+        Button {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            MagpieOmniBridgeCoordinator.shared.collapseSessionSidebar()
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                splitVisibility = control.targetVisibility
+            }
+        } label: {
             Image(systemName: "sidebar.left")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(MagpieTone.inkSecondary)
@@ -424,9 +474,10 @@ struct MainTabView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(collapsed ? "打开 Magpie 侧栏" : "收起 Magpie 侧栏")
+        .accessibilityLabel(control == .openMagpie ? "打开 Magpie 侧栏" : "收起 Magpie 侧栏")
+        .accessibilityIdentifier("magpie.sessions.sidebar.toggle")
         .keyboardShortcut("s", modifiers: [.command, .control])
-        .padding(.leading, 3)
+        .padding(control == .openMagpie ? .leading : .trailing, 3)
     }
 
     @ViewBuilder private var compactTabs: some View {
@@ -471,22 +522,19 @@ struct MainTabView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if !keyboardVisible {
-                    floatingBar.padding(.bottom, 2)
-                        .opacity(voiceOverlayVisible ? 0 : 1)
-                        .allowsHitTesting(!voiceOverlayVisible)
-                        .accessibilityHidden(voiceOverlayVisible)
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: voiceOverlayVisible)
-                        .transition(.opacity)
-                }
+                // Keep the material and tab layout mounted throughout keyboard dismissal.
+                let hidden = keyboardVisible || voiceOverlayVisible
+                floatingBar.padding(.bottom, 2)
+                    .opacity(hidden ? 0 : 1)
+                    .allowsHitTesting(!hidden)
+                    .accessibilityHidden(hidden)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: hidden)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
                 guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-                let screen = UIScreen.main
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                    keyboardVisible = frame.minY < screen.bounds.maxY && frame.height > 0
-                }
+                let bounds = UIScreen.main.bounds
+                keyboardVisible = frame.intersects(bounds) && frame.maxY >= bounds.maxY
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         }

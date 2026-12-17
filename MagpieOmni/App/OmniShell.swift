@@ -26,6 +26,8 @@ struct OmniShell: View {
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scene
     @Query(sort: \Connection.createdAt) private var connections: [Connection]
+    @AppStorage("magpie_route_live_activity") private var activityEnabled = false
+    @AppStorage("magpie_mask_accounts") private var maskAccounts = false
     @State private var fleet = UnifiedFleetStore()
     @State private var t3 = T3DomainStore()
     @State private var dsh = DSHDomainStore()
@@ -85,6 +87,9 @@ struct OmniShell: View {
             }
         }
         .environment(dsh).environment(t3).environment(fleet).environment(magpieSync)
+        .task(id: [activityEnabled, maskAccounts]) {
+            await MagpieSessionLiveActivity.shared.refreshSettings()
+        }
         .environment(\.openFleetPanel, { panel = .fleet })
         .environment(\.fleetTopology, topology)
         .onOpenURL { url in

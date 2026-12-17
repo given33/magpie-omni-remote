@@ -1,5 +1,6 @@
 import ActivityKit
 import Foundation
+import CryptoKit
 
 /// 只投影网关实际提供的数据：三步为选择账号、上游响应、请求结束。
 /// 网关没有任务子步骤流，不把候选账号数或重试次数伪装成任务完成度。
@@ -107,5 +108,94 @@ enum MagpieRouteProjection {
             attributes: MagpieRouteTaskAttributes(routeID: current.id, sourceID: sourceID),
             content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(120)), pushType: nil
         )
+    }
+}
+
+struct MagpieTaskUpdate: Decodable, Sendable {
+    let hostId, environmentId, threadId, runId: String
+    let generation: Int
+    let title, model, detail: String
+    let startedAtMs: Double
+    let completed, total: Int
+    let phase: MagpieSessionTaskAttributes.Phase
+    var syncLost: Bool? = nil
+    var endedAtMs: Double? = nil
+
+    var runKey: String {
+        let parts = [hostId, environmentId, threadId, runId].map { "\($0.utf8.count):\($0)" }
+        return Data(SHA256.hash(data: Data(parts.joined().utf8))).base64EncodedString()
+    }
+
+    func state(masked: Bool, now: Date) -> MagpieSessionTaskAttributes.ContentState? {
+        guard !threadId.isEmpty, !runId.isEmpty, threadId.utf8.count <= 1024, runId.utf8.count <= 2048,
+              startedAtMs.isFinite, startedAtMs > 0, startedAtMs < (now.timeIntervalSince1970 + 3600) * 1000,
+              (0...100000).contains(total), (0...total).contains(completed),
+              title.utf8.count <= 320, detail.utf8.count <= 256, model.utf8.count <= 192,
+              [title, detail, model].allSatisfy({ $0.rangeOfCharacter(from: .controlCharacters) == nil }) else { return nil }
+        let start = min(now, Date(timeIntervalSince1970: startedAtMs / 1000))
+        let end = endedAtMs.flatMap { milliseconds -> Date? in
+            guard milliseconds.isFinite, milliseconds >= startedAtMs else { return nil }
+            return min(now, Date(timeIntervalSince1970: milliseconds / 1000))
+        }
+        return .init(title: masked || title.isEmpty || title == "T3 Code" ? String(localized: "T3 会话任务") : title,
+                     detail: detail, model: masked ? "" : model,
+                     startedAt: start, endedAt: phase.isTerminal ? (end ?? now) : nil,
+                     completed: completed, total: total, phase: phase, syncLost: syncLost)
+    }
+}
+
+@MainActor final class MagpieSessionLiveActivity {
+    private typealias SessionActivity = Activity<MagpieSessionTaskAttributes>
+    static let shared = MagpieSessionLiveActivity()
+    private var revision = 0
+    private var latest: MagpieTaskUpdate?
+    private var enabled: Bool { UserDefaults.standard.bool(forKey: "magpie_route_live_activity") }
+    private var masked: Bool { UserDefaults.standard.bool(forKey: "magpie_mask_accounts") }
+
+    func clear(forgetTask: Bool = true) {
+        if forgetTask { latest = nil }
+        revision += 1
+        let ids = Set(SessionActivity.activities.map(\.id))
+        guard !ids.isEmpty else { return }
+        Task {
+            for activity in SessionActivity.activities where ids.contains(activity.id) {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+    }
+
+    func refreshSettings() async {
+        guard enabled else { clear(forgetTask: false); return }
+        if let latest { await publish(latest) }
+        else if masked { clear() }
+    }
+
+    func publish(_ update: MagpieTaskUpdate) async {
+        let now = Date()
+        guard let next = update.state(masked: masked, now: now) else { return }
+        let key = update.runKey
+        if (next.phase.isTerminal || next.syncLost == true) && latest?.runKey != key { return }
+        if latest?.runKey == key && latest?.phase.isTerminal == true { return }
+        latest = update
+        revision += 1
+        guard enabled, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let ticket = revision
+        let expires = next.syncLost == true ? now : now.addingTimeInterval(180)
+        let content = ActivityContent(state: next, staleDate: next.phase.isTerminal ? nil : expires,
+                                      relevanceScore: 100)
+        for existing in SessionActivity.activities {
+            guard ticket == revision else { return }
+            if existing.attributes.runKey != key {
+                await existing.end(nil, dismissalPolicy: .immediate)
+            } else if next.phase.isTerminal {
+                await existing.end(content, dismissalPolicy: .after(now.addingTimeInterval(30)))
+            } else {
+                await existing.update(content)
+            }
+        }
+        guard ticket == revision, !next.phase.isTerminal, next.syncLost != true, enabled,
+              !SessionActivity.activities.contains(where: { $0.attributes.runKey == key }) else { return }
+        // iOS may deny a start while the application is backgrounded. Never block the thread on that.
+        _ = try? SessionActivity.request(attributes: .init(runKey: key), content: content, pushType: nil)
     }
 }

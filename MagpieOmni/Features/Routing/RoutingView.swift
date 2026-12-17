@@ -1,4 +1,51 @@
+import ActivityKit
 import SwiftUI
+
+private struct RouteActivityControl: View {
+    @Binding var enabled: Bool
+    @State private var allowed = ActivityAuthorizationInfo().areActivitiesEnabled
+
+    var body: some View {
+        let title = String(localized: "任务与路由实况活动")
+        HStack(spacing: 0) {
+            Button {
+                enabled.toggle()
+                MagpieHaptics.light()
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(title, systemImage: "waveform.path")
+                        .font(.subheadline)
+                    if enabled {
+                        Text(allowed ? String(localized: "有正在进行的任务或实时请求时显示")
+                             : String(localized: "请在系统设置中允许实况活动"))
+                            .font(.caption)
+                            .foregroundStyle(MagpieTheme.textSecondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.leading, 12)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
+            Toggle(title, isOn: $enabled)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(MagpieTheme.accent)
+                .padding(.trailing, 12)
+                .accessibilityHint(String(localized: "在灵动岛和锁屏显示任务标题、进度及实时路由。隐藏账号时隐藏任务标题和模型"))
+        }
+        .background { Color.clear.magpieLiquidSurface().allowsHitTesting(false) }
+        .task {
+            let authorization = ActivityAuthorizationInfo()
+            allowed = authorization.areActivitiesEnabled
+            for await value in authorization.activityEnablementUpdates {
+                allowed = value
+            }
+        }
+    }
+}
 
 /// 路由管理与实时决策中心（1:1 复刻 Web 路由引擎与原生 Liquid Glass 体验）
 /// 支持实时毫秒级长轮询流、按请求/按会话/按密钥三种分组、历史回溯、流动决策舞台及候选权衡链路。
@@ -59,13 +106,7 @@ struct RoutingView: View {
                     // 1. 顶部决策流动舞台 (1:1 Web Stage 拓扑流向、候选梯队与 3 大响应式 KPI)
                     stageHero
 
-                    Toggle(isOn: $routeLiveActivityEnabled) {
-                        Label(String(localized: "路由实况活动"), systemImage: "waveform.path")
-                            .font(.subheadline)
-                    }
-                    .tint(MagpieTheme.accent)
-                    .accessibilityHint(String(localized: "在灵动岛和锁屏显示当前实时路由请求"))
-                    .magpieCard(padding: 12)
+                    RouteActivityControl(enabled: $routeLiveActivityEnabled)
 
                     // 2. 整合后的精简控制栏 (日期选择下拉 + 分组模式切换)
                     compactControlsBar

@@ -5,11 +5,16 @@ import SwiftData
 struct MagpieOmniApp: App {
     @UIApplicationDelegateAdaptor(MagpieExpoAppDelegate.self) private var expoDelegate
     @State private var appModel = AppModel()
+    @AppStorage(DeviceAppearance.modeKey) private var mode = "system"
+    @AppStorage(DeviceAppearance.accentKey) private var accent = DeviceAppearance.original
 
     var body: some Scene {
         WindowGroup {
             OmniShell()
                 .environment(appModel)
+                .preferredColorScheme(DeviceAppearance.scheme(mode))
+                .tint(MagpieTheme.accent)
+                .onChange(of: accent) { _, value in DeviceAccent.shared.apply(value) }
         }
         .modelContainer(for: Connection.self)
     }

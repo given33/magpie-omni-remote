@@ -10,6 +10,23 @@ import T3MobileCore
   var onHostAction: (@MainActor (MagpieHostAction.Kind) -> Void)?
   var onTransportInterrupted: (@MainActor () -> Void)?
   var onVoiceOverlayVisibilityChanged: (@MainActor (Bool) -> Void)?
+  var onSessionSidebarEdgeChanged: (@MainActor (CGFloat) -> Void)?
+  var onSessionWebPanelVisibilityChanged: (@MainActor (Bool) -> Void)?
+  private(set) var sessionWebPanelVisible = false
+  func setSessionWebPanelVisible(_ visible: Bool) {
+    guard sessionWebPanelVisible != visible else { return }
+    sessionWebPanelVisible = visible
+    onSessionWebPanelVisibilityChanged?(visible)
+  }
+  private(set) var sessionSidebarEdge: CGFloat = 0
+  func setSessionSidebarEdge(_ edge: Double) {
+    guard edge.isFinite, edge >= 0, edge != sessionSidebarEdge else { return }
+    sessionSidebarEdge = edge
+    onSessionSidebarEdgeChanged?(edge)
+  }
+  func collapseSessionSidebar() {
+    dictionaryEventSink?("collapseSessionSidebar", [:])
+  }
   private(set) var voiceOverlayVisible = false
   func setVoiceOverlayVisible(_ visible: Bool) {
     voiceOverlayVisible = visible
@@ -35,6 +52,57 @@ import T3MobileCore
   }
   private(set) var paintedSession: MagpieSessionHandle?
   private var activationRevision = 0
+  private struct Peer {
+    let session: MagpieNativeSessionAdapter
+    let state: MagpieHostInitialProps
+  }
+  private var peers: [String: Peer] = [:]
+  private var peerGeneration = 1_000_000_000
+  private var socketOwners: [String: MagpieNativeSessionAdapter] = [:]
+  private var requestOwners: [String: MagpieNativeSessionAdapter] = [:]
+  private func session(for hostId: String, generation: Int) throws -> MagpieNativeSessionAdapter {
+    if matches(hostId, generation) { return network }
+    guard let peer = peers[hostId], peer.state.generation == generation else { throw MagpieBridgeError.staleGeneration }
+    return peer.session
+  }
+  private func publication(_ state: MagpieHostInitialProps) -> [String: Any] {
+    var body = state.dictionary
+    body["pairedHosts"] = peers.values.map(\.state).sorted { $0.hostId < $1.hostId }.map(\.dictionary)
+    return body
+  }
+  func publishedState() -> (MagpieHostInitialProps, [MagpieHostInitialProps])? {
+    guard let state = activeState ?? (peers.isEmpty ? nil : preview) else { return nil }
+    return (state, peers.values.map(\.state).sorted { $0.hostId < $1.hostId })
+  }
+  func removePeer(_ id: String) async {
+    guard let peer = peers.removeValue(forKey: id) else { return }
+    socketOwners = socketOwners.filter { $0.value !== peer.session }
+    if let state = activeState ?? preview { emitHostState(state) }
+    await peer.session.deactivate()
+  }
+  func connectPeer(_ node: PairedHost, endpoint: T3MobileCore.Endpoint, sync: SyncResponse) async throws -> Bool {
+    let id = node.host.id
+    guard let primary = activeState ?? preview, id != primary.hostId, sync.environmentId != primary.environmentId,
+          try credentialProvider(id) == node else { return false }
+    let base = try MagpieNativeSessionAdapter.normalizedBase(endpoint.origin.absoluteString)
+    guard base.host != URL(string: primary.httpBaseUrl)?.host || base.port != URL(string: primary.httpBaseUrl)?.port,
+          !peers.values.contains(where: { $0.state.hostId != id && ($0.state.environmentId == sync.environmentId || $0.state.httpBaseUrl == base.absoluteString) }) else { return false }
+    if let peer = peers[id], peer.state.environmentId == sync.environmentId, peer.state.httpBaseUrl == base.absoluteString,
+       peer.state.permissions.actions == sync.actions, peer.state.permissions.terminal == (sync.actions && sync.terminal) { return true }
+    let revision = activationRevision
+    await removePeer(id)
+    peerGeneration += 2
+    let adapter = MagpieNativeSessionAdapter(credentials: credentialProvider, sessionFactory: sessionFactory,
+      initialGeneration: peerGeneration, directEmit: { [weak self] name, payload in await self?.receive(name, payload: payload) })
+    let verified = try await adapter.activateVerifiedHost(hostId: id, httpBaseUrl: base.absoluteString,
+      expectedEnvironment: sync.environmentId, initialThreadId: nil, bottomTabInset: 0, colorScheme: nil, startupNode: node)
+    guard !Task.isCancelled, revision == activationRevision, (activeState ?? preview)?.hostId == primary.hostId,
+          peers[id] == nil, !peers.values.contains(where: { $0.state.environmentId == verified.state.environmentId || $0.state.httpBaseUrl == verified.state.httpBaseUrl }),
+          let current = activeState ?? preview else { await adapter.deactivate(); return false }
+    peers[id] = Peer(session: adapter, state: verified.state)
+    emitHostState(current)
+    return true
+  }
   private lazy var network = MagpieNativeSessionAdapter(credentials: credentialProvider, sessionFactory: sessionFactory,
     directEmit: { [weak self] name, payload in await self?.receive(name, payload: payload) })
   init(credentials: @escaping MagpieNativeSessionAdapter.CredentialProvider = { try MagpieNativeSessionAdapter.storedCredential($0) },
@@ -50,13 +118,14 @@ import T3MobileCore
   func receive(_ name: String, payload: any MagpieBridgeEventPayload) {
     // Only activateHost may publish a verified host; an earlier actor activation
     // can finish emitting after another MainActor activation has already started.
-    guard name != "hostStateChanged", matches(payload.hostId, payload.generation) else { return }
-    if name == "wsError" { onTransportInterrupted?() }
+    guard name != "hostStateChanged", (try? session(for: payload.hostId, generation: payload.generation)) != nil else { return }
+    if name == "wsError", matches(payload.hostId, payload.generation) { onTransportInterrupted?() }
+    if name == "wsClose" || name == "wsError", let socketId = payload.dictionary["socketId"] as? String { socketOwners[socketId] = nil }
     dictionaryEventSink?(name, payload.dictionary)
     if let eventSink, let data = try? JSONEncoder().encode(payload) { eventSink(name, data) }
   }
   private func emitHostState(_ state: MagpieHostInitialProps?) {
-    dictionaryEventSink?("hostStateChanged", state?.dictionary ?? [:])
+    dictionaryEventSink?("hostStateChanged", state.map(publication) ?? [:])
     if let eventSink { eventSink("hostStateChanged", (try? JSONEncoder().encode(state)) ?? Data("null".utf8)) }
   }
   func wakeConnection() {
@@ -74,7 +143,9 @@ import T3MobileCore
     let revision = activationRevision
     let upgrading = preview?.hostId == hostId && preview?.environmentId == environmentId && activeState == nil
     activeState = nil; dictation.cancelAll()
+    MagpieSessionLiveActivity.shared.clear()
     setVoiceOverlayVisible(false)
+    setSessionWebPanelVisible(false)
     if !upgrading { discardPreview(); emitHostState(nil) }
     let activation = try await network.activateVerifiedHost(hostId: hostId, httpBaseUrl: httpBaseUrl,
       expectedEnvironment: environmentId, initialThreadId: initialThreadId, bottomTabInset: bottomTabInset,
@@ -108,9 +179,16 @@ import T3MobileCore
   }
   func deactivate() async {
     activationRevision += 1; activeState = nil; discardPreview(); dictation.cancelAll()
+    let previous = Array(peers.values)
+    peers.removeAll()
+    socketOwners.removeAll()
+    requestOwners.removeAll()
     setVoiceOverlayVisible(false)
+    setSessionWebPanelVisible(false)
+    MagpieSessionLiveActivity.shared.clear()
     emitHostState(nil)
     await network.deactivate()
+    for peer in previous { await peer.session.deactivate() }
   }
   func getHostState() -> MagpieHostInitialProps? { activeState }
   func magpieConfiguration(for node: PairedHost) async throws -> MagpieHostConfiguration? {
@@ -119,13 +197,17 @@ import T3MobileCore
   }
   func fetch(_ request: MagpieBridgeFetchRequest) async throws -> MagpieBridgeFetchResponse {
     do {
-      let result = try await network.fetch(request)
-      guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+      let owner = try session(for: request.hostId, generation: request.generation)
+      guard requestOwners[request.requestId] == nil else { throw MagpieBridgeError.invalidRequest }
+      requestOwners[request.requestId] = owner
+      defer { requestOwners[request.requestId] = nil }
+      let result = try await owner.fetch(request)
+      _ = try session(for: request.hostId, generation: request.generation)
       return result
     } catch let error as MagpieBridgeError { throw error }
     catch { throw MagpieBridgeError.transportFailed }
   }
-  func cancelFetch(_ requestId: String) async { await network.cancelFetch(requestId) }
+  func cancelFetch(_ requestId: String) async { await requestOwners[requestId]?.cancelFetch(requestId) }
   func getCachedMedia(_ request: MagpieBridgeCachedMediaRequest) async throws -> MagpieBridgeCachedMediaResponse? {
     guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
     let result = try await network.getCachedMedia(request)
@@ -134,29 +216,44 @@ import T3MobileCore
   }
   func downloadToTempFile(_ request: MagpieBridgeDownloadRequest) async throws -> MagpieBridgeDownloadResponse {
     do {
-      let result = try await network.downloadToTempFile(request)
-      guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+      let owner = try session(for: request.hostId, generation: request.generation)
+      guard requestOwners[request.requestId] == nil else { throw MagpieBridgeError.invalidRequest }
+      requestOwners[request.requestId] = owner
+      defer { requestOwners[request.requestId] = nil }
+      let result = try await owner.downloadToTempFile(request)
+      _ = try session(for: request.hostId, generation: request.generation)
       return result
     } catch let error as MagpieBridgeError { throw error }
     catch { throw MagpieBridgeError.transportFailed }
   }
   func uploadFromFile(_ request: MagpieBridgeUploadRequest) async throws -> MagpieBridgeFetchResponse {
     do {
-      let result = try await network.uploadFromFile(request)
-      guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+      let owner = try session(for: request.hostId, generation: request.generation)
+      guard requestOwners[request.requestId] == nil else { throw MagpieBridgeError.invalidRequest }
+      requestOwners[request.requestId] = owner
+      defer { requestOwners[request.requestId] = nil }
+      let result = try await owner.uploadFromFile(request)
+      _ = try session(for: request.hostId, generation: request.generation)
       return result
     } catch let error as MagpieBridgeError { throw error }
     catch { throw MagpieBridgeError.transportFailed }
   }
   func prepareWebSurface(_ request: MagpieWebSurfaceRequest) async throws -> MagpieWebSurfaceResponse {
-    guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
-    let response = try await network.prepareWebSurface(request)
-    guard matches(request.hostId, request.generation) else { throw MagpieBridgeError.staleGeneration }
+    guard request.routePath == MagpieWebProxyServer.previewSurface || matches(request.hostId, request.generation) else {
+      throw MagpieBridgeError.staleGeneration
+    }
+    let owner = try session(for: request.hostId, generation: request.generation)
+    let response = try await owner.prepareWebSurface(request)
+    guard try session(for: request.hostId, generation: request.generation) === owner else { throw MagpieBridgeError.staleGeneration }
     return response
   }
   func wsOpen(_ request: MagpieBridgeWSRequest) async throws {
-    do { try await network.wsOpen(request) }
+    guard socketOwners[request.socketId] == nil else { throw MagpieBridgeError.invalidRequest }
+    let owner = try session(for: request.hostId, generation: request.generation)
+    socketOwners[request.socketId] = owner
+    do { try await owner.wsOpen(request) }
     catch {
+      socketOwners[request.socketId] = nil
       if matches(request.hostId, request.generation), !Task.isCancelled,
          T3Health.failure(error).lost || (error as? MagpieBridgeError) == .transportFailed {
         onTransportInterrupted?()
@@ -164,14 +261,25 @@ import T3MobileCore
       throw (error as? MagpieBridgeError) ?? MagpieBridgeError.transportFailed
     }
   }
-  func wsSend(_ socketId: String, data: String, isBinary: Bool) async throws { try await network.wsSend(socketId, data: data, isBinary: isBinary) }
-  func wsClose(_ socketId: String, code: Int?, reason: String?) async { await network.wsClose(socketId, code: code ?? 1000) }
+  func wsSend(_ socketId: String, data: String, isBinary: Bool) async throws {
+    guard let owner = socketOwners[socketId] else { throw MagpieBridgeError.staleGeneration }
+    try await owner.wsSend(socketId, data: data, isBinary: isBinary)
+  }
+  func wsClose(_ socketId: String, code: Int?, reason: String?) async {
+    await socketOwners.removeValue(forKey: socketId)?.wsClose(socketId, code: code ?? 1000)
+  }
   func dictationStart(_ request: MagpieDictationRequest) async throws {
     guard let state = activeState, state.permissions.actions, !state.permissions.readOnly else { throw MagpieBridgeError.permissionDenied }
     try await dictation.start(requestId: request.requestId, locale: request.locale, handle: MagpieSessionHandle(hostId: state.hostId, generation: state.generation))
   }
   func dictationStop(_ requestId: String) { dictation.stop(requestId) }
   func dictationCancel(_ requestId: String) { dictation.cancel(requestId) }
+  func updateTaskActivity(_ update: MagpieTaskUpdate) async throws {
+    guard matches(update.hostId, update.generation), activeState?.environmentId == update.environmentId else {
+      throw MagpieBridgeError.staleGeneration
+    }
+    await MagpieSessionLiveActivity.shared.publish(update)
+  }
   func notifyRouteChanged(_ request: MagpieRouteChange) throws {
     guard let state = activeState, matches(request.hostId, request.generation),
       Wire.route(request.route) == request.route,
@@ -209,7 +317,7 @@ private func magpieDecode<T: Decodable>(_ type: T.Type, _ value: [String: Any]) 
 final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
   func definition() -> ModuleDefinition {
     Name("MagpieOmniBridge")
-    Events("hostStateChanged", "wsOpen", "wsMessage", "wsClose", "wsError", "dictationEvent", "transferProgress")
+    Events("hostStateChanged", "wsOpen", "wsMessage", "wsClose", "wsError", "dictationEvent", "transferProgress", "collapseSessionSidebar")
     OnCreate { [weak self] in
       Task { @MainActor [weak self] in
         MagpieOmniBridgeCoordinator.shared.dictionaryEventSink = { [weak self] name, body in
@@ -226,8 +334,10 @@ final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
       }
     }
     AsyncFunction("getHostState") { () async throws -> [String: Any]? in
-      guard let state = await MagpieOmniBridgeCoordinator.shared.getHostState() else { return nil }
-      return state.dictionary
+      guard let (state, paired) = await MagpieOmniBridgeCoordinator.shared.publishedState() else { return nil }
+      var result = state.dictionary
+      result["pairedHosts"] = paired.map(\.dictionary)
+      return result
     }
     AsyncFunction("fetch") { (value: [String: Any]) async throws -> [String: Any] in
       let input = try magpieDecode(MagpieBridgeFetchRequest.self, value)
@@ -256,6 +366,12 @@ final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
     }
     AsyncFunction("wsSend") { (id: String, data: String, binary: Bool) async throws in try await MagpieOmniBridgeCoordinator.shared.wsSend(id, data: data, isBinary: binary) }
     AsyncFunction("wsClose") { (id: String, code: Int?, reason: String?) async in await MagpieOmniBridgeCoordinator.shared.wsClose(id, code: code, reason: reason) }
+    AsyncFunction("setSessionSidebarEdge") { (edge: Double) async in
+      await MagpieOmniBridgeCoordinator.shared.setSessionSidebarEdge(edge)
+    }
+    AsyncFunction("setSessionWebPanelVisible") { (visible: Bool) async in
+      await MagpieOmniBridgeCoordinator.shared.setSessionWebPanelVisible(visible)
+    }
     AsyncFunction("setVoiceOverlayVisible") { (visible: Bool) async in
       await MagpieOmniBridgeCoordinator.shared.setVoiceOverlayVisible(visible)
     }
@@ -265,6 +381,10 @@ final class MagpieOmniBridgeModule: Module, @unchecked Sendable {
     }
     AsyncFunction("dictationStop") { (id: String) async in await MagpieOmniBridgeCoordinator.shared.dictationStop(id) }
     AsyncFunction("dictationCancel") { (id: String) async in await MagpieOmniBridgeCoordinator.shared.dictationCancel(id) }
+    AsyncFunction("updateTaskActivity") { (value: [String: Any]) async throws in
+      let update = try magpieDecode(MagpieTaskUpdate.self, value)
+      try await MagpieOmniBridgeCoordinator.shared.updateTaskActivity(update)
+    }
     AsyncFunction("notifyRouteChanged") { (value: [String: Any]) async throws in
       let input = try magpieDecode(MagpieRouteChange.self, value)
       try await MagpieOmniBridgeCoordinator.shared.notifyRouteChanged(input)

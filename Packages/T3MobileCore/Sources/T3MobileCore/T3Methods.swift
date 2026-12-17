@@ -87,6 +87,10 @@ public enum T3Method: String, Codable, CaseIterable, Sendable {
     case workflowsGetDefinition = "workflows.getDefinition"
     case peerLinksNames = "peerLinks.names"
     case peerLinksList = "peerLinks.list"
+    case peerLinksMirroredCatalog = "peerLinks.mirroredCatalog"
+    case peerLinksMirroredThread = "peerLinks.mirroredThread"
+    case peerLinksSubscribeThread = "peerLinks.subscribeThread"
+    case peerLinksThreadItem = "peerLinks.threadItem"
     case peerLinksThreadHistoryPage = "peerLinks.threadHistoryPage"
     case threadHandoffOptions = "threadHandoff.options"
     case threadHandoffStart = "threadHandoff.start"
@@ -211,6 +215,10 @@ public enum T3Method: String, Codable, CaseIterable, Sendable {
              .workflowsGetDefinition,
              .peerLinksNames,
              .peerLinksList,
+             .peerLinksMirroredCatalog,
+             .peerLinksMirroredThread,
+             .peerLinksSubscribeThread,
+             .peerLinksThreadItem,
              .peerLinksThreadHistoryPage,
              .threadHandoffOptions,
              .pullRequestsList,

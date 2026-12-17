@@ -4,11 +4,15 @@ The sessions tab mounts the official `T3Sessions` React Native application insid
 
 ## Environment and host selection
 
-The official mobile registry manages additional directly paired HTTPS/WSS environments in its own secure storage. Only the active native host uses the pinned Magpie bridge. Selecting a direct environment does not change native pairing, bridge permissions or the eleven initial properties.
+The official mobile registry manages additional directly paired HTTPS/WSS environments in its own secure storage. Each verified Mobile Link host has an independent pinned session, generation and permission set. The bridge publishes the available hosts to the registry so the workspace can aggregate their threads and keep a reachable cloud session usable when the primary host goes offline. Direct connections and machine-to-machine links retain their separate authorization requirements.
+
+Browser previews use the selected host's media ticket. Opening the floating preview or expanding it starts a read-only stream. Taking control requires an explicit action and the host's permission. Releasing control returns to the read-only stream.
+
+The native bridge and Mobile Link forward `peerLinks.mirroredCatalog`, `peerLinks.mirroredThread`, `peerLinks.subscribeThread`, `peerLinks.threadHistoryPage` and `peerLinks.threadItem` as read requests. The server enforces orchestration read access. Mobile clients cannot create or remove peer links through this bridge. Handoff options are readable, while start, cancel and adopt require actions.
 
 On cold launch, a previously authenticated, pin-scoped read-only preview may remain visible after confirmed network loss. When the initial bridge snapshot is empty, the preview can mount a direct-only registry without a native registration, native requests, dictation or route callbacks. Revocation removes the preview. Recovery requires fresh native verification and a new generation.
 
-Fleet, Settings and the connection screen can select an independently paired T3 host. Activation rechecks the pinned endpoint and opens the destination's own workspace. A reciprocal relay with a matching checkpoint takes precedence. Once handoff starts, a validated receipt is required. A family grant alone never authorizes an independent switch. With automatic switching enabled, two distinct confirmed losses permit an online standby, preferring a ready relay, then the last manually selected cloud and other clouds. The 30-second cooldown applies after a switch. Revocation and uncertain probes do not count as loss.
+Fleet, Settings and the connection screen let the user manually select an independently paired T3 host. Activation rechecks the pinned endpoint and opens the destination's own workspace. A reciprocal relay with a matching checkpoint takes precedence. Once handoff starts, a validated receipt is required. A family grant alone never authorizes an independent switch. The current shell keeps host selection manual. Within a host, the app can retry a connection and prefer a previously verified address.
 
 ## File transfers
 

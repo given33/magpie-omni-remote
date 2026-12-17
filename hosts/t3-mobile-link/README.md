@@ -18,7 +18,7 @@ Fixed anchors: `data-sidebar-topbar="true"`, `data-sidebar-draft-kind="terminal"
 | Webhook credentials / deliveries | `rotateWebhookToken`, `listWebhookDeliveries`, `getWebhookDelivery` denied even with actions |
 | Usage | `server.getUsageSummary` allowed; rate refresh denied |
 | Settings: version, runtime limits, storage/database reports and resource telemetry | Explicit read methods allowed; cleanup, reclaim, updates, process signals and settings writes denied |
-| Linked environments | `peerLinks.list` / `names` allowed; pairing/link/unlink denied |
+| Linked environments | `peerLinks.list`, `names`, `mirroredCatalog`, `mirroredThread`, `subscribeThread`, `threadHistoryPage` and `threadItem` are reads. Pairing, linking and unlinking remain denied. `threadHandoff.options` is a read. Starting, cancelling or adopting a handoff requires actions. |
 | Workflows | Subscribe/counts/get/about/definition reads allowed; answer/resume/cancel and definition writes denied |
 | Pull requests / issues | Explicit list/detail/comments/checks/history/subscription reads allowed; external writes and credential connection denied |
 | Voice settings | Exact GET/HEAD `/api/voice/status`, `/api/voice/models`, `/api/voice/cloud/keys` (configured-status only), `/api/voice/cloud/openrouter/models` allowed; downloads and key writes denied |

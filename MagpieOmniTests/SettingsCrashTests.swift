@@ -7,6 +7,85 @@ import XCTest
 
 @MainActor
 final class SettingsCrashTests: XCTestCase {
+    func testDeviceAppearanceColorAndScheme() throws {
+        XCTAssertNil(DeviceAppearance.scheme("system"))
+        XCTAssertNil(DeviceAppearance.scheme("invalid"))
+        XCTAssertEqual(DeviceAppearance.scheme("light"), .light)
+        XCTAssertEqual(DeviceAppearance.scheme("dark"), .dark)
+        XCTAssertNil(DeviceAppearance.rgb("#fff"))
+        XCTAssertNil(DeviceAppearance.rgb("-12345"))
+        XCTAssertEqual(DeviceAppearance.hex(DeviceAppearance.swatch("15DDAA", adjusted: false)), "15DDAA")
+        for value in ["FFFFFF", "000000", "FFFF00", "1677E8", "009688", "29934F", "E87A18", "D7357A"] {
+            let swatch = UIColor(DeviceAppearance.swatch(value))
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let resolved = swatch.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+                var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+                XCTAssertTrue(resolved.getRed(&red, green: &green, blue: &blue, alpha: nil))
+                let channels = [red, green, blue].map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+                let luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
+                let ratio = style == .light ? 0.93 / (luminance + 0.05) : (luminance + 0.05) / 0.075
+                XCTAssertGreaterThanOrEqual(ratio, 4.5, value)
+            }
+        }
+    }
+
+    func testSettingsRejectIgnoredWritesAndSurfaceFailedReads() async throws {
+        let client = MagpieAPIClient(baseURL: try XCTUnwrap(URL(string: "https://settings.invalid/")), key: "") { configuration, delegate in
+            configuration.protocolClasses = [RNBridgeURLProtocol.self]
+            return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        }
+        RNBridgeURLProtocol.install { request in
+            if request.request.url?.path == "/api/settings" {
+                request.reply(#"{"quotaLeft":true,"dayStart":6,"currency":"usd"}"#)
+            } else {
+                request.reply("{}", status: 403)
+            }
+        }
+        let model = SettingsViewModel()
+        await model.load(client: client)
+        XCTAssertEqual(model.settings?.quotaLeft, true)
+        await model.update(client: client, key: "quotaLeft", value: false)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.settings?.quotaLeft, true)
+        await model.update(client: client, key: "dayStart", value: 8)
+        XCTAssertNotNil(model.errorMessage)
+        await model.update(client: client, key: "currency", value: "eur")
+        XCTAssertNotNil(model.errorMessage)
+        await model.update(client: client, key: "name", value: "Test device")
+        XCTAssertNotNil(model.errorMessage)
+        await model.update(client: client, key: "claudeAttribution", value: "off")
+        XCTAssertNotNil(model.errorMessage)
+        await model.update(client: client, key: "timeZone", value: "Asia/Tokyo")
+        XCTAssertNotNil(model.errorMessage)
+        await model.update(client: client, key: "dayStart", value: 6)
+        XCTAssertNil(model.errorMessage)
+        let backup = await model.loadAutoBackup(client: client)
+        XCTAssertNil(backup)
+        XCTAssertEqual(model.errorMessage, APIError.forbidden.errorDescription)
+        model.errorMessage = nil
+        let sync = await model.loadDavSyncStatus(client: client)
+        XCTAssertNil(sync)
+        XCTAssertEqual(model.errorMessage, APIError.forbidden.errorDescription)
+        RNBridgeURLProtocol.install { request in
+            switch request.request.url?.path {
+            case "/api/config/repair", "/api/backup/import": request.reply("{}")
+            case "/api/settings": request.reply(#"{"quotaLeft":false,"dayStart":9}"#)
+            default: request.reply("{}", status: 403)
+            }
+        }
+        let repaired = await model.repairConfig(client: client)
+        XCTAssertTrue(repaired)
+        XCTAssertEqual(model.settings?.quotaLeft, false)
+        model.settings = nil
+        let restored = await model.importBackup(client: client, base64Data: "e30=", passphrase: "",
+            agents: false, library: false, skills: false, mcp: false, memory: false, usage: true,
+            signIns: false, agentFiles: false)
+        XCTAssertTrue(restored)
+        XCTAssertEqual(model.settings?.dayStart, 9)
+        XCTAssertFalse(model.isSaving)
+        XCTAssertFalse(model.isLoading)
+    }
+
     private func makeSampleState() throws -> StateDTO {
         let json = """
         {

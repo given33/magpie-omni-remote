@@ -32,6 +32,7 @@ struct T3RootView: View {
             canPair = (!store.painted || revoked) && !busy
             if store.retrying || store.switchingTarget != nil { presentation = .dialog }
             else if store.active == nil || !failed { presentation = .hidden }
+            else if !revoked, !store.onlinePeers.isEmpty, store.painted, !store.recoveryExpanded { presentation = .capsule }
             else { presentation = store.recoveryDismissed && store.painted ? .capsule : .dialog }
             target = presentation == .dialog ? store.switchingTarget ?? store.manualStandby : nil
         }
@@ -88,14 +89,19 @@ struct T3RootView: View {
                         .padding(.horizontal, 16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityAddTraits(.isModal)
-                        .accessibilityAction(.escape) { if recovery.canDismiss { store.recoveryDismissed = true } }
+                        .accessibilityAction(.escape) {
+                            if recovery.canDismiss { store.recoveryDismissed = true; store.recoveryExpanded = false }
+                        }
                     }
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
                 } else if recovery.presentation == .capsule {
-                    Button { store.recoveryDismissed = false } label: {
+                    Button { store.recoveryDismissed = false; store.recoveryExpanded = true } label: {
                         HStack(spacing: 6) {
                             Circle().fill(MagpieTone.warning).frame(width: 6, height: 6)
-                            Text("离线")
+                            if let active = store.active {
+                                Text("\(store.displayName(active)) 离线").lineLimit(1).truncationMode(.middle)
+                                    .frame(maxWidth: 172)
+                            } else { Text("离线") }
                             Image(systemName: "chevron.down").font(.caption2)
                         }
                         .font(.caption.weight(.medium))
@@ -198,7 +204,7 @@ struct T3RootView: View {
                     .accessibilityLabel("重新配对")
                 }
                 if recovery.canDismiss {
-                    Button { store.recoveryDismissed = true } label: {
+                    Button { store.recoveryDismissed = true; store.recoveryExpanded = false } label: {
                         Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
                             .frame(width: 25, height: 25).background(MagpieTone.ink.opacity(0.06), in: Circle())
                             .frame(width: 44, height: 44).contentShape(Rectangle())
