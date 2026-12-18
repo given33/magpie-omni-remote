@@ -784,6 +784,63 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertEqual(events, ["recording", "level", "permissionReady", "recording", "level", "error"])
   }
 
+  @MainActor func testPeerSurfacesAndDictationUseVerifiedEnvironmentDuringPrimaryPreview() async throws {
+    let host = node(), permissions = RNBridgePermissionState()
+    let driver = RNBridgeDictationDriver()
+    RNBridgeURLProtocol.install { request in
+      if request.request.url!.path.hasSuffix("/mobile/v1/sync"), let bytes = try? JSONEncoder().encode(permissions.sync) {
+        request.reply(String(decoding: bytes, as: UTF8.self))
+      } else { Self.bootstrap(request) }
+    }
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host }, sessionFactory: { config, delegate in
+      config.protocolClasses = [RNBridgeURLProtocol.self]
+      return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }, dictation: MagpieDictationBridgeAdapter(driver: driver))
+    coordinator.preparePreview(.init(embeddedMode: "magpie-omni", hostId: "cloud", environmentId: "cloud-env",
+      hostLabel: "Cloud", httpBaseUrl: "https://cloud.invalid/", wsUrl: "wss://cloud.invalid/ws", generation: 1,
+      permissions: .init(readOnly: true, actions: false, terminal: false), initialThreadId: nil, bottomTabInset: 0, colorScheme: nil))
+    let endpoint = try T3MobileCore.Endpoint("host.invalid")
+    let connected = try await coordinator.connectPeer(host, endpoint: endpoint, sync: permissions.sync)
+    XCTAssertTrue(connected)
+    let peer = try XCTUnwrap(coordinator.publishedState()?.1.first)
+    let request = MagpieDictationRequest(requestId: "speech", hostId: peer.hostId, environmentId: peer.environmentId, generation: peer.generation)
+    var events: [MagpieBridgeDictationEvent] = []
+    coordinator.eventSink = { name, data in
+      if name == "dictationEvent", let event = try? JSONDecoder().decode(MagpieBridgeDictationEvent.self, from: data) { events.append(event) }
+    }
+    try await coordinator.dictationStart(request)
+    XCTAssertEqual(events.first?.hostId, peer.hostId)
+    XCTAssertEqual(events.first?.generation, peer.generation)
+    XCTAssertThrowsError(try coordinator.dictationStop(.init(requestId: "speech", hostId: peer.hostId,
+      environmentId: "cloud-env", generation: peer.generation)))
+    let late = driver.event
+    do {
+      _ = try await coordinator.prepareWebSurface(.init(hostId: peer.hostId, generation: peer.generation, routePath: "/cloud-env/thread"))
+      XCTFail("Peer proxy accepted a different environment")
+    } catch { XCTAssertEqual(error as? MagpieBridgeError, .identityRejected) }
+    let surface = try await coordinator.prepareWebSurface(.init(hostId: peer.hostId, generation: peer.generation, routePath: "/env/child%253A1"))
+    XCTAssertEqual(URL(string: surface.url)?.host, "127.0.0.1")
+    permissions.setActions(false)
+    let reconnected = try await coordinator.connectPeer(host, endpoint: endpoint, sync: permissions.sync)
+    XCTAssertTrue(reconnected)
+    let readOnly = try XCTUnwrap(coordinator.publishedState()?.1.first)
+    XCTAssertNotEqual(readOnly.generation, peer.generation)
+    XCTAssertNil(driver.event)
+    late?("final", "late", nil)
+    XCTAssertEqual(events.map(\.type), ["recording"])
+    XCTAssertThrowsError(try coordinator.dictationCancel(request))
+    do {
+      try await coordinator.dictationStart(.init(requestId: "new", hostId: readOnly.hostId,
+        environmentId: readOnly.environmentId, generation: readOnly.generation))
+      XCTFail("Read-only peer started dictation")
+    } catch { XCTAssertEqual(error as? MagpieBridgeError, .permissionDenied) }
+    await coordinator.removePeer(peer.hostId)
+    do {
+      _ = try await coordinator.prepareWebSurface(.init(hostId: peer.hostId, generation: readOnly.generation, routePath: "/env/thread"))
+      XCTFail("Removed peer opened a surface")
+    } catch { XCTAssertEqual(error as? MagpieBridgeError, .staleGeneration) }
+    await coordinator.deactivate()
+  }
   @MainActor func testHostSwitchCancelsDictationAndDropsLateEvents() async throws {
     let driver = RNBridgeDictationDriver()
     let dictation = MagpieDictationBridgeAdapter(driver: driver)
@@ -1129,10 +1186,12 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     let endpoint = try T3MobileCore.Endpoint("host.invalid")
     let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
       bridgeCoordinator: coordinator, measure: { _ in state.health(endpoint: endpoint) })
+    XCTAssertTrue(T3RootView.Recovery(store).awaitingFirstPaint)
     _ = await store.refresh(host, force: true)
     await store.reconcileReactNative()
     let props = try XCTUnwrap(store.rnInitialProps)
     let handle = MagpieSessionHandle(hostId: props.hostId, generation: props.generation)
+    XCTAssertTrue(T3RootView.Recovery(store).awaitingFirstPaint)
     await store.waitForFirstPaint(.init(hostId: props.hostId, generation: props.generation - 1), timeout: .zero)
     XCTAssertFalse(store.paintTimedOut)
     let cancelled = Task { await store.waitForFirstPaint(handle, timeout: .seconds(60)) }
@@ -1140,10 +1199,32 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     XCTAssertFalse(store.paintTimedOut)
     await store.waitForFirstPaint(handle, timeout: .zero)
     XCTAssertTrue(store.paintTimedOut); XCTAssertFalse(store.painted)
+    XCTAssertFalse(T3RootView.Recovery(store).awaitingFirstPaint)
+    XCTAssertEqual(T3RootView.Recovery(store).presentation, .dialog)
     XCTAssertEqual(store.rnInitialProps, props)
     try coordinator.notifyFirstPaint(handle)
     XCTAssertTrue(store.painted); XCTAssertFalse(store.paintTimedOut)
+    XCTAssertFalse(T3RootView.Recovery(store).awaitingFirstPaint)
+    XCTAssertEqual(T3RootView.Recovery(store).presentation, .hidden)
     await coordinator.deactivate()
+  }
+
+  @MainActor func testFirstPaintCoverKeepsUnpairedAndOfflineActionsAvailable() async throws {
+    let host = node()
+    let domain = "T3FirstPaintCover." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    for pairs: [PairedHost] in [[], [host]] {
+      let store = T3DomainStore(defaults: defaults, loadPairs: { pairs }, loadGrants: { [:] },
+        bridgeCoordinator: MagpieOmniBridgeCoordinator(credentials: { _ in host }),
+        measure: { _ in T3Health(probe: nil, sync: nil, lost: true) })
+      XCTAssertEqual(T3RootView.Recovery(store).awaitingFirstPaint, !pairs.isEmpty)
+      renderRoot(store)
+      renderRoot(store, scheme: .dark, size: CGSize(width: 1194, height: 834))
+      if !pairs.isEmpty { _ = await store.refresh(host, force: true) }
+      XCTAssertFalse(T3RootView.Recovery(store).awaitingFirstPaint)
+      XCTAssertEqual(T3RootView.Recovery(store).presentation, pairs.isEmpty ? .hidden : .dialog)
+    }
   }
 
   @MainActor func testFirstPaintBeforePropsPublicationIsReused() async throws {

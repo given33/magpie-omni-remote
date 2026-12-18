@@ -131,6 +131,9 @@ struct MagpieBridgeDictationEvent: Codable, Sendable {
 }
 struct MagpieDictationRequest: Codable, Sendable {
   let requestId: String
+  let hostId: String
+  let environmentId: String
+  let generation: Int
   var locale: String? = nil
 }
 struct MagpieRouteChange: Codable, Sendable {

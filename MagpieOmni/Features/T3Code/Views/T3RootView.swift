@@ -16,6 +16,7 @@ struct T3RootView: View {
         let canDismiss: Bool
         let canPair: Bool
         let busy: Bool
+        let awaitingFirstPaint: Bool
 
         @MainActor init(_ store: T3DomainStore) {
             let revoked = store.sample?.revoked == true
@@ -35,6 +36,11 @@ struct T3RootView: View {
             else if !revoked, !store.onlinePeers.isEmpty, store.painted, !store.recoveryExpanded { presentation = .capsule }
             else { presentation = store.recoveryDismissed && store.painted ? .capsule : .dialog }
             target = presentation == .dialog ? store.switchingTarget ?? store.manualStandby : nil
+            if !store.painted && store.active != nil {
+                awaitingFirstPaint = presentation == .hidden
+            } else {
+                awaitingFirstPaint = false
+            }
         }
 
         var title: LocalizedStringKey {
@@ -58,8 +64,8 @@ struct T3RootView: View {
                     T3ReactNativeTabView(initialProps: initialProps)
                         .ignoresSafeArea(.container, edges: [.top, .bottom])
                         .ignoresSafeArea(.keyboard, edges: .bottom)
-                        .allowsHitTesting(!showRecovery)
-                        .accessibilityHidden(showRecovery)
+                        .allowsHitTesting(!showRecovery && !recovery.awaitingFirstPaint)
+                        .accessibilityHidden(showRecovery || recovery.awaitingFirstPaint)
                         .task(id: "\(initialProps.hostId):\(initialProps.generation):\(scenePhase == .active)") {
                             guard scenePhase == .active else { return }
                             await store.waitForFirstPaint(.init(hostId: initialProps.hostId, generation: initialProps.generation))
@@ -72,9 +78,13 @@ struct T3RootView: View {
                     }
                 } else {
                     MagpieTone.bg.ignoresSafeArea()
-                    if !store.painted && !store.hasPaintedSession && !store.directOnly && !showRecovery {
+                }
+                if recovery.awaitingFirstPaint {
+                    ZStack {
+                        MagpieTone.bg.ignoresSafeArea()
                         ProgressView().tint(MagpieTone.inkMuted).accessibilityLabel("正在连接 T3 Code")
                     }
+                    .transition(.identity)
                 }
                 if showRecovery {
                     MagpieTone.scrim.opacity(0.62).ignoresSafeArea().accessibilityHidden(true)
@@ -121,9 +131,9 @@ struct T3RootView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: store.active == nil)
             .navigationTitle("T3 Code")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(store.rnInitialProps == nil ? .visible : .hidden, for: .navigationBar)
+            .toolbar(store.active == nil ? .visible : .hidden, for: .navigationBar)
         }
-        .ignoresSafeArea(.container, edges: store.rnInitialProps == nil ? [] : [.top, .bottom])
+        .ignoresSafeArea(.container, edges: store.active == nil ? [] : [.top, .bottom])
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .sheet(isPresented: $store.pairing) { T3PairingView() }
         .sheet(isPresented: $store.hostSettings) { T3SettingsView() }

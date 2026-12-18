@@ -62,8 +62,15 @@ import Combine
     }
     await driver.start(locale: locale ?? "")
   }
-  func stop(_ requestId: String) { if self.requestId == requestId { driver.stop() } }
-  func cancel(_ requestId: String) { if self.requestId == requestId { cancelAll() } }
+  func owns(hostId: String, generation: Int) -> Bool {
+    handle?.hostId == hostId && handle?.generation == generation
+  }
+  func stop(_ request: MagpieDictationRequest) {
+    if requestId == request.requestId, owns(hostId: request.hostId, generation: request.generation) { driver.stop() }
+  }
+  func cancel(_ request: MagpieDictationRequest) {
+    if requestId == request.requestId, owns(hostId: request.hostId, generation: request.generation) { cancelAll() }
+  }
   func cancelAll() {
     revision += 1; requestId = nil; handle = nil
     driver.event = nil; driver.partial = nil; driver.cancel()

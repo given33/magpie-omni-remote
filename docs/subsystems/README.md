@@ -23,6 +23,8 @@ T3 内联媒体可通过 `getCachedMedia` 和 `downloadToTempFile` 的可选 `ca
 
 T3 独立配对宿主的首次激活复用一次固定证书会话完成健康检查和桥接验证。相同宿主与环境的只读预览可延续首帧，授权撤销时清除预览。iPad 会话页默认收起 Magpie 侧栏，通过详情左侧的侧栏按钮切换。窗口几何、激活失败回退和代际边界见 [容器生命周期](t3-official-container.md#lifecycle)，由 `T3RNBridgeTests` 覆盖。
 
+原生听写和内嵌详情按当前草稿或线程所属环境选择已验证的配对宿主。只读宿主可查看详情，不能听写。主宿主仍处于启动预览时，独立验证通过的副宿主可使用其自身权限。协议见[容器安全边界](t3-official-container.md#security-boundary)。
+
 DSH、T3、Loop 的冷启动预览只保存记录类别、标识摘要和活动标记。实时名称、正文、权限与续传状态来自已认证的连接。缓存按域和节点隔离，最多 32 个文件，每文件 32 KiB、128 行。Loop 恢复同一内存投影时使用最后提交的 SSE 事件 ID。服务端投影由追加日志恢复，跨进程写入会使已编码的响应失效。运行 `python scripts/bench-omni.py --assert-budget` 测量真实快照、Diff 和 DAG 热路径。
 
 T3 的 `orchestration.subscribeShell` 和 `orchestration.subscribeThread` 遵循锁定宿主 `b329243` 的 `packages/contracts/src/orchestrationV2.ts`。Shell 从 `snapshot.snapshotSequence` 建立游标，Thread 从帧顶层的 `snapshotSequence` 建立游标。客户端只在对应投影应用成功后推进 `sequence`，以 `afterSequence` 和 `requestCompletionMarker` 恢复订阅。缺少游标时重新读取快照。DSH 使用已验证的历史记录交集接回宿主分页。切换配对时分别清除旧节点的内存续传状态。

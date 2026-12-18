@@ -284,6 +284,10 @@ struct T3Health: Sendable {
             defaults.removeObject(forKey: rnSnapshotKey(node))
             preview.purge("t3:" + node.host.id)
             if activeHostID == node.host.id { invalidate() }
+            else {
+                onlinePeers.remove(node.host.id)
+                bridgeCoordinator.revokePeer(node.host.id)
+            }
         }
         if let s = result.sync {
             if !pairs.contains(where: { $0.host.id == node.host.id }), !reciprocal(node, s) { result = .unknown }
