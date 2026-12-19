@@ -6,14 +6,27 @@
   "label": "upstream/magpie-remote",
   "titlePrefix": "[upstream:magpie-remote]",
   "oldSha": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68",
-  "newSha": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68",
-  "release": "v0.2.14",
-  "commits": [],
+  "newSha": "73be8bf23f5aa06cea3813e4e834e941ce7f14ee",
+  "release": "v0.5.0",
+  "commits": [
+    "feat(about): refactor about page with live diagnostics, capability grid, and updated Telegram",
+    "feat(i18n): update 5-locale localization catalog and 0.3.0 What's New",
+    "chore: release v0.3.0",
+    "feat(parity): sync upstream magpie v0.1.6067 capabilities and icons",
+    "feat(parity): sync upstream magpie v0.1.6236 capabilities and icons",
+    "feat(i18n): update 5-locale localization catalog and 0.4.0 What's New",
+    "chore: release v0.4.0",
+    "ci: publish AltStore / SideStore source with each release (#7)",
+    "docs: document altstore-source.json in release section [skip ci]",
+    "feat(parity): sync upstream magpie v0.1.6760 capabilities and icons",
+    "feat(i18n): add German localization, complete ko/zh-Hans keys, and update 0.5.0 What's New",
+    "chore: release v0.5.0 [skip ci]"
+  ],
   "modules": [
     "SwiftUI",
     "XCTest"
   ],
-  "conflictPreflight": "unchanged",
+  "conflictPreflight": "fast-forward",
   "requiresCloudDeploy": false,
   "services": [],
   "forkHealth": null
