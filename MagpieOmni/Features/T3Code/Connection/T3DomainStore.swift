@@ -245,6 +245,9 @@ struct T3Health: Sendable {
     @ObservationIgnored private var probes: [String: (node: PairedHost, revision: UUID, task: Task<ProbeResult, Never>)] = [:]
     @ObservationIgnored private var successes: [String: (node: PairedHost, time: ContinuousClock.Instant)] = [:]
 
+    func backgroundSessionDetails() {
+        bridgeCoordinator.backgroundSessionDetails()
+    }
     func setForeground(_ active: Bool) {
         foreground = active
         if active { reconcileFirstPaint() }
@@ -668,7 +671,7 @@ struct T3Health: Sendable {
             let state = try await bridgeCoordinator.activateHost(hostId: node.host.id,
                 httpBaseUrl: endpoint.origin.absoluteString, environmentId: preview?.environmentId,
                 initialThreadId: preview?.initialThreadId, startupNode: node,
-                savedRoute: defaults.string(forKey: routeKey(node))) { activation in
+                savedRoute: launchRoute(node)) { activation in
                     guard self.foreground, self.active == node, self.rnRevision == revision,
                           self.sample == nil, !self.switching else { return false }
                     let verified = T3Health(probe: activation.probe, sync: activation.sync, lost: false)
@@ -755,7 +758,7 @@ struct T3Health: Sendable {
             guard foreground, !Task.isCancelled, active == node else { return }
             guard rnRevision == revision else { return }
             do {
-                let saved = Wire.route(defaults.string(forKey: routeKey(node)) ?? "/") ?? "/"
+                let saved = launchRoute(node) ?? "/"
                 let state = try await bridgeCoordinator.activateHost(hostId: node.host.id,
                     httpBaseUrl: endpoint.origin.absoluteString, environmentId: sync.environmentId,
                     initialThreadId: Wire.threadID(saved, environment: sync.environmentId) ?? rnInitialProps?.initialThreadId)
@@ -827,19 +830,25 @@ struct T3Health: Sendable {
         var ws = URLComponents(url: base.appendingPathComponent("ws"), resolvingAgainstBaseURL: false)!
         ws.scheme = "wss"
         guard ws.url?.absoluteString == cached.wsUrl else { return }
-        let saved = Wire.route(defaults.string(forKey: routeKey(node)) ?? "/") ?? "/"
-        let cachedThread = cached.initialThreadId.flatMap {
+        let saved = launchRoute(node)
+        let cachedThread = nodes.count == 1 && saved == nil ? cached.initialThreadId.flatMap {
             Wire.threadID("/" + cached.environmentId + "/" + $0, environment: cached.environmentId)
-        }
+        } : nil
         // The preview starts Hermes immediately; only the authenticated bridge can grant access.
         let previewProps = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: cached.hostId,
             environmentId: cached.environmentId, hostLabel: MagpieNativeSessionAdapter.hostLabel(node.host.name, reported: cached.hostLabel, fallback: cached.environmentId), httpBaseUrl: base.absoluteString,
             wsUrl: cached.wsUrl, generation: 1, permissions: .init(readOnly: true, actions: false, terminal: false),
-            initialThreadId: Wire.threadID(saved, environment: cached.environmentId) ?? cachedThread,
+            initialThreadId: Wire.threadID(saved ?? "/", environment: cached.environmentId) ?? cachedThread,
             bottomTabInset: 0, colorScheme: nil)
         rnInitialProps = previewProps
         bridgeCoordinator.preparePreview(previewProps)
         T3ReactNativeHost.shared.prewarm(initialProps: previewProps)
+    }
+    // A route pinned to the transport cannot identify the last chat across paired hosts.
+    // Keep single-host migration and a live, explicitly selected handoff route.
+    private func launchRoute(_ node: PairedHost) -> String? {
+        guard nodes.count == 1 || selection != nil else { return nil }
+        return defaults.string(forKey: routeKey(node)).flatMap { Wire.route($0) }
     }
     private func routeKey(_ node: PairedHost) -> String {
         // Preserve the existing pin-scoped saved route when migrating the container.

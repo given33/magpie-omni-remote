@@ -1284,6 +1284,22 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     return key
   }
 
+  @MainActor func testColdRNPreviewDoesNotSelectThePrimaryHostsChatBeforePeersRegister() throws {
+    let primary = node()
+    let peer = PairedHost(host: HostIdentity(id: "peer", name: "Peer", role: .cloud), hosts: ["peer.invalid"],
+      fingerprint: primary.fingerprint, deviceId: primary.deviceId, token: primary.token, family: nil)
+    let domain = "T3RNPairedColdTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    _ = seedPreview(primary, defaults: defaults)
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in primary })
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [primary, peer] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator, routes: T3Health.Routes(suiteName: domain))
+    let preview = try XCTUnwrap(store.rnInitialProps)
+    XCTAssertEqual(preview.hostId, primary.host.id)
+    XCTAssertNil(preview.initialThreadId)
+  }
+
   @MainActor func testColdRNPreviewStartsBeforeProbeAndRequiresAuthenticatedUpgrade() async throws {
     let host = node()
     let domain = "T3RNColdTests." + UUID().uuidString
@@ -2145,6 +2161,36 @@ extension T3RNBridgeTests {
       XCTAssertNil(MagpiePersistentMediaCache.webKey(target))
     }
     XCTAssertFalse(MagpieWebProxyServer.isSPANavigation("/attachments/photo.png", method: "GET"))
+  }
+
+  func testDetailsAfterBackgroundRenewEntryAndRejectRetiredCycleWhilePreviewContinues() async throws {
+    let network = adapter { Self.bootstrap($0) }
+    let state = try await network.activateHost(hostId: "host", httpBaseUrl: "https://host.invalid", environmentId: "env")
+    let request = MagpieWebSurfaceRequest(hostId: "host", generation: state.generation, routePath: "/env/thread")
+    let preview = MagpieWebSurfaceRequest(hostId: "host", generation: state.generation, routePath: MagpieWebProxyServer.previewSurface)
+    let video = try await network.prepareWebSurface(preview)
+    let original = try await network.prepareWebSurface(request)
+    let client = URLSession(configuration: .ephemeral, delegate: MagpieLoopbackNoRedirect(), delegateQueue: nil)
+    defer { client.invalidateAndCancel() }
+    func enter(_ entry: MagpieWebSurfaceResponse) async throws -> String {
+      let (_, raw) = try await client.data(from: XCTUnwrap(URL(string: entry.url)))
+      let response = try XCTUnwrap(raw as? HTTPURLResponse)
+      XCTAssertEqual(response.statusCode, 302)
+      return try XCTUnwrap(response.value(forHTTPHeaderField: "Set-Cookie"))
+    }
+    let firstCookie = try await enter(original)
+    let resumed = try await network.prepareWebSurface(request, detailsCycle: 1)
+    let resumedCookie = try await enter(resumed)
+    XCTAssertNotEqual(firstCookie, resumedCookie)
+    _ = try await enter(video)
+    do {
+      _ = try await network.prepareWebSurface(request, detailsCycle: 0)
+      XCTFail("A retired cycle must not replace the current listener")
+    } catch MagpieBridgeError.staleGeneration {}
+    let reopened = try await network.prepareWebSurface(request, detailsCycle: 1)
+    let reopenedCookie = try await enter(reopened)
+    XCTAssertEqual(resumedCookie, reopenedCookie)
+    await network.deactivate()
   }
 
   func testWebSurfaceHashedAssetsAuthenticateThroughEntryCookieAcrossBasePrefixes() async throws {

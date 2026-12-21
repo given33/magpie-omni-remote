@@ -268,6 +268,8 @@ actor MagpieNativeSessionAdapter {
   private let emit: EventSink
   private let directEmit: DirectEventSink?
   private var webProxy: MagpieWebProxyServer?
+  private var previewProxy: MagpieWebProxyServer?
+  private var detailsCycle = 0
   private var generation = 1
   private var state: MagpieHostInitialProps?
   private var selectedHost: PairedHost?
@@ -409,6 +411,7 @@ actor MagpieNativeSessionAdapter {
   func currentGeneration() -> Int { generation }
   private func cancelCurrent() async {
     webProxy?.stop(); webProxy = nil
+    previewProxy?.stop(); previewProxy = nil
     for task in tasks.values { task.cancel() }
     for task in transfers.values { task.cancel() }
     transfers.removeAll()
@@ -700,12 +703,25 @@ actor MagpieNativeSessionAdapter {
     guard result.1.statusCode == 200 else { throw T3LinkError.status(result.1.statusCode) }
     return try JSONDecoder().decode(T.self, from: result.0)
   }
-  func prepareWebSurface(_ request: MagpieWebSurfaceRequest) async throws -> MagpieWebSurfaceResponse {
+  func prepareWebSurface(_ request: MagpieWebSurfaceRequest, detailsCycle: Int = 0) async throws -> MagpieWebSurfaceResponse {
     let current = try ensure(request.hostId, request.generation)
     try MagpieWebProxyServer.validateRoute(request.routePath, environmentId: current.environmentId)
-    if webProxy == nil {
+    let preview = request.routePath == MagpieWebProxyServer.previewSurface
+    // A suspended listener can still report ready after its connections have died. Retire it
+    // before issuing the next single-use entry. Picture in Picture has a separate lifetime.
+    if !preview {
+      guard detailsCycle >= self.detailsCycle else { throw MagpieBridgeError.staleGeneration }
+      if detailsCycle != self.detailsCycle {
+        self.detailsCycle = detailsCycle
+        webProxy?.stop(); webProxy = nil
+      }
+    }
+    let proxy: MagpieWebProxyServer
+    if let existing = preview ? previewProxy : webProxy {
+      proxy = existing
+    } else {
       let node = try credential()
-      webProxy = MagpieWebProxyServer(environmentId: current.environmentId, generation: request.generation,
+      proxy = MagpieWebProxyServer(environmentId: current.environmentId, generation: request.generation,
         assetNamespace: current.hostId + "|" + current.httpBaseUrl + "|" + node.fingerprint,
         http: { [weak self] target, method, headers, body in
           guard let self else { throw MagpieBridgeError.unavailable }
@@ -714,9 +730,10 @@ actor MagpieNativeSessionAdapter {
           guard let self else { throw MagpieBridgeError.unavailable }
           return try await self.openWebSocket(protocols: protocols, target: target, handle: request)
         })
+      if preview { previewProxy = proxy } else { webProxy = proxy }
     }
-    guard let webProxy else { throw MagpieBridgeError.unavailable }
-    let url = try await webProxy.prepareSurface(routePath: request.routePath, environmentId: current.environmentId, generation: request.generation)
+    let url = try await proxy.prepareSurface(routePath: request.routePath, environmentId: current.environmentId, generation: request.generation)
+    guard preview || detailsCycle == self.detailsCycle else { throw MagpieBridgeError.staleGeneration }
     _ = try ensure(request.hostId, request.generation)
     return MagpieWebSurfaceResponse(url: url.absoluteString)
   }

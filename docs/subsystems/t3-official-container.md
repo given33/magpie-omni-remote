@@ -10,13 +10,21 @@ The native sessions tab keeps a progress indicator visible until the mounted wor
 
 Browser previews use the selected host's media ticket. Opening the floating preview or expanding it starts a read-only stream. Taking control requires an explicit action and the host's permission. Releasing control returns to the read-only stream.
 
+On iOS the preview's Safari action starts a device visit to an eligible HTTPS page. It omits remote query parameters, fragments and challenge routes. Ordinary HTTPS links in embedded conversations open in the same system browser controller. Website verification and Password AutoFill take place there. Apple Passwords can sync saved credentials between devices configured for iCloud Keychain. The host's browser retains its own login state.
+
 The native bridge and Mobile Link forward `peerLinks.mirroredCatalog`, `peerLinks.mirroredThread`, `peerLinks.subscribeThread`, `peerLinks.threadHistoryPage` and `peerLinks.threadItem` as read requests. The server enforces orchestration read access. Mobile clients cannot create or remove peer links through this bridge. Handoff options are readable, while start, cancel and adopt require actions.
 
 On cold launch, a previously authenticated, pin-scoped read-only preview may remain visible after confirmed network loss. When the initial bridge snapshot is empty, the preview can mount a direct-only registry without a native registration, native requests, dictation or route callbacks. Revocation removes the preview. Recovery requires fresh native verification and a new generation.
 
 Fleet, Settings and the connection screen let the user manually select an independently paired T3 host. Activation rechecks the pinned endpoint and opens the destination's own workspace. A reciprocal relay with a matching checkpoint takes precedence. Once handoff starts, a validated receipt is required. A family grant alone never authorizes an independent switch. The current shell keeps host selection manual. Within a host, the app can retry a connection and prefer a previously verified address.
 
+On a device with multiple paired hosts the primary transport's cached route cannot select a chat. The workspace owns the cross-host choice. An unfinished draft, a removed chat or a preference read past the multi-host launch deadline opens the list. Single-host installations can still migrate their saved route.
+
 ## File transfers
+
+The filename on a reply opens the current environment's attachment or workspace viewer. The separate arrow invokes the Files picker. Checksum text opens inline. Installers open their file information and an explicit save action.
+
+The embedded feed keeps the first prompt accessible when the keyboard opens on a short conversation with a photo. Check this with a landscape tablet, both with and without the sidebar, and verify that opening the photo still displays the full image.
 
 The pinned bridge uses a separate ephemeral session for file transfers. Explicit downloads of potentially large files use a HEAD probe to enable two to six parallel byte ranges for assets of at least 4 MiB. The workers validate the response range, length and available validators before accepting the file. A failed probe or incompatible range response falls back to a single download task. Uploads stream directly from an app-owned file. Each `transferProgress` event carries request, host and generation identifiers, direction, byte counts and bytes per second. Quick Look and the Files picker receive local URLs. This event requires no new initial property or RPC.
 
@@ -35,6 +43,8 @@ Live provider registration now uses the Podfile-generated `MagpieAutolinkedModul
 The loading indicator is confined to the period without a mounted surface. A preview upgraded in place on the same host and environment carries its first paint into the live generation. If the preview has yet to report, its first paint can arrive once during the first second of that upgrade. Live paint or teardown closes the window. Routes, transport events and all privileged calls retain their generation checks. On regular-width devices the sessions detail starts with the Magpie sidebar collapsed and provides a leading-edge toggle. The surface measures actual bottom overlap whenever its container or safe area changes.
 
 `T3ReactNativeHost` retains one Expo factory, delegate and root surface. `T3ReactNativeTabView` attaches that surface to a retained modal presenter, measures the bottom safe-area/tab inset, and forwards appearance changes. Keyboard transitions retain the stable inset for the current window size. `setVoiceOverlayVisible(Bool)` fades the bottom bar and disables hit testing without changing the surface layout. Host changes, detachment and leaving the foreground restore the bar. Detaching a tab does not create a second runtime. Host properties and events contain identifiers, permissions and presentation data only.
+
+On background entry the coordinator advances the details lifecycle counter. The next request on each paired host retires its previous details listener and cookie. A delayed request from an older cycle cannot replace the new listener. Picture in Picture uses a separate preview listener. A hidden details document can warm the active thread, and known machine labels stay disabled until the host responds to the handoff check.
 
 ## Expo 58 registration
 

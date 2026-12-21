@@ -99,6 +99,7 @@ struct OmniShell: View {
         .onChange(of: scene, initial: true) { _, phase in
             dsh.taskPush.scene(phase == .active)
             t3.setForeground(phase == .active)
+            if phase == .background { t3.backgroundSessionDetails() }
             if phase == .active {
                 quietResume = backgroundedAt.map { $0.duration(to: .now) < .seconds(15) } == true &&
                     route.revision == backgroundRoute && t3.ready && t3.painted && t3.sample?.probe?.upstreamOk == true

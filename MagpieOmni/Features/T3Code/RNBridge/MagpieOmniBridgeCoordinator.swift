@@ -274,9 +274,18 @@ import T3MobileCore
     } catch let error as MagpieBridgeError { throw error }
     catch { throw MagpieBridgeError.transportFailed }
   }
+  private var detailsCycle = 0
+  func backgroundSessionDetails() {
+    detailsCycle += 1
+    setSessionWebPanelVisible(false)
+  }
   func prepareWebSurface(_ request: MagpieWebSurfaceRequest) async throws -> MagpieWebSurfaceResponse {
     let owner = try session(for: request.hostId, generation: request.generation)
-    let response = try await owner.prepareWebSurface(request)
+    let cycle = detailsCycle
+    let response = try await owner.prepareWebSurface(request, detailsCycle: cycle)
+    guard cycle == detailsCycle || request.routePath == MagpieWebProxyServer.previewSurface else {
+      throw MagpieBridgeError.staleGeneration
+    }
     guard try session(for: request.hostId, generation: request.generation) === owner else { throw MagpieBridgeError.staleGeneration }
     return response
   }
