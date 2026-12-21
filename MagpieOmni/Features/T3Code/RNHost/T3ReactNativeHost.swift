@@ -43,8 +43,8 @@ final class T3ReactNativeHost {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         let window = activeWindow
         let parked = activeContainer == nil
-        let estimate = parked && props.bottomTabInset == 0 ? window.map { Self.estimatedInset($0) } : nil
-        let effective = props.updating(bottomTabInset: estimate,
+        let inset = props.bottomTabInset == 0 ? prewarmBottomInset(in: activeContainer?.window ?? window) : nil
+        let effective = props.updating(bottomTabInset: inset,
                                        colorScheme: window.map { $0.traitCollection.userInterfaceStyle == .dark ? "dark" : "light" })
         _ = rootView(initialProps: effective)
         if parked && window?.rootViewController == nil && windowObservers.isEmpty {
@@ -64,7 +64,15 @@ final class T3ReactNativeHost {
             ?? scenes.first(where: { $0.activationState == .foregroundInactive && $0.keyWindow != nil })?.keyWindow
     }
 
-    private static func estimatedInset(_ window: UIWindow) -> CGFloat {
+    func prewarmBottomInset(in window: UIWindow?) -> CGFloat? {
+        // Host activation can replace the connection generation while the same surface stays visible.
+        if let container = activeContainer as? T3ReactNativeContainerView, container.measuredBottomTabInset > 0 {
+            return container.measuredBottomTabInset
+        }
+        return window.map { Self.estimatedInset($0) }
+    }
+
+    static func estimatedInset(_ window: UIWindow) -> CGFloat {
         window.safeAreaInsets.bottom + (window.traitCollection.horizontalSizeClass == .compact ? 49 : 0)
     }
 

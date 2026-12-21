@@ -1209,6 +1209,30 @@ final class T3RNBridgeTests: XCTestCase, @unchecked Sendable {
     await coordinator.deactivate()
   }
 
+  @MainActor func testForegroundRestoresAcceptedPaintAfterObserverLoss() async throws {
+    let host = node()
+    let domain = "T3ResumePaint." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    _ = seedPreview(host, defaults: defaults)
+    let coordinator = MagpieOmniBridgeCoordinator(credentials: { _ in host })
+    let store = T3DomainStore(defaults: defaults, loadPairs: { [host] }, loadGrants: { [:] },
+      bridgeCoordinator: coordinator)
+    let props = try XCTUnwrap(store.rnInitialProps)
+    let handle = MagpieSessionHandle(hostId: props.hostId, generation: props.generation)
+    coordinator.onFirstPaint = nil
+    await store.waitForFirstPaint(handle, timeout: .zero)
+    XCTAssertTrue(store.paintTimedOut)
+    store.setForeground(false)
+    try coordinator.notifyFirstPaint(handle)
+    XCTAssertFalse(store.painted)
+    store.setForeground(true)
+    XCTAssertTrue(store.painted)
+    XCTAssertFalse(store.paintTimedOut)
+    XCTAssertEqual(store.rnInitialProps, props)
+    await coordinator.deactivate()
+  }
+
   @MainActor func testFirstPaintCoverKeepsUnpairedAndOfflineActionsAvailable() async throws {
     let host = node()
     let domain = "T3FirstPaintCover." + UUID().uuidString
@@ -1941,6 +1965,22 @@ extension T3RNBridgeTests {
       await network.deactivate()
     }
   }
+  func testProxySocketUsesCompletedUpgradeAndRejectsConflictingHandshakeMetadata() throws {
+    let url = try XCTUnwrap(URL(string: "wss://host.invalid/ws"))
+    let offered = ["t3.rpc"]
+    let validate = MagpieNativeSessionAdapter.proxyNegotiatedProtocol(afterOpen:response:offered:)
+    XCTAssertNil(try validate(nil, nil, []))
+    XCTAssertEqual(try validate("t3.rpc", nil, offered), "t3.rpc")
+    let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 101, httpVersion: "HTTP/1.1",
+      headerFields: ["Sec-WebSocket-Protocol": "t3.rpc"]))
+    XCTAssertEqual(try validate("t3.rpc", response, offered), "t3.rpc")
+    XCTAssertThrowsError(try validate(nil, response, offered))
+    XCTAssertThrowsError(try validate("other", nil, offered))
+    for status in [200, 302, 401, 403, 500] {
+      let denied = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+      XCTAssertThrowsError(try validate(nil, denied, []))
+    }
+  }
   func testPreviewSocketScopeQueryAndFrameTypes() throws {
     XCTAssertEqual(MagpieNativeSessionAdapter.hostLabel("T3 Code", reported: "Desk", fallback: "env"), "Desk")
     XCTAssertEqual(MagpieNativeSessionAdapter.hostLabel("Custom", reported: "Desk", fallback: "env"), "Custom")
@@ -2467,6 +2507,10 @@ extension T3RNBridgeTests {
     defer { proxy.stop() }
     let initial = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 1)
     XCTAssertNotNil(initial.port)
+    let previous = try XCTUnwrap(URLComponents(url: initial, resolvingAgainstBaseURL: false))
+    let bootstrap = try await proxy.authorize(.init(method: "GET", target: previous.percentEncodedPath + "?" + previous.percentEncodedQuery!,
+      headers: ["host": "127.0.0.1:\(initial.port!)"], body: Data()))
+    let cookie = String(try XCTUnwrap(bootstrap?.headers["Set-Cookie"]).split(separator: ";")[0])
     let old = try XCTUnwrap(listeners.latest)
     old.cancel()
     let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -2478,6 +2522,16 @@ extension T3RNBridgeTests {
     let (a, b) = try await (first, second)
     XCTAssertEqual(a.port, b.port); XCTAssertEqual(listeners.count, 2)
     XCTAssertFalse(listeners.latest === old)
+    let authority = "127.0.0.1:\(a.port!)"
+    let rejected = try await proxy.authorize(.init(method: "GET", target: "/env/thread",
+      headers: ["host": authority, "cookie": cookie], body: Data()))
+    XCTAssertEqual(rejected?.status, 403)
+    for surface in [a, b] {
+      let parts = try XCTUnwrap(URLComponents(url: surface, resolvingAgainstBaseURL: false))
+      let restored = try await proxy.authorize(.init(method: "GET", target: parts.percentEncodedPath + "?" + parts.percentEncodedQuery!,
+        headers: ["host": authority], body: Data()))
+      XCTAssertEqual(restored?.status, 302)
+    }
     proxy.stop()
     do {
       _ = try await proxy.prepareSurface(routePath: "/env/thread", environmentId: "env", generation: 1)

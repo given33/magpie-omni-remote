@@ -8,6 +8,7 @@ struct T3ReactNativeTabView: UIViewRepresentable {
     var host: T3ReactNativeHost = .shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.magpieFloatingBarHeight) private var floatingBarHeight
 
     func makeUIView(context: Context) -> T3ReactNativeContainerView {
@@ -15,10 +16,12 @@ struct T3ReactNativeTabView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: T3ReactNativeContainerView, context: Context) {
+        uiView.compactTabLayout = horizontalSizeClass == .compact
         uiView.floatingBarHeight = floatingBarHeight
         uiView.updateSurfaceLayout()
         let scheme = colorScheme == .dark ? "dark" : "light"
-        let props = initialProps.updating(bottomTabInset: uiView.measuredBottomTabInset, colorScheme: scheme)
+        let container = host.activeContainer as? T3ReactNativeContainerView ?? uiView
+        let props = initialProps.updating(bottomTabInset: container.measuredBottomTabInset, colorScheme: scheme)
         host.update(initialProps: props)
         host.updateAppearance(isForeground: scenePhase == .active, colorScheme: scheme)
         uiView.setNeedsLayout()
@@ -35,7 +38,16 @@ final class T3ReactNativeContainerView: UIView {
     private(set) var measuredBottomTabInset: CGFloat = 0
     private var keyboardActive = false
     private var stableBottomInset: CGFloat?
+    private weak var measuredWindow: UIWindow?
     private var measuredWindowSize: CGSize?
+    var compactTabLayout = false {
+        didSet {
+            if oldValue != compactTabLayout {
+                stableBottomInset = nil
+                setNeedsLayout()
+            }
+        }
+    }
     var floatingBarHeight: CGFloat {
         didSet {
             if oldValue != floatingBarHeight { setNeedsLayout() }
@@ -63,6 +75,8 @@ final class T3ReactNativeContainerView: UIView {
             name: UIResponder.keyboardWillShowNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidHide(_:)),
             name: UIResponder.keyboardDidHideNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneDidActivate(_:)),
+            name: UIScene.didActivateNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -88,18 +102,37 @@ final class T3ReactNativeContainerView: UIView {
     }
 
     @objc private func keyboardWillShow(_ notification: Notification) {
-        guard window != nil, host.activeContainer === self else { return }
+        guard let window, host.activeContainer === self else { return }
+        if let screen = notification.object as? UIScreen, screen !== window.screen { return }
+        if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+           frame.width.rounded() < window.screen.bounds.width.rounded() {
+            keyboardActive = false
+            setNeedsLayout()
+            return
+        }
         keyboardActive = true
     }
 
     @objc private func keyboardDidHide(_ notification: Notification) {
+        if let screen = notification.object as? UIScreen, screen !== window?.screen { return }
         keyboardActive = false
+        setNeedsLayout()
+    }
+
+    @objc private func sceneDidActivate(_ notification: Notification) {
+        guard let window, let scene = notification.object as? UIWindowScene,
+              window.windowScene === scene, host.activeContainer === self else { return }
+        // The keyboard can be dismissed while this scene is suspended.
+        let guide = window.keyboardLayoutGuide.layoutFrame
+        keyboardActive = guide.maxY >= window.bounds.maxY - 0.5 && guide.height > window.safeAreaInsets.bottom
+        updateSurfaceLayout()
         setNeedsLayout()
     }
 
     func updateSurfaceLayout() {
         guard let window, host.activeContainer === self, !bounds.isEmpty else { return }
-        if measuredWindowSize != window.bounds.size {
+        if measuredWindow !== window || measuredWindowSize != window.bounds.size {
+            measuredWindow = window
             measuredWindowSize = window.bounds.size
             stableBottomInset = nil
         }
@@ -111,7 +144,7 @@ final class T3ReactNativeContainerView: UIView {
             barFrame = nil
         }
         let frame = convert(bounds, to: window)
-        let extendUnderBar = tabBar?.window === window || floatingBarHeight > 0 || stableBottomInset != nil
+        let extendUnderBar = compactTabLayout || tabBar?.window === window || floatingBarHeight > 0 || stableBottomInset != nil
         let gap = extendUnderBar ? max(0, window.bounds.maxY - frame.maxY) : 0
         let surface = host.surfaceViewController.view!
         let target = CGRect(origin: bounds.origin, size: CGSize(width: bounds.width, height: bounds.height + gap))
@@ -119,8 +152,12 @@ final class T3ReactNativeContainerView: UIView {
         var inset = Self.bottomTabInset(root: surface.convert(surface.bounds, to: window), window: window.bounds,
             windowSafeBottom: window.safeAreaInsets.bottom, tabBar: barFrame,
             floatingBarHeight: floatingBarHeight, scale: window.screen.scale)
-        if let stableBottomInset, keyboardActive || (floatingBarHeight == 0 && inset <= window.safeAreaInsets.bottom && tabBar != nil) {
+        // During scene activation UIKit may temporarily detach the entire tab controller.
+        // Keep the last actual overlap for this window, including across surface parking.
+        if let stableBottomInset, keyboardActive || inset <= window.safeAreaInsets.bottom {
             inset = stableBottomInset
+        } else if compactTabLayout && inset <= window.safeAreaInsets.bottom {
+            inset = T3ReactNativeHost.estimatedInset(window)
         } else if !keyboardActive, inset > window.safeAreaInsets.bottom {
             stableBottomInset = inset
         }
@@ -153,8 +190,6 @@ final class T3ReactNativeContainerView: UIView {
     }
 
     func detach() {
-        stableBottomInset = nil
-        measuredWindowSize = nil
         keyboardActive = false
         host.detachSurface(from: self)
     }

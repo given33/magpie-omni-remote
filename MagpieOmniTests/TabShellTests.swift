@@ -149,6 +149,47 @@ final class TabShellTests: XCTestCase {
         XCTAssertEqual(overlap(bar, root: CGRect(x: 0, y: 0, width: 390, height: 754)), 0)
     }
 
+    func testSessionInsetSurvivesParkingWithNoTabControllerAndClearsForRegularLayout() {
+        let props = MagpieHostInitialProps(embeddedMode: "magpie-omni", hostId: "host", environmentId: "env",
+            hostLabel: "Fixture", httpBaseUrl: "https://host.invalid/", wsUrl: "wss://host.invalid/ws", generation: 2,
+            permissions: .init(readOnly: false, actions: true, terminal: false), initialThreadId: nil,
+            bottomTabInset: 0, colorScheme: nil)
+        let host = T3ReactNativeHost(rootView: UIView())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let owner = UIViewController()
+        window.rootViewController = owner
+        window.makeKeyAndVisible()
+        let container = T3ReactNativeContainerView(host: host, initialProps: props, floatingBarHeight: 60)
+        container.compactTabLayout = true
+        container.frame = owner.view.bounds
+        owner.view.addSubview(container)
+        defer { container.removeFromSuperview(); window.isHidden = true; window.rootViewController = nil }
+        container.updateSurfaceLayout()
+        let stable = container.measuredBottomTabInset
+        XCTAssertEqual(stable, window.safeAreaInsets.bottom + 60, accuracy: 0.5)
+        XCTAssertEqual(host.prewarmBottomInset(in: window), stable)
+
+        container.removeFromSuperview()
+        XCTAssertEqual(host.prewarmBottomInset(in: window), T3ReactNativeHost.estimatedInset(window))
+        container.floatingBarHeight = 0
+        owner.view.addSubview(container)
+        container.updateSurfaceLayout()
+        XCTAssertEqual(container.measuredBottomTabInset, stable)
+        XCTAssertEqual(host.initialProps?.bottomTabInset, Double(stable))
+
+        let floating = CGRect(x: 0, y: window.bounds.maxY - 200, width: window.screen.bounds.width / 2, height: 200)
+        NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: window.screen,
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: floating])
+        container.floatingBarHeight = 68
+        container.updateSurfaceLayout()
+        XCTAssertEqual(container.measuredBottomTabInset, window.safeAreaInsets.bottom + 68, accuracy: 0.5)
+        NotificationCenter.default.post(name: UIResponder.keyboardDidHideNotification, object: window.screen)
+        container.floatingBarHeight = 0
+        container.compactTabLayout = false
+        container.updateSurfaceLayout()
+        XCTAssertEqual(container.measuredBottomTabInset, window.safeAreaInsets.bottom, accuracy: 0.5)
+    }
+
     func testTabStoreDefaultAndCaps() {
         let ctx = makeIsolatedStore()
         defer { ctx.cleanup() }

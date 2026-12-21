@@ -29,7 +29,7 @@ struct OmniShell: View {
     @AppStorage("magpie_route_live_activity") private var activityEnabled = false
     @AppStorage("magpie_mask_accounts") private var maskAccounts = false
     @State private var fleet = UnifiedFleetStore()
-    @State private var t3 = T3DomainStore()
+    @Environment(T3DomainStore.self) private var t3
     @State private var dsh = DSHDomainStore()
     @State private var route = NetworkRoute()
     @State private var magpieSync = MagpieHostSync(fetch: { node in
@@ -86,7 +86,7 @@ struct OmniShell: View {
                            pendingPairing: $pendingPairing)
             }
         }
-        .environment(dsh).environment(t3).environment(fleet).environment(magpieSync)
+        .environment(dsh).environment(fleet).environment(magpieSync)
         .task(id: [activityEnabled, maskAccounts]) {
             await MagpieSessionLiveActivity.shared.refreshSettings()
         }

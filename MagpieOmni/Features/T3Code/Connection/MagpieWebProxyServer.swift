@@ -208,6 +208,9 @@ actor MagpieWebProxyServer {
     try Self.validateRoute(routePath, environmentId: environmentId)
     let port = try await start()
     guard lifetime.isActive else { throw MagpieBridgeError.staleGeneration }
+    guard let listener, case .ready = listener.state, listener.port?.rawValue == port else {
+      throw MagpieBridgeError.transportFailed
+    }
     if sessionCookie == nil { sessionCookie = try Self.randomValue() }
     let now = ProcessInfo.processInfo.systemUptime
     entries = entries.filter { $0.value.expires > now }
@@ -221,16 +224,19 @@ actor MagpieWebProxyServer {
     guard lifetime.isActive else { throw MagpieBridgeError.staleGeneration }
     if let listener {
       switch listener.state {
-      case .failed, .cancelled: listenerStopped(listener)
-      default: break
+      case .ready:
+        if let port { return port }
+      case .setup: break
+      case .waiting, .failed, .cancelled: listenerStopped(listener)
+      @unknown default: listenerStopped(listener)
       }
     }
-    if let port { return port }
     if let startup {
       let pendingListener = listener
       let port = try await startup.value
       guard lifetime.isActive, let pendingListener, self.listener === pendingListener,
             case .ready = pendingListener.state else { throw MagpieBridgeError.transportFailed }
+      self.port = port
       return port
     }
     let lifetime = lifetime, queue = queue
@@ -256,7 +262,8 @@ actor MagpieWebProxyServer {
           case .ready:
             if let port = listener.port { pending.finish(.success(port.rawValue)) }
             else { pending.finish(.failure(MagpieBridgeError.transportFailed)) }
-          case .failed, .cancelled:
+          // A suspended loopback listener can enter waiting while still advertising its old port.
+          case .waiting, .failed, .cancelled:
             pending.finish(.failure(MagpieBridgeError.transportFailed))
             Task { await self?.listenerStopped(listener) }
           default: break
@@ -283,7 +290,7 @@ actor MagpieWebProxyServer {
     // its queued callback has resolved the original startup continuation.
     stopped.cancel()
     listener = nil; port = nil; startup = nil
-    entries.removeAll()
+    entries.removeAll(); sessionCookie = nil
   }
 
   struct Request: Sendable {

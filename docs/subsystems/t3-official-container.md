@@ -58,6 +58,12 @@ The coordinator rejects old-generation events and calls except for the single pr
 
 ## Verification and siblings
 
+The app owns one T3 domain store for the lifetime of the native bridge. Recreating a SwiftUI shell must not replace the bridge's route or paint callbacks. A rejected first-frame delivery retries only while the transport and generation still match. When returning to the foreground, timing out or retrying, the store checks for an accepted paint from the same host and generation. Neither a timer nor a successful network probe counts as a frame.
+
+Session controls reserve their own hit area above the composer. The agents control opens the registered agents sheet in the embedded workspace. The tablet voice overlay uses the conversation column for both rendering and gestures. Keyboard changes consume unused space below a short conversation before moving messages. On reattachment the host measures the bottom bar again, retaining the last valid measurement for the same window geometry.
+
+Details reconnect through a ready loopback listener and a completed upstream WebSocket handshake. File actions resolve fresh URLs for attachments and permitted workspace files, never from arbitrary paths. Inline previews retain authorized local media across URL renewal, separate from remote playback and scoped to the current pairing. Verify these paths on a short thread with a completed subagent, an image and a downloadable reply after cold launch and after backgrounding.
+
 Run the complete command set in [DEVELOPMENT.md](../../DEVELOPMENT.md). Isolated negative gate tests cover bad pins, redirect acceptance, cross-prefix access, stale generation, credential props, unapproved modules, Clerk and outer-browser regressions. XCTest covers native adapter behavior and store/host/coordinator wiring. Windows can audit Swift syntax and the actual Expo API signatures; Xcode 26 compilation, CocoaPods generation, runtime module lookup and device presentation still require an Apple host.
 
 Sibling contracts: native T3 RPC and failover in `Connection/`, paired credentials in `T3SecretStore`, SwiftUI fleet/settings, the DSH host protocol, and the independent `TaskIsland` extension. Changing this surface does not grant permission to alter those contracts.

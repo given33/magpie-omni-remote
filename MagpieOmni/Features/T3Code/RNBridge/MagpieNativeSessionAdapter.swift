@@ -8,24 +8,24 @@ import T3MobileCore
 final class MagpiePinnedSessionDelegate: NSObject, URLSessionWebSocketDelegate, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
   let policy: T3PinPolicy
   private let workerLock = NSLock()
-  private var previewOpenings: [ObjectIdentifier: AsyncStream<Void>.Continuation] = [:]
-  func openPreview(_ task: URLSessionWebSocketTask) async throws {
+  private var proxyOpenings: [ObjectIdentifier: AsyncStream<String?>.Continuation] = [:]
+  func openProxySocket(_ task: URLSessionWebSocketTask) async throws -> String? {
     let id = ObjectIdentifier(task)
-    let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    workerLock.withLock { previewOpenings[id] = continuation }
+    let (events, continuation) = AsyncStream<String?>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    workerLock.withLock { proxyOpenings[id] = continuation }
     let timeout = Task {
       try await Task.sleep(for: .seconds(10))
       continuation.finish()
     }
     defer {
       timeout.cancel()
-      workerLock.withLock { previewOpenings.removeValue(forKey: id) }?.finish()
+      workerLock.withLock { proxyOpenings.removeValue(forKey: id) }?.finish()
     }
     try Task.checkCancellation()
     task.resume()
-    for await _ in events {
+    for await negotiated in events {
       try Task.checkCancellation()
-      return
+      return negotiated
     }
     throw MagpieBridgeError.transportFailed
   }
@@ -58,7 +58,7 @@ final class MagpiePinnedSessionDelegate: NSObject, URLSessionWebSocketDelegate, 
   }
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     if task is URLSessionWebSocketTask {
-      workerLock.withLock { previewOpenings.removeValue(forKey: ObjectIdentifier(task)) }?.finish()
+      workerLock.withLock { proxyOpenings.removeValue(forKey: ObjectIdentifier(task)) }?.finish()
     }
     let completed = workerLock.withLock { workers.removeValue(forKey: ObjectIdentifier(task)) }
     completed?.complete(task, error: error)
@@ -82,8 +82,8 @@ final class MagpiePinnedSessionDelegate: NSObject, URLSessionWebSocketDelegate, 
                   newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
     completionHandler(nil)
   }
-  func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-    workerLock.withLock { previewOpenings[ObjectIdentifier(webSocketTask)] }?.yield(())
+  func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol negotiated: String?) {
+    workerLock.withLock { proxyOpenings[ObjectIdentifier(webSocketTask)] }?.yield(negotiated)
     opened(webSocketTask)
   }
   func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
@@ -801,30 +801,32 @@ actor MagpieNativeSessionAdapter {
     guard let url = parts.url else { throw MagpieBridgeError.invalidRequest }
     return url
   }
+  // URLSession reports the upgrade through didOpenWithProtocol even when task.response is absent.
+  static func proxyNegotiatedProtocol(afterOpen negotiated: String?, response: URLResponse?, offered: [String]) throws -> String? {
+    if let response {
+      guard let http = response as? HTTPURLResponse, http.statusCode == 101 else { throw MagpieBridgeError.transportFailed }
+      if let header = http.value(forHTTPHeaderField: "Sec-WebSocket-Protocol"), header != negotiated {
+        throw MagpieBridgeError.transportFailed
+      }
+    }
+    if let negotiated, !offered.contains(negotiated) { throw MagpieBridgeError.transportFailed }
+    return negotiated
+  }
   private func openWebSocket(protocols: [String], target: String, handle: MagpieWebSurfaceRequest) async throws -> MagpieProxySocket {
     let current = try ensure(handle.hostId, handle.generation)
-    guard let base else { throw MagpieBridgeError.unavailable }
+    guard let base, let delegate else { throw MagpieBridgeError.unavailable }
     let url = try Self.webSocketURL(base: base, target: target, permissions: current.permissions)
     let input = MagpieBridgeWSRequest(socketId: "web-" + UUID().uuidString, hostId: handle.hostId,
       generation: handle.generation, wsUrl: url.absoluteString, protocols: protocols)
     let task = try await makeSocketTask(input, webSurface: true)
     task.maximumMessageSize = MagpieWebProxyServer.maximumPayload
     do {
-      if URLComponents(string: target)?.percentEncodedPath == MagpieWebProxyServer.previewSocket {
-        guard let delegate else { throw MagpieBridgeError.staleGeneration }
-        try await delegate.openPreview(task)
-      } else {
-        task.resume()
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-          task.sendPing { error in
-            if error != nil { continuation.resume(throwing: MagpieBridgeError.transportFailed) }
-            else { continuation.resume() }
-          }
-        }
-      }
+      guard self.delegate === delegate else { throw MagpieBridgeError.staleGeneration }
+      let negotiated = try await delegate.openProxySocket(task)
       _ = try ensure(handle.hostId, handle.generation)
-      guard let response = task.response as? HTTPURLResponse, response.statusCode == 101 else { throw MagpieBridgeError.transportFailed }
-      return MagpieProxySocket(task: task, negotiatedProtocol: response.value(forHTTPHeaderField: "Sec-WebSocket-Protocol"), permissions: current.permissions)
+      guard self.delegate === delegate else { throw MagpieBridgeError.staleGeneration }
+      let selected = try Self.proxyNegotiatedProtocol(afterOpen: negotiated, response: task.response, offered: protocols)
+      return MagpieProxySocket(task: task, negotiatedProtocol: selected, permissions: current.permissions)
     } catch { task.cancel(with: .goingAway, reason: nil); throw error }
   }
   func cancelFetch(_ requestId: String) {

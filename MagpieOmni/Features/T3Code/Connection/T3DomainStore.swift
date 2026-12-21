@@ -247,6 +247,7 @@ struct T3Health: Sendable {
 
     func setForeground(_ active: Bool) {
         foreground = active
+        if active { reconcileFirstPaint() }
         if !active {
             observerID = nil
             rnSignal?.finish()
@@ -331,6 +332,7 @@ struct T3Health: Sendable {
             if !painted { paintTimedOut = true }
             return
         }
+        reconcileFirstPaint()
         if ready && !painted { resetReactNative() }
         await reconcileReactNative()
         if !Task.isCancelled, activeHostID == node.host.id, ready, sample?.probe?.upstreamOk == true,
@@ -688,7 +690,7 @@ struct T3Health: Sendable {
     }
     private func publishReactNative(_ state: MagpieHostInitialProps, node: PairedHost) {
         rnInitialProps = state; ready = true; directOnly = false
-        if let handle = bridgeCoordinator.paintedSession, matches(handle) { firstPaint(handle) }
+        reconcileFirstPaint()
         paintTimedOut = false; problem = nil
         saveReactNativePreview(state, node: node)
         T3ReactNativeHost.shared.prewarm(initialProps: state)
@@ -864,11 +866,17 @@ struct T3Health: Sendable {
         Task { await armCheckpoint() }
     }
     func waitForFirstPaint(_ handle: MagpieSessionHandle, timeout: Duration = .seconds(8)) async {
+        reconcileFirstPaint()
         guard matches(handle), !painted else { return }
         do { try await Task.sleep(for: timeout) } catch { return }
+        reconcileFirstPaint()
         guard !Task.isCancelled, matches(handle), !painted else { return }
         // A lost JS callback must never leave a live surface covered by an opaque mask.
         paintTimedOut = true
+    }
+    private func reconcileFirstPaint() {
+        guard !painted, let handle = bridgeCoordinator.paintedSession else { return }
+        firstPaint(handle)
     }
     private func firstPaint(_ handle: MagpieSessionHandle) {
         guard matches(handle) else { return }

@@ -354,6 +354,7 @@ enum TabSidebarControl: Equatable {
 
 // Each destination owns its NavigationStack. Keep pinned stacks mounted when changing tabs.
 struct MainTabView: View {
+    @Environment(T3DomainStore.self) private var t3
     @Environment(\.scenePhase) private var scenePhase
     @State private var voiceOverlayVisible = false
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -405,7 +406,7 @@ struct MainTabView: View {
                             .navigationSplitViewColumnWidth(TabSidebarControl.sessionColumnWidth)
                             .toolbar(removing: .sidebarToggle)
                             .safeAreaPadding(.trailing, 44)
-                            .overlay(alignment: .trailing) {
+                            .overlay(alignment: .topTrailing) {
                                 if control == .closeMagpie { sessionSidebarButton(control) }
                             }
                     }
@@ -415,10 +416,12 @@ struct MainTabView: View {
                     } else {
                         selection.destination
                             .toolbar(removing: .sidebarToggle)
-                            .overlay(alignment: .leading) {
-                                if control == .openMagpie && !sessionWebPanelVisible {
+                            .overlay(alignment: .topLeading) {
+                                if control == .openMagpie && !sessionWebPanelVisible && !voiceOverlayVisible &&
+                                    (t3.active == nil || t3.painted || t3.paintTimedOut || t3.problem != nil) {
                                     sessionSidebarButton(control)
                                         .padding(.leading, sessionSidebarEdge)
+                                        .padding(.top, 56)
                                 }
                             }
                     }
