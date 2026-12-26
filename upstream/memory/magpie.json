@@ -6,15 +6,30 @@
   "label": "upstream/magpie",
   "titlePrefix": "[upstream:magpie]",
   "oldSha": "257e9488b1af19c2e7310fc9a4e22700ed652667",
-  "newSha": "257e9488b1af19c2e7310fc9a4e22700ed652667",
-  "release": null,
-  "commits": [],
+  "newSha": "35b630e1b0302f0ed655501a41a813ea6ef82288",
+  "release": "v0.1.5626",
+  "commits": [
+    "usage: Picked works each sent/served pair out once",
+    "provider: the kiro mover asks for 0.1.53 (plugins#2003, StringKe)",
+    "privacy: pick the GPU (or the CPU) Privacy Filter runs on, under Settings › Privacy › Advanced",
+    "dsh: a heading per provider in its picker with Provider before model names",
+    "library: agents reading one instructions file are one row, \"Antigravity · Antigravity CLI\" (ggbr on Discord)",
+    "gateway: serve Google's Interactions API at /v1beta/interactions",
+    "routing: Smart create's empty box shows what it can be asked, one example after another",
+    "routing: Smart edit changes a saved group from what the user says",
+    "[redacted]",
+    "provider: agy-cli's min is 0.1.210, where a new conversation takes a quiet agy (tmr11235 on X)",
+    "gui: on Windows a row being dragged to reorder shows the user's own arrow, not a white hand (Kevin8)",
+    "chat page: the sidebar's head shows magpie chat's g and p whole (Kevin8)"
+  ],
   "modules": [
     "Magpie gateway",
     "policy"
   ],
-  "conflictPreflight": "baseline",
-  "requiresCloudDeploy": false,
-  "services": [],
+  "conflictPreflight": "fast-forward",
+  "requiresCloudDeploy": true,
+  "services": [
+    "magpie"
+  ],
   "forkHealth": null
 }
