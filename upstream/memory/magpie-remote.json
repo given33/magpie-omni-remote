@@ -6,14 +6,27 @@
   "label": "upstream/magpie-remote",
   "titlePrefix": "[upstream:magpie-remote]",
   "oldSha": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68",
-  "newSha": "6cf278ddf2fcf5dab618b4079a0e62e7e9e0fc68",
-  "release": "v0.2.14",
-  "commits": [],
+  "newSha": "475b8cd3a3e357388e3491fd30f1a7cf3b4d9ffb",
+  "release": "v0.6.1",
+  "commits": [
+    "chore: release v0.4.0",
+    "ci: publish AltStore / SideStore source with each release (#7)",
+    "docs: document altstore-source.json in release section [skip ci]",
+    "feat(parity): sync upstream magpie v0.1.6760 capabilities and icons",
+    "feat(i18n): add German localization, complete ko/zh-Hans keys, and update 0.5.0 What's New",
+    "chore: release v0.5.0 [skip ci]",
+    "fix(usage): stop rescaling low quota percentages 100× (#8)",
+    "fix(usage): complete quota percentage clamping and typed QuotaHistoryDTO",
+    "feat(parity): sync upstream magpie v0.1.7217 capabilities and icons",
+    "feat(i18n): add 6-locale strings and update 0.6.0 What's New",
+    "chore: release v0.6.0 [skip ci]",
+    "feat(parity): sync upstream magpie v0.1.7577 and fix servedCheck decoding"
+  ],
   "modules": [
     "SwiftUI",
     "XCTest"
   ],
-  "conflictPreflight": "unchanged",
+  "conflictPreflight": "fast-forward",
   "requiresCloudDeploy": false,
   "services": [],
   "forkHealth": null
